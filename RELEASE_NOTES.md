@@ -1,3 +1,18 @@
+## Arena Desktop v6.9.0
+
+Built from `desktop-14.log` (14:28 picture turn) and your four notes: the empty
+command window an enabled MCP server opens, the answer panel rebuilding on
+every token, Google reading as "not signed in" while you are, and pictures
+dying in Google AI mode.
+
+### Fixed in 6.9.0
+
+- **An enabled MCP server no longer opens an empty command window.** A stdio server (`node`, `npx`, `python …`) is a console program; spawned from a GUI process on Windows it got its own visible cmd box that stayed open for the whole session. `McpStdioClient.start()` now spawns with `CREATE_NO_WINDOW` plus a `STARTUPINFO` carrying `STARTF_USESHOWWINDOW`/`SW_HIDE` — the JSON-RPC pipes are untouched, the box is gone. Installers and the tunnel were already windowless; this was the last always-on console child.
+- **A streaming answer no longer rebuilds the window per character — in any mode.** The token fast path from 6.4.0 (patch the streaming lane's body, keep the card and cursor in the DOM) was gated on `state.streaming`, a flag nothing ever assigned, so every token fell through to a full message-list rebuild: scroll jumps, restarted animations, the flicker you kept seeing. The flag is now derived from the lanes themselves (`anyLaneStreaming()`), so Direct, Side-by-Side, Battle, Agent and Google tracks all take the fast path; the 2 s/20 s safety valves stay for structural changes.
+- **Google shows signed in when you are signed in.** Three voices could say "not signed in" without being Google: a rate-limit interstitial, a consent wall, and a silent window. Now only Google itself may disprove a session — its signed-out home (the `ServiceLogin` link) or a 401/403; every other page without `SignOutOptions` is *no answer*, and the saved session stands. And the Google window remembers the last session it proved (`remember_account`/`cached_account`): while it is hidden, navigating or rate-limited and cannot answer JS, that proven verdict — not the jar probe of a different session — is what the badge and the startup check show.
+- **Pictures are now sent the way a person sends them.** Your 14:28 turn: the jar upload succeeded in 1.3 s, the HTTPS question hit the interstitial (`throttled`), and the handover to the window quoted "The uploaded file expired…" twice — the blob belonged to the jar, and the window is another session. Two changes: (1) when the only failure is the rate limit and a picture was uploaded, the HTTPS question is retried twice (3.5 s apart) *in the session that uploaded it* before any window handover — most throttled turns end there, picture and all; (2) if the window does take the turn, the file is handed to the page's own composer input (`DataTransfer` + `File`, with the picture button's hidden `input[type=file]` click captured so no native file dialog can pop up) and Google's own JS uploads and asks — one gesture, one session, no blob reference to hand over. The Lens wire stays as the fallback, and the dead-reference card is still never shown as an answer.
+- **The agent's shell no longer flashes a console box either.** Every `bash` tool call spawned `cmd.exe /d /s /c` visibly on Windows; its output is piped into the chat anyway, so it now runs with the same `CREATE_NO_WINDOW`/`SW_HIDE` flags as MCP servers and dependency checks.
+
 ## Arena Desktop v6.8.0
 
 Built from your three notes about the moments the app stops and asks: the

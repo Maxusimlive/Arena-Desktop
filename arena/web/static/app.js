@@ -6660,12 +6660,27 @@ You can start with a more structured option: one script, short captions, and a c
     return patched > 0;
   }
 
+  // `state.streaming` was never assigned anywhere, so the token fast path
+  // (patch the streaming lane body instead of rebuilding the whole list) was
+  // silently dead in every mode: each token rebuilt the entire message list,
+  // which is the flicker people kept seeing. Derive it from the lanes.
+  function anyLaneStreaming() {
+    for (const turn of state.messages) {
+      const lanes = turn.lanes || {};
+      for (const key of Object.keys(lanes)) {
+        if (lanes[key] && lanes[key].streaming) return true;
+      }
+    }
+    return false;
+  }
+
   function renderMessages({ preserveScroll = true, immediate = false } = {}) {
     if (!els.messageList) return;
     // The lane layout is mode-aware (Battle/Side by Side get a wider reading
     // column than Direct), so the stylesheet needs the current mode on <body>.
     document.body?.setAttribute('data-mode', validMode(state.mode) || 'direct');
-    if (!immediate && state.streaming) {
+    const streamingNow = Boolean(state.streaming) || anyLaneStreaming();
+    if (!immediate && streamingNow) {
       const now = performance.now();
       if (now - _lastRenderAt < 110) {
         if (!_renderTimer) {
@@ -6689,7 +6704,7 @@ You can start with a more structured option: one script, short captions, and a c
     // turns mutate cards in place (status, output), so they get a full rebuild
     // every 2s as a safety valve.
     const valveMs = lanesCarryWorkTimeline() ? 2000 : 20000;
-    if (state.streaming && _laneNodes.size && performance.now() - _lastFullRenderAt < valveMs) {
+    if (streamingNow && _laneNodes.size && performance.now() - _lastFullRenderAt < valveMs) {
       const signature = laneStructureSignature();
       if (signature === _lastStructureSig && patchStreamingLanes()) {
         if (content && (!preserveScroll || wasNearBottom)) {

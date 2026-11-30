@@ -5231,3 +5231,176 @@ def test_the_three_request_cards_share_one_visual_language():
     # Choices are rows inside the card, not pills: full width, left aligned.
     opts = block[block.index(".question-options .button {"):block.index(".question-options .button {") + 420]
     assert "width: 100%" in opts and "justify-content: flex-start" in opts
+
+
+# --------------------------------------------------------------------------
+# v6.9.0: no console box for MCP servers, no per-token rebuild, and a silent
+#         Google window no longer reads as "not signed in"
+# --------------------------------------------------------------------------
+def test_mcp_stdio_servers_spawn_without_a_console_window(monkeypatch):
+    """An enabled MCP server is a console program (node, npx, python): spawned
+    from a GUI process on Windows it opened an empty cmd box that stayed for
+    the whole session. The pipes stay; the box is gone."""
+    from arena.tools import mcp as mcp_mod
+    import subprocess as _sp
+
+    monkeypatch.setattr(mcp_mod, "_is_windows", lambda: True)
+    kwargs = mcp_mod._no_window_kwargs()
+    assert kwargs["creationflags"] & 0x08000000          # CREATE_NO_WINDOW
+    if hasattr(_sp, "STARTUPINFO"):                      # absent off-Windows
+        assert kwargs["startupinfo"].wShowWindow == 0    # SW_HIDE
+
+    monkeypatch.setattr(mcp_mod, "_is_windows", lambda: False)
+    assert mcp_mod._no_window_kwargs() == {}
+
+    src = Path(mcp_mod.__file__).read_text(encoding="utf-8")
+    assert "**_no_window_kwargs()" in src, "the spawn itself must carry the flags"
+
+
+def test_the_token_fast_path_actually_engages():
+    """`state.streaming` was never assigned, so every token rebuilt the whole
+    message list in every mode. The flag is now derived from the lanes."""
+    js = (Path(__file__).resolve().parent.parent / "arena" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "function anyLaneStreaming()" in js
+    assert "const streamingNow = Boolean(state.streaming) || anyLaneStreaming();" in js
+    assert "if (!immediate && streamingNow) {" in js
+    assert "if (streamingNow && _laneNodes.size && performance.now() - _lastFullRenderAt < valveMs) {" in js
+    assert "if (state.streaming && _laneNodes.size" not in js
+
+
+def test_a_silent_google_window_falls_back_to_its_last_proven_session(web, monkeypatch):
+    """The window is the session the person sees; while it is hidden or
+    navigating it cannot answer JS, and the jar probe speaks for another
+    session. Its last proven verdict wins over that silence."""
+    appmod, c, *_ = web
+
+    class SilentWindow:
+        window = object()
+
+        def ready(self):
+            return False
+
+        def cached_account(self, max_age=43200.0):
+            return {"signed_in": True, "email": "window@example.com",
+                    "name": "Window", "source": "window-cached", "window": True}
+
+    monkeypatch.setattr(appmod, "_google_engine", lambda: SilentWindow())
+    monkeypatch.setattr(appmod, "_google_http_account", lambda: {"signed_in": False,
+                                                                 "inconclusive": True})
+    live = appmod._google_live_account()
+    assert live["signed_in"] is True and live["source"] == "window-cached"
+
+    # A window that CAN answer still outvotes its own cache.
+    class AnsweringWindow(SilentWindow):
+        def ready(self):
+            return True
+
+        def account(self):
+            return {"signed_in": False, "email": "", "name": ""}
+
+    monkeypatch.setattr(appmod, "_google_engine", lambda: AnsweringWindow())
+    live = appmod._google_live_account()
+    assert live["signed_in"] is False and live["source"] == "window"
+
+
+def test_a_rate_limited_picture_turn_retries_the_session_that_uploaded_it():
+    """desktop-14.log 14:28: the jar upload succeeded, the HTTPS question hit
+    the interstitial, and the window — another session — quoted "the uploaded
+    file expired" twice. The HTTPS question is now retried before the handover."""
+    src = (Path(__file__).resolve().parent.parent / "arena" / "web" / "app.py").read_text(encoding="utf-8")
+    start = src.index("            retry = 0\n")
+    block = src[start:start + 1900]
+    assert "retrying over HTTPS" in block
+    assert 'http_error.code == "throttled" and retry < 2' in block
+    assert "_google_ask_with_deadline(client, effective, image=image_ref)" in block
+    assert "http_error = None" in block
+
+
+class _ComposerEngine:
+    """The window, reduced to what the composer route touches."""
+
+    def __init__(self, attach="attached", submit=True, host="www.google.com"):
+        self.host = host
+        self.calls = []
+        self._attach = attach
+        self._submit = submit
+
+    def ai_home_url(self, hl="en"):
+        self.calls.append(("home", hl))
+        return "https://www.google.com/search?udm=50&hl=%s" % hl
+
+    def load(self, url):
+        self.calls.append(("load", url))
+
+    def wait_ready(self, timeout=30.0):
+        self.calls.append(("wait", timeout))
+        return True
+
+    def attach_picture(self, b64, mime, name="picture.png", *, timeout=8.0):
+        self.calls.append(("attach", mime, name, len(b64)))
+        return self._attach
+
+    def _submit_in_page(self, prompt):
+        self.calls.append(("submit", prompt))
+        return self._submit
+
+    def lens_session(self, timeout=15.0):
+        self.calls.append(("lens_session",))
+        raise AssertionError("the composer route must not touch the Lens wire")
+
+    def lens_post(self, body, session_id, *, timeout=40.0):
+        self.calls.append(("lens_post",))
+        raise AssertionError("the composer route must not touch the Lens wire")
+
+
+def test_a_picture_goes_through_the_windows_own_composer(web, monkeypatch):
+    """Google's "the uploaded file expired" card is what a reference from one
+    session looks like in another. Handing the file to the page's own input
+    keeps upload and question inside one gesture and one session."""
+    appmod, c, *_ = web
+    monkeypatch.setattr(appmod, "_google_download_image",
+                        lambda item: (b"\x89PNG\r\n\x1a\nfake", "image/png"))
+    monkeypatch.setattr(appmod.google_http, "image_mime", lambda blob, declared: "image/png")
+
+    engine = _ComposerEngine()
+    assert appmod._google_window_compose(engine, [{"name": "cat.png"}], "what is this?", "ru") is True
+    kinds = [call[0] for call in engine.calls]
+    assert "attach" in kinds and "submit" in kinds
+    assert "lens_session" not in kinds and "lens_post" not in kinds
+    assert dict(engine.calls[-1] and {}) is not None
+    assert engine.calls[-1] == ("submit", "what is this?")
+
+    # A page with no picture input falls back to the Lens wire instead.
+    stubborn = _ComposerEngine(attach="no-input")
+    assert appmod._google_window_compose(stubborn, [{"name": "cat.png"}], "q", "ru") is False
+    assert all(call[0] != "submit" for call in stubborn.calls)
+
+    # Off google.com the composer page is loaded first.
+    away = _ComposerEngine(host="accounts.google.com.signin")
+    away.host = "example.com"
+    assert appmod._google_window_compose(away, [{"name": "cat.png"}], "q", "ru") is True
+    assert away.calls[0][0] in ("home", "load") or "load" in [c0[0] for c0 in away.calls]
+
+
+def test_the_picture_button_never_opens_a_native_file_dialog():
+    """Clicking Google's picture button clicks a hidden file input, which on
+    Windows opens a modal picker this app cannot fill — so the click is
+    captured and the file is set on the captured input instead."""
+    from arena import google_ai
+    src = Path(google_ai.__file__).read_text(encoding="utf-8")
+    assert "def attach_picture(" in src
+    guard = src[src.index("HTMLInputElement.prototype.click = function ()"):][:400]
+    assert "window.__arenaPicker = this" in guard
+    assert "DataTransfer" in src and "dt.items.add(file)" in src
+    assert "no-window" in src and "picker-timeout" in src
+    assert "AI_HOME_URL" in src
+
+
+def test_a_rate_limited_picture_turn_prefers_the_composer_then_the_wire():
+    src = (Path(__file__).resolve().parent.parent / "arena" / "web" / "app.py").read_text(encoding="utf-8")
+    start = src.index("                    composed = False\n")
+    block = src[start:start + 2600]
+    assert "_google_window_compose(engine, pictures, effective, hl)" in block
+    order = block.index("_google_window_compose") < block.index("_google_window_upload")
+    assert order, "the composer must be tried before the Lens wire"
+    assert 'str((image_ref or {}).get("via")) != "window"' in block

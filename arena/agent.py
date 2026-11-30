@@ -357,10 +357,15 @@ def run_shell_command(cmd: str, cwd) -> str:
         # /etc/profile files commonly use bashisms (`source`) that dash
         # rejects, which polluted every command's stderr.
         argv = [(shutil.which("bash") or "/bin/sh"), "-lc", cmd]
+    # The command runs inside the app: its output is piped and shown in the
+    # chat, so on Windows the cmd.exe box it would otherwise open is nothing
+    # but a flash of an empty console window per tool call.
+    from arena.tools.mcp import _no_window_kwargs
     proc = subprocess.Popen(argv, shell=False, cwd=str(cwd), stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, encoding="utf-8", errors="replace",
-                            start_new_session=not os_name_is_windows())
+                            start_new_session=not os_name_is_windows(),
+                            **_no_window_kwargs())
     out_chunks: List[str] = []
     err_chunks: List[str] = []
     state = {"last": time.time()}

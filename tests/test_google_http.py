@@ -256,3 +256,40 @@ def test_ask_reports_google_declining_a_tool_protocol():
     with pytest.raises(gh.GoogleHTTPError) as err:
         client.ask('Отвечай только JSON: {"tool":"list_files"}')
     assert err.value.code == "declined"
+
+
+class _FakePage:
+    def __init__(self, text, status=200):
+        self.text = text
+        self.status_code = status
+
+
+def _http_with_page(page):
+    client = gh.GoogleHTTP("SID=x", timeout=2)
+    client._get = lambda url, params=None, headers=None, allow_redirects=True: page
+    return client
+
+
+def test_only_google_may_say_signed_out():
+    """A rate-limit interstitial or a consent wall is *no answer*: marking it
+    "not signed in" is what made a signed-in person look signed out."""
+    signed = _http_with_page(_FakePage('<html><a href="/?SignOutOptions">menu</a></html>'))
+    info = signed.account()
+    assert info["signed_in"] is True and info["inconclusive"] is False
+
+    signed_out = _http_with_page(_FakePage(
+        '<html><a href="https://accounts.google.com/ServiceLogin?hl=ru">Sign in</a></html>'))
+    info = signed_out.account()
+    assert info["signed_in"] is False and info["inconclusive"] is False
+
+    interstitial = _http_with_page(_FakePage('<html><noscript>enablejs</noscript></html>'))
+    info = interstitial.account()
+    assert info["signed_in"] is False and info["inconclusive"] is True
+
+    consent = _http_with_page(_FakePage('<html>before continuing to Google</html>'))
+    info = consent.account()
+    assert info["signed_in"] is False and info["inconclusive"] is True
+
+    refused = _http_with_page(_FakePage("<html></html>", status=403))
+    info = refused.account()
+    assert info["signed_in"] is False and info["inconclusive"] is False

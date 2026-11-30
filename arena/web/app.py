@@ -288,7 +288,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.8.0"
+APP_VERSION = "6.9.0"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -1394,7 +1394,7 @@ def _check_accounts() -> dict:
         google_engine = _google_engine()
         if google_engine is not None:
             try:
-                google_signed = bool(google_engine.state().get("signed_in"))
+                google_signed = bool(google_engine.cached_account().get("signed_in"))
             except Exception:
                 google_signed = False
     if not google_signed and stored_google:
@@ -9332,7 +9332,17 @@ def _google_store_account(info: dict, added_by: str, cookie: str = "") -> dict:
     return record
 
 
+def _google_remember(info: dict) -> None:
+    try:
+        engine = _google_engine()
+        if engine is not None:
+            engine.remember_account(info)
+    except Exception:
+        LOG.debug("google remember_account failed", exc_info=True)
+
+
 def _google_on_signed_in(info: dict) -> None:
+    _google_remember(info)
     """Called by the window watcher the moment Google reports a session.
 
     The cookie jar is taken out of the window here: everything after sign-in
@@ -9469,15 +9479,24 @@ def _google_live_account() -> dict:
         info["window"] = _google_window_present()
         return info
     engine = _google_engine()
-    if engine is None or not getattr(engine, "window", None) or not engine.ready():
+    if engine is None or not getattr(engine, "window", None):
         # No window answer to weigh in: the HTTP verdict (including its
         # "inconclusive" mark) is all there is.
         return info or {"signed_in": False, "email": "", "name": "",
                         "window": False, "source": "http"}
-    live = engine.account()
-    live["window"] = True
-    live["source"] = "window"
-    return live
+    if engine.ready():
+        live = engine.account()
+        live["window"] = True
+        live["source"] = "window"
+        return live
+    # The window exists but is silent (hidden, navigating, rate-limited). Its
+    # last proven signed-in verdict is closer to what the person sees than the
+    # jar probe, which speaks for a different session.
+    cached = engine.cached_account()
+    if cached:
+        return cached
+    return info or {"signed_in": False, "email": "", "name": "",
+                    "window": False, "source": "http"}
 
 
 def _google_window_present() -> bool:
@@ -9620,6 +9639,50 @@ def _google_window_upload(engine, pictures, hl: str = "ru"):
         return None
 
 
+def _google_window_compose(engine, pictures, prompt: str, hl: str = "ru") -> bool:
+    """Ask *with* the picture through the window's own composer box.
+
+    A blob reference only means something to the session that uploaded it, and
+    every reference this app could build (jar upload, in-page Lens upload) was
+    quoted back by the window as "the uploaded file expired or you don't have
+    access to it". So do what a person does: put the file into the composer's
+    own file input and let Google's own JS upload and ask. One gesture, one
+    session, no reference to hand over. True when the question went that way.
+    """
+    try:
+        blob, declared = _google_download_image(pictures[0])
+    except Exception as exc:
+        LOG.info("google composer: the picture could not be read: %s: %s",
+                 type(exc).__name__, exc)
+        return False
+    mime = google_http.image_mime(blob, declared)
+    if not mime:
+        LOG.info("google composer: not a picture Google AI mode takes")
+        return False
+    payload = base64.b64encode(blob).decode("ascii")
+    if len(payload) > 8_000_000:
+        LOG.info("google composer: %s bytes is too big to hand to the page", len(blob))
+        return False
+    try:
+        host = str(getattr(engine, "host", "") or "")
+        if not host.endswith("google.com"):
+            engine.load(engine.ai_home_url(hl))
+            engine.wait_ready(20.0)
+        status = engine.attach_picture(payload, mime,
+                                       str(pictures[0].get("name") or "picture.png"))
+        if not str(status).startswith("attached"):
+            LOG.info("google composer: the page took no picture (%s)", status)
+            return False
+        # Google's own uploader needs a moment before the box will send.
+        time.sleep(2.5)
+        submitted = engine._submit_in_page(prompt)
+        LOG.info("google composer: picture attached, question submitted=%s", submitted)
+        return bool(submitted)
+    except Exception as exc:
+        LOG.info("google composer failed: %s: %s", type(exc).__name__, exc)
+        return False
+
+
 def _google_track_stream(chat_id, message, attachments=None):
     """One Google AI mode turn: drive the window, save what Google rendered."""
     existing = _load_chat(chat_id) or {}
@@ -9741,6 +9804,41 @@ def _google_track_stream(chat_id, message, attachments=None):
                 LOG.info("google http answer: %s chars in %ss, %s sources",
                          result.get("chars"), result.get("elapsed"), len(sources))
 
+            # A picture blob belongs to the session that uploaded it and does
+            # not live long. When the only problem is Google's rate limit, the
+            # jar session is proven good by the upload itself — so retry the
+            # HTTPS question a couple of times before handing the turn to the
+            # window, whose session cannot read that blob (field log 14:28:
+            # upload ok, "throttled", window quoted "the uploaded file
+            # expired" twice and the turn died).
+            retry = 0
+            while (not answer and image_ref is not None and http_error is not None
+                   and http_error.code == "throttled" and retry < 2):
+                retry += 1
+                yield _sse({"type": "notice", "model": "a",
+                            "text": f"Google rate-limited the request — retrying over HTTPS "
+                                    f"({retry}/2) in the session that uploaded the picture."})
+                time.sleep(3.5)
+                try:
+                    result = _google_ask_with_deadline(client, effective, image=image_ref)
+                except google_http.GoogleHTTPError as exc:
+                    LOG.info("google http retry %d failed: %s", retry, exc.code)
+                    http_error = exc
+                except _GoogleDeadline:
+                    LOG.info("google http retry %d: no answer in budget", retry)
+                    http_error = google_http.GoogleHTTPError(
+                        "timeout", "Google did not finish an answer in time.")
+                except Exception as exc:
+                    LOG.exception("google http retry crashed")
+                    http_error = google_http.GoogleHTTPError(
+                        "google_internal", f"{type(exc).__name__}: {exc}")
+                else:
+                    answer = result.get("text") or ""
+                    sources = result.get("sources") or []
+                    http_error = None
+                    LOG.info("google http answer after retry %d: %s chars in %ss",
+                             retry, result.get("chars"), result.get("elapsed"))
+
         # A refused session is the account's problem, not the chat's: mark it
         # once the answer really failed, so the profile button can say so.
         if not answer and http_error is not None and http_error.code in _GOOGLE_SESSION_DEAD:
@@ -9825,12 +9923,22 @@ def _google_track_stream(chat_id, message, attachments=None):
                              poll_i, time.time() - t0, len(w_text), expired_seen)
 
                 try:
+                    composed = False
                     if pictures:
-                        # A picture uploaded over plain HTTPS belongs to the
-                        # saved cookie jar, not to this window's session; quoting
-                        # it here is what made Google answer "the uploaded file
-                        # expired or you don't have access to it". Upload inside
-                        # the page instead, so upload and question share a session.
+                        # Route 1: the page's own composer takes the file and
+                        # asks with it — upload and question in one session.
+                        yield _sse({"type": "agent", "model": "a",
+                                    "stage": "Handing the picture to Google's own box…"})
+                        composed = _google_window_compose(engine, pictures, effective, hl)
+                        if composed:
+                            LOG.info("[google-fallback] the composer took the picture")
+                            yield from _poll_window()
+                    if not composed and pictures:
+                        # Route 2: the Lens wire inside the page. A picture
+                        # uploaded over plain HTTPS belongs to the saved cookie
+                        # jar, not to this window's session; quoting it here is
+                        # what made Google answer "the uploaded file expired or
+                        # you don't have access to it".
                         in_page = _google_window_upload(engine, pictures, hl)
                         if in_page:
                             image_ref = in_page
@@ -9839,16 +9947,29 @@ def _google_track_stream(chat_id, message, attachments=None):
                             yield _sse({"type": "notice", "model": "a",
                                         "text": "The picture could not be uploaded inside the "
                                                 "Google window — the question goes as text only."})
-                    target_url = (google_http.image_query_url(effective, hl, image_ref)
-                                  if image_ref else engine.search_url(effective, hl))
-                    LOG.info("[google-fallback] start: url_len=%d window=%s ready=%s",
-                             len(target_url), bool(engine.window),
-                             getattr(engine, "_ready", None))
-                    engine.load(target_url)
-                    # Give WebView2 a moment to finish initial navigation before
-                    # evaluating JS (avoids the 6s eval timeout during load).
-                    time.sleep(3.5)
-                    yield from _poll_window()
+                    if composed:
+                        LOG.info("[google-fallback] composer answer: %s chars", len(w_text))
+                        if not w_text.strip():
+                            composed = False  # nothing came of it: try the wire
+                    if not composed:
+                        if pictures and str((image_ref or {}).get("via")) != "window":
+                            # The reference in hand belongs to the cookie jar,
+                            # which this window cannot read: make one here.
+                            in_page = _google_window_upload(engine, pictures, hl)
+                            if in_page:
+                                image_ref = in_page
+                            else:
+                                image_ref = None
+                        target_url = (google_http.image_query_url(effective, hl, image_ref)
+                                      if image_ref else engine.search_url(effective, hl))
+                        LOG.info("[google-fallback] start: url_len=%d window=%s ready=%s",
+                                 len(target_url), bool(engine.window),
+                                 getattr(engine, "_ready", None))
+                        engine.load(target_url)
+                        # Give WebView2 a moment to finish initial navigation
+                        # before evaluating JS (avoids the 6s eval timeout).
+                        time.sleep(3.5)
+                        yield from _poll_window()
                     if expired_seen and pictures:
                         # The page quoted a blob it cannot read: upload again in
                         # this session and ask once more.

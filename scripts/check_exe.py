@@ -106,7 +106,7 @@ def build_checks(modules, entries):
     app = modules["arena.web.app"]
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.8.0", b"6.8.0" in app))
+    checks.append(("app: APP_VERSION 6.9.0", b"6.9.0" in app))
     checks.append(("app: native create direct with genuine-cx ladder",
                    b"genuine-cx+connectors" in app and b"_native_drive" not in app))
     checks.append(("app: turn-complete record detection + drain resume",
@@ -459,6 +459,31 @@ def build_checks(modules, entries):
                    b"bootGate" not in index and b"bootSteps" not in index
                    and b"runBootGate" not in app_js and b"BOOT_STEPS" not in app_js
                    and b"/api/readiness" not in app and b".boot-gate" not in style))
+    # ---- v6.9.0: MCP servers without a console box, no per-token rebuild,
+    #      a silent Google window keeps its last proven session ----
+    mcp_m = modules.get("arena.tools.mcp", b"")
+    google_ai_m2 = modules.get("arena.google_ai", b"")
+    checks.append(("6.9.0: an enabled MCP server spawns no console window",
+                   b"_no_window_kwargs" in mcp_m and b"CREATE_NO_WINDOW" in mcp_m
+                   and b"STARTF_USESHOWWINDOW" in mcp_m))
+    checks.append(("6.9.0: a streaming token patches its lane instead of rebuilding",
+                   b"anyLaneStreaming" in app_js and b"streamingNow" in app_js
+                   and b"if (streamingNow && _laneNodes.size" in app_js))
+    checks.append(("6.9.0: only Google may disprove a Google session",
+                   b"ServiceLogin" in google_m and b"inconclusive" in google_m
+                   and b"remember_account" in google_ai_m2
+                   and b"cached_account" in google_ai_m2
+                   and b"window-cached" in google_ai_m2
+                   and b"cached_account" in app))
+    checks.append(("6.9.0: a rate-limited picture turn retries the uploading session",
+                   b"retrying over HTTPS" in app
+                   and b"google http retry %d failed: %s" in app))
+    checks.append(("6.9.0: a picture is handed to the window's own composer first",
+                   b"_google_window_compose" in app and b"attach_picture" in google_ai_m2
+                   and b"__arenaPicker" in google_ai_m2 and b"DataTransfer" in google_ai_m2
+                   and b"AI_HOME_URL" in google_ai_m2))
+    checks.append(("6.9.0: the agent's shell runs without a console box either",
+                   b"_no_window_kwargs" in modules.get("arena.agent", b"")))
     # ---- v6.8.0: request cards reach the person mid-turn, in the app's style ----
     checks.append(("6.8.0: a card the agent raises mid-turn appears during the turn",
                    b"!anyGenerationRunning() && !state.remoteBusy" in app_js

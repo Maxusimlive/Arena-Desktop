@@ -242,6 +242,9 @@ def _note_once(key: str, message: str) -> None:
 
 
 SEARCH_URL = "https://www.google.com/search?{query}&udm=50&hl={hl}"
+# AI mode with no question yet: the composer (and its picture button) is on
+# screen and nothing has been asked, so a picture can be attached first.
+AI_HOME_URL = "https://www.google.com/search?udm=50&hl={hl}"
 HOME_URL = "https://www.google.com/"
 ACCOUNT_URL = "https://myaccount.google.com/"
 
@@ -283,6 +286,7 @@ class GoogleEngine:
         self.host = ""
         self.visible = False
         self.last_error: Optional[str] = None
+        self._last_account: Optional[dict] = None
         self._nav_marker = 0.0
         self._lock = threading.Lock()
         # pywebview refuses every call on a window that was never shown (it
@@ -496,13 +500,39 @@ class GoogleEngine:
             time.sleep(0.25)
         return self.ready()
 
+    def remember_account(self, info: dict) -> None:
+        """Cache the last session the window itself proved to be signed in.
+
+        The window is the session a person sees as "signed in to Google", but
+        it only answers JS while a page is loaded. Between pages (hidden,
+        navigating, rate-limited) the HTTPS probe of the saved jar is the only
+        voice left — and it speaks for the jar, not for the window. This cache
+        lets the window's last proven verdict outlive its silence.
+        """
+        if isinstance(info, dict) and info.get("signed_in"):
+            self._last_account = {
+                "signed_in": True,
+                "email": str(info.get("email") or ""),
+                "name": str(info.get("name") or ""),
+                "at": time.time(),
+            }
+
+    def cached_account(self, max_age: float = 43200.0) -> dict:
+        info = getattr(self, "_last_account", None) or {}
+        if info.get("signed_in") and (time.time() - float(info.get("at") or 0)) < max_age:
+            return dict(info, source="window-cached", window=True)
+        return {}
+
     def state(self) -> dict:
+        cached = self.cached_account()
         return {
             "attached": self.window is not None,
             "ready": self.ready(),
             "host": self.host,
             "open": self.visible,
             "error": self.last_error,
+            "signed_in": bool(cached),
+            "email": cached.get("email") or "",
         }
 
     # -- window ----------------------------------------------------------
@@ -1740,6 +1770,8 @@ class GoogleEngine:
             if not email:
                 email = self._email_via_http()
                 name = name or email
+        if signed:
+            self.remember_account({"signed_in": True, "email": email, "name": name})
         return {"signed_in": signed, "email": email if signed else "",
                 "name": (name or email) if signed else "",
                 "email_known": bool(email) if signed else False,
@@ -1897,6 +1929,111 @@ class GoogleEngine:
     def search_url(prompt: str, hl: str = "en") -> str:
         query = urllib.parse.urlencode({"q": prompt})
         return SEARCH_URL.format(query=query, hl=hl or "en")
+
+    def ai_home_url(self, hl: str = "en") -> str:
+        """AI mode with an empty question: the composer, nothing asked yet."""
+        return AI_HOME_URL.format(hl=hl or "en")
+
+    # A picture is handed to the page the way a person does it: the file goes
+    # into the composer's own file input, Google's own JS uploads it and asks
+    # with it, so the upload and the question can never end up in different
+    # sessions (the "the uploaded file expired" card of 2026-11-30).
+    _ATTACH_PREPARE = """((b64, mime, name) => {
+      try {
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        window.__arenaFile = new File([bytes], name, {type: mime});
+      } catch (e) { return 'bad-base64:' + e; }
+      if (!window.__arenaGuard) {
+        window.__arenaGuard = true;
+        window.__arenaPicker = null;
+        const orig = HTMLInputElement.prototype.click;
+        HTMLInputElement.prototype.click = function () {
+          // Google's picture button clicks a hidden file input, which would
+          // open a native file dialog this app cannot fill. Capture it instead.
+          if (this.type === 'file') { window.__arenaPicker = this; return; }
+          return orig.apply(this, arguments);
+        };
+      }
+      return 'ready';
+    })(%s, %s, %s)"""
+
+    _ATTACH_NOW = """(() => {
+      const file = window.__arenaFile;
+      if (!file) return 'no-file';
+      window.__arenaPicker = null;
+      const attach = (el) => {
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        el.files = dt.files;
+        el.dispatchEvent(new Event('input', {bubbles: true}));
+        el.dispatchEvent(new Event('change', {bubbles: true}));
+      };
+      const inputs = Array.from(document.querySelectorAll('input[type="file"]'));
+      const target = inputs.find((i) => !i.accept || /image/i.test(i.accept));
+      if (target) { attach(target); return 'attached'; }
+      const label = /image|photo|picture|camera|lens|upload|\u0438\u0437\u043e\u0431\u0440\u0430\u0436|\u0444\u043e\u0442\u043e|\u043a\u0430\u0440\u0442\u0438\u043d|\u043a\u0430\u043c\u0435\u0440|\u0437\u0430\u0433\u0440\u0443\u0437/i;
+      const btn = Array.from(document.querySelectorAll(
+          'button, [role="button"], [aria-label], [data-tooltip]'))
+        .find((b) => label.test(String(b.getAttribute('aria-label') || '') + '|'
+          + String(b.getAttribute('data-tooltip') || '') + '|'
+          + String(b.getAttribute('title') || '')));
+      if (!btn) return inputs.length ? 'no-image-input:' + inputs.length : 'no-input';
+      btn.click();
+      return 'clicked';
+    })()"""
+
+    _ATTACH_PICKER = """(() => {
+      const el = window.__arenaPicker;
+      const file = window.__arenaFile;
+      if (!el || !file) return 'waiting';
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      try { el.files = dt.files; } catch (e) { return 'files-readonly:' + e; }
+      el.dispatchEvent(new Event('input', {bubbles: true}));
+      el.dispatchEvent(new Event('change', {bubbles: true}));
+      window.__arenaPicker = null;
+      return 'attached:picker';
+    })()"""
+
+    def attach_picture(self, b64: str, mime: str, name: str = "picture.png",
+                       *, timeout: float = 8.0) -> str:
+        """Put a picture into the composer's file input from inside the page.
+
+        Returns ``attached`` (or ``attached:picker``) when the file reached an
+        input and its change event fired; anything else is the reason it did
+        not (``no-input``, ``clicked`` + timeout, ``bad-base64``, ...) so the
+        caller can fall back to the Lens wire instead.
+        """
+        if not self.window:
+            return "no-window"
+        prepared = self.run_script_safe(
+            self._ATTACH_PREPARE % (json.dumps(str(b64 or "")), json.dumps(str(mime or "")),
+                                    json.dumps(str(name or "picture.png"))),
+            limit=20.0)
+        prepared = str(prepared or "")
+        if prepared.startswith("bad-base64"):
+            LOG.info("google attach: %s", prepared)
+            return prepared
+        first = str(self.run_script_safe(self._ATTACH_NOW, limit=8.0) or "")
+        LOG.info("google attach: %s", first)
+        if first.startswith("attached"):
+            return first
+        if first != "clicked":
+            return first or "no-input"
+        deadline = time.time() + max(0.5, timeout)
+        while time.time() < deadline:
+            time.sleep(0.35)
+            step = str(self.run_script_safe(self._ATTACH_PICKER, limit=8.0) or "")
+            if step.startswith("attached"):
+                LOG.info("google attach: %s after the picture button", step)
+                return step
+            if step and step != "waiting":
+                LOG.info("google attach: %s", step)
+                return step
+        LOG.info("google attach: the picture button opened no file input")
+        return "picker-timeout"
 
     def _submit_in_page(self, prompt: str) -> bool:
         """Type the follow-up into Google's own box so the thread continues."""

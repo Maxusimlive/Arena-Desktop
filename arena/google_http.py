@@ -1009,16 +1009,16 @@ class GoogleHTTP:
         response = self._get(HOME_URL, headers=DOC_HEADERS)
         body = response.text or ""
         signed_in = "SignOutOptions" in body
-        # A rate-limit interstitial or a consent wall carries no SignOutOptions
-        # either, so "not signed in" from those pages is a guess, not an
-        # answer: mark them inconclusive and let the caller fall back to the
-        # session it already holds.
-        inconclusive = (response.status_code != 200
-                        or "enablejs" in body
-                        or "если переадресация не будет выполнена" in body)
+        # Only Google itself may say "signed out": its signed-out home carries
+        # the ServiceLogin link, and a refused session answers 401/403. Every
+        # other page without SignOutOptions — a rate-limit interstitial, a
+        # consent wall, a redirect — is *no answer*, not a verdict: marking it
+        # inconclusive lets the caller fall back to the session it holds.
+        disproved = (response.status_code in (401, 403)
+                     or "ServiceLogin" in body)
         info = {"signed_in": signed_in, "email": "", "name": "", "source": "http",
                 "status": response.status_code,
-                "inconclusive": bool(inconclusive and not signed_in)}
+                "inconclusive": bool(not signed_in and not disproved)}
         if signed_in:
             info.update(_account_label(body))
         return info

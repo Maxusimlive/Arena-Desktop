@@ -20,6 +20,7 @@ Things that are broken or unfinished in Arena Desktop. Fixes and pull requests a
 
 ## Accounts
 
+- **The Google badge can lag a real sign-out by one window visit.** A silent window's last proven session now outranks the jar probe, so a session that died while the window was closed shows as signed in until the window answers again or Settings ▸ Google ▸ verify re-asks Google. Proven-dead sessions still get the expired mark and the purge dialog.
 - **The expired-accounts dialog returns on every launch while anything is expired.** "Keep them" is a decision for this launch only; the accounts stay in the menus (marked) until you remove them or sign in to them again. Purging the *current* Arena account leaves the app with no current account until you pick or sign in to another one.
 - **A stored Google session shows as signed in without a fresh live proof.** When Google rate-limits the probe and no window is open, the badge trusts the saved session (`source: "stored"`). Settings ▸ Google ▸ verify re-asks Google and will mark the account expired if Google rejects it.
 

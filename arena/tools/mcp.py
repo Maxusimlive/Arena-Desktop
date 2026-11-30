@@ -16,6 +16,33 @@ from pathlib import Path
 from arena.tools.base import BaseTool
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _no_window_kwargs() -> Dict[str, Any]:
+    """Spawn flags that keep a stdio MCP server from opening a console box.
+
+    A stdio server (node, npx, python ...) is a console program; a GUI process
+    that spawns one on Windows gets a visible empty command window for the
+    whole life of the server. CREATE_NO_WINDOW keeps the JSON-RPC pipes and
+    removes the box; the STARTUPINFO is belt-and-braces for children that
+    would create their own window.
+    """
+    if not _is_windows():
+        return {}
+    kwargs: Dict[str, Any] = {
+        "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+    }
+    startup = getattr(subprocess, "STARTUPINFO", None)
+    if startup is not None:
+        info = startup()
+        info.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
+        info.wShowWindow = 0
+        kwargs["startupinfo"] = info
+    return kwargs
+
+
 class McpStdioClient:
     """Lightweight STDIO client for MCP servers implementing JSON-RPC 2.0."""
 
@@ -64,6 +91,7 @@ class McpStdioClient:
                 bufsize=1,
                 cwd=self.cwd,
                 env=self.env,
+                **_no_window_kwargs(),
             )
             self._running = True
             self._reader_thread = threading.Thread(target=self._read_loop, daemon=True)

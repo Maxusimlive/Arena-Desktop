@@ -71,7 +71,9 @@ def main(path: str) -> int:
                    and b"createPairwiseFeedback" in engine))
 
     app = modules["arena.web.app"]
-    checks.append(("app: APP_VERSION 6.2.1", b"6.2.1" in app))
+    app_js = entries.get("arena/web/static/app.js", b"")
+    style_css = entries.get("arena/web/static/style.css", b"")
+    checks.append(("app: APP_VERSION 6.3.0", b"6.3.0" in app))
     checks.append(("app: native create direct with genuine-cx ladder",
                    b"genuine-cx+connectors" in app and b"_native_drive" not in app))
     checks.append(("app: turn-complete record detection + drain resume",
@@ -107,6 +109,29 @@ def main(path: str) -> int:
                    and b"event.target.closest?.('.modal-backdrop')) return" not in app_js
                    and b"activePopover.trigger === trigger" in app_js))
 
+    checks.append(("6.3.0 app: Google AI mode says the file did not travel",
+                   b"google_no_files" in app and b"did not receive the file" in app
+                   and b"def _google_track_stream(chat_id, message, attachments=None)" in app))
+    checks.append(("6.3.0 app.js: Google composer refuses files instead of dropping them",
+                   b"Google AI mode does not receive files" in app_js
+                   and b"Google AI mode: no files" in app_js))
+    checks.append(("6.3.0 app.js: lane toolbar (regenerate / copy / collapse / wide)",
+                   b"data-regen-lane" in app_js and b"data-collapse-lane" in app_js
+                   and b"data-expand-lane" in app_js and b"laneCardRefs" in app_js
+                   and b"regenerateFromLane" in app_js))
+    checks.append(("6.3.0 app.js: measured thinking window + sealed lane timing",
+                   b"function thoughtLabel" in app_js and b"Thought for " in app_js
+                   and b"reasoningStartedAt" in app_js and b"function sealLane" in app_js))
+    checks.append(("6.3.0 app.js: anonymous Battle slot title + mode on <body>",
+                   b"Assistant ${key.toUpperCase()}" in app_js
+                   and b"model-id-mono" in app_js and b"lane-slot-title" in app_js
+                   and b"setAttribute('data-mode'" in app_js))
+    checks.append(("6.3.0 style.css: lane cards, winner edge, tools, thought block",
+                   b".model-id-mono" in style_css and b".lane-slot-title" in style_css
+                   and b".assistant-lane.is-winner" in style_css and b".lane-tools" in style_css
+                   and b".lane-collapsed-note" in style_css and b".thought-summary" in style_css
+                   and b'body[data-mode="battle"] .message-list' in style_css))
+
     history_sync = modules["arena.history_sync"]
     checks.append(("history_sync: snapshot lastEventId cursor",
                    b"agentic_last_event_id" in history_sync))
@@ -133,7 +158,6 @@ def main(path: str) -> int:
                    b"terms-of-use" in index and b"privacy-policy" in index
                    and b"cookie-policy" in index))
 
-    app_js = entries.get("arena/web/static/app.js", b"")
     checks.append(("app.js: demo app_version 6.0.0", b"app_version: '6.0.0'" in app_js))
     checks.append(("app.js: cloud chat open passes title",
                    b"openArenaChat(id, type, title)" in app_js))

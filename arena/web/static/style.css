@@ -6661,3 +6661,185 @@ body[data-track="google"] .composer-card:focus-within {
 /* A popover opened from inside a modal (Settings → Add MCP) has to stack
    above the modal backdrop, and never be clipped by it. */
 .popover.popover-over-modal { z-index: 260; }
+
+/* ==========================================================================
+   6.3.0 — Battle / Side by side / Direct lane redesign (arena.ai look)
+   Every lane is a card: identity line on top (org mark + model id in
+   monospace, or "ASSISTANT A" in small caps while a Battle is anonymous),
+   a toolbar on the right (regenerate · copy · collapse · wide), the folded
+   "Thought for N seconds" reasoning block, and a green edge on the lane the
+   person voted for.  Later layers win, so this block overrides the earlier
+   transparent-lane rules with the same specificity + !important.
+   ========================================================================== */
+.message-list { max-width: 860px !important; }
+body[data-mode="battle"] .message-list,
+body[data-mode="side-by-side"] .message-list { max-width: 1180px !important; }
+
+.lane-grid { gap: 14px !important; margin-top: 14px !important; }
+.lane-grid.lanes-2 { gap: 14px !important; align-items: stretch !important; }
+
+.assistant-lane,
+.lanes-1 .assistant-lane,
+body[data-track="google"] .assistant-lane {
+  position: relative;
+  background: #14161a !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 14px !important;
+  padding: 13px 15px 12px !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25) !important;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+}
+.assistant-lane:hover { border-color: rgba(255, 255, 255, 0.14) !important; }
+.assistant-lane.is-streaming {
+  background: #15171c !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.04), 0 6px 22px rgba(0, 0, 0, 0.35) !important;
+}
+/* The lane the person voted for keeps a green edge, like the site. */
+.assistant-lane.is-winner {
+  border-color: #2e7d4f !important;
+  background: linear-gradient(180deg, rgba(46, 125, 79, 0.10), rgba(46, 125, 79, 0.03)) , #14181a !important;
+  box-shadow: 0 0 0 1px rgba(46, 125, 79, 0.35), 0 8px 26px rgba(0, 0, 0, 0.35) !important;
+}
+.assistant-lane.is-winner::after {
+  content: ""; position: absolute; inset: -1px; border-radius: 14px;
+  pointer-events: none; border: 1px solid rgba(74, 222, 128, 0.22);
+}
+/* "Read wide" takes the whole row; the other lane drops below it. */
+.lane-grid.lanes-2 .assistant-lane.is-expanded {
+  grid-column: 1 / -1;
+  max-width: none;
+}
+.assistant-lane.is-expanded .markdown { font-size: 15.5px !important; }
+
+/* --- identity line ------------------------------------------------------ */
+.assistant-head {
+  display: flex !important;
+  align-items: center !important;
+  gap: 9px !important;
+  min-height: 30px !important;
+  margin-bottom: 11px !important;
+  padding: 0 0 9px !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07) !important;
+}
+.assistant-lane.is-collapsed .assistant-head,
+.assistant-lane.is-streaming .assistant-head { border-bottom-color: rgba(255, 255, 255, 0.05) !important; }
+.assistant-id { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; }
+.model-name {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: #eceef2 !important; font-size: 12.5px !important; font-weight: 600 !important;
+  letter-spacing: 0 !important; text-transform: none !important;
+}
+/* A revealed model id reads like code: monospace, slightly dimmer. */
+.model-name.model-id-mono {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace) !important;
+  font-size: 12px !important; font-weight: 500 !important; letter-spacing: -0.01em !important;
+  color: #dfe3e8 !important;
+}
+.model-name.model-id-mono + .lane-badge { display: none; }
+/* An anonymous Battle lane is a slot, not a model: small caps. */
+.model-name.lane-slot-title {
+  font-size: 10.5px !important; font-weight: 700 !important;
+  letter-spacing: 0.14em !important; text-transform: uppercase !important;
+  color: #9aa1a9 !important;
+}
+.lane-badge {
+  padding: 1px 6px !important; border-radius: 4px !important;
+  background: rgba(255, 255, 255, 0.07) !important; color: #a8b0b8 !important;
+  font-size: 9px !important; font-weight: 700 !important; letter-spacing: 0.06em !important;
+}
+.assistant-head .option-desc { color: #868d95 !important; font-size: 10px !important; }
+
+/* --- toolbar ------------------------------------------------------------ */
+.lane-tools {
+  display: flex; align-items: center; gap: 2px;
+  margin-left: auto; flex: none;
+  opacity: 0.45; transition: opacity 140ms ease;
+}
+.assistant-lane:hover .lane-tools,
+.assistant-lane:focus-within .lane-tools,
+.lane-tools:focus-within { opacity: 1; }
+.lane-tools .generating-label { margin-right: 6px; }
+.lane-tool {
+  width: 27px !important; height: 27px !important;
+  display: grid !important; place-items: center !important;
+  padding: 0 !important; margin: 0 !important;
+  border: 1px solid transparent !important; border-radius: 8px !important;
+  background: transparent !important; color: #98a1aa !important;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.lane-tool .icon { width: 14px !important; height: 14px !important; }
+.lane-tool:hover { background: rgba(255, 255, 255, 0.08) !important; color: #f0f2f5 !important; }
+.lane-tool:focus-visible { outline: none; border-color: rgba(255, 255, 255, 0.28) !important; color: #f0f2f5 !important; }
+.lane-tool.is-on { background: rgba(255, 255, 255, 0.10) !important; color: #f0f2f5 !important; }
+.lane-collapse .icon { transition: transform 160ms ease; }
+.lane-collapse.is-collapsed .icon { transform: rotate(180deg); }
+.assistant-lane.is-winner .lane-tool { color: #b6d8c2; }
+
+/* --- folded reasoning: "Thought for N seconds" -------------------------- */
+.reasoning {
+  margin: 0 0 12px !important;
+  border: 0 !important; border-left: 2px solid rgba(255, 255, 255, 0.12) !important;
+  border-radius: 0 !important; background: transparent !important;
+  padding: 0 0 0 10px !important;
+}
+.reasoning summary {
+  display: flex !important; align-items: center; gap: 6px;
+  padding: 0 !important; color: #8d959d !important;
+  font-size: 11.5px !important; font-weight: 500 !important; letter-spacing: 0 !important;
+  text-transform: none !important; cursor: pointer; list-style: none;
+}
+.reasoning summary::before { content: none !important; }
+.reasoning summary::-webkit-details-marker { display: none !important; }
+.thought-summary .thought-chevron { display: grid; place-items: center; transition: transform 160ms ease; }
+.thought-summary .thought-chevron .icon { width: 12px; height: 12px; }
+.reasoning[open] .thought-summary .thought-chevron { transform: rotate(90deg); }
+.reasoning summary:hover { color: #c6ccd2 !important; }
+.reasoning-content {
+  padding: 7px 0 0 !important; color: #9aa2aa !important;
+  font-size: 12.5px !important; line-height: 1.62 !important;
+}
+
+/* --- body, streaming, collapsed ----------------------------------------- */
+.assistant-lane .markdown { color: #e6e8ec !important; }
+.assistant-lane.is-collapsed .markdown-collapsed { display: none !important; }
+.assistant-lane.is-collapsed .sources,
+.assistant-lane.is-collapsed .answer-footnote { display: none !important; }
+.lane-collapsed-note {
+  display: flex; align-items: flex-start; gap: 8px; width: 100%;
+  padding: 8px 10px; margin: 0;
+  border: 1px dashed rgba(255, 255, 255, 0.12); border-radius: 10px;
+  background: rgba(255, 255, 255, 0.02); color: #98a1aa;
+  font: inherit; font-size: 12px; line-height: 1.55; text-align: left; cursor: pointer;
+}
+.lane-collapsed-note:hover { background: rgba(255, 255, 255, 0.05); color: #c8ced4; }
+.lane-collapsed-note .icon { width: 13px; height: 13px; flex: none; margin-top: 2px; }
+.lane-collapsed-note span { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+
+.loading-block {
+  padding: 10px 0 !important; color: #8d959d !important; font-size: 12.5px !important;
+}
+.generating-label { color: #a7b0b8 !important; font-size: 10.5px !important; }
+.answer-footnote {
+  margin-top: 12px !important; padding-top: 9px !important;
+  border-top: 1px solid rgba(255, 255, 255, 0.06) !important;
+  color: #7d858d !important; font-size: 10px !important;
+}
+.assistant-lane.is-collapsed .lane-collapsed-note + .answer-footnote { display: block !important; }
+
+/* Google AI mode keeps its own tint on the same card shape. */
+body[data-track="google"] .assistant-lane {
+  background: #131924 !important;
+  border-color: rgba(110, 168, 255, 0.18) !important;
+}
+body[data-track="google"] .assistant-lane.is-streaming { border-color: rgba(110, 168, 255, 0.34) !important; }
+
+/* Narrow windows: one lane per row, toolbar always visible (touch). */
+@media (max-width: 900px) {
+  .lane-grid.lanes-2 { grid-template-columns: minmax(0, 1fr) !important; gap: 12px !important; }
+  .lane-tools { opacity: 1; }
+  .assistant-lane { padding: 12px 13px 11px !important; }
+  body[data-mode="battle"] .message-list,
+  body[data-mode="side-by-side"] .message-list { max-width: 860px !important; }
+}

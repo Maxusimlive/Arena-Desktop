@@ -89,6 +89,8 @@
     mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7"/>',
     'arrow-down': '<path d="M12 5v14M6.5 13.5 12 19l5.5-5.5"/>',
     compress: '<path d="M9.5 3.5 4 9M4 4.8V9h4.2M14.5 3.5 20 9M20 4.8V9h-4.2M9.5 20.5 4 15M4 19.2V15h4.2M14.5 20.5 20 15M20 19.2V15h-4.2"/>',
+    maximize: '<path d="M4 9V4h5"/><path d="M20 15v5h-5"/><path d="M15 4h5v5"/><path d="M9 20H4v-5"/>',
+    minimize: '<path d="M9 4v5H4"/><path d="M15 20v-5h5"/><path d="M20 9h-5V4"/><path d="M4 15h5v5"/>',
     paperclip: '<path d="m21.4 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
     'grid-plus': '<rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><path d="M17 13.5v7M13.5 17h7"/>',
     monitor: '<rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M8.5 20h7M12 16.5V20"/>',
@@ -5229,11 +5231,29 @@ You can start with a more structured option: one script, short captions, and a c
     return el('div', { class: 'answer-footnote' }, el('span', { text: parts.join(' | ') }));
   }
 
+  // Lane toolbar buttons (regenerate / collapse / wide) are rebuilt on every
+  // render, so the live lane object is looked up from the card they sit in.
+  const laneCardRefs = new WeakMap();
+
+  function thoughtLabel(lane) {
+    // The site folds the reasoning behind a "Thought for N seconds" line; the
+    // desktop client has to measure that window itself while streaming.
+    const start = Number(lane.reasoningStartedAt) || 0;
+    const end = Number(lane.reasoningEndedAt) || Number(lane.completedAt) || 0;
+    if (!start || !end || end <= start) return lane.demo ? "Thought for 2 seconds · demo" : "Thought process";
+    const sec = Math.max(1, Math.round((end - start) / 1000));
+    return `Thought for ${sec} ${sec === 1 ? 'second' : 'seconds'}`;
+  }
+
   function renderAssistantLane(lane, turn, key, totalLanes, uiKey = '') {
+    const isWinner = turn.vote === (key === 'a' ? 'model_a' : 'model_b');
     const card = el('article', {
-      class: `message-assistant assistant-lane${lane.streaming ? ' is-streaming' : ''}`,
+      class: `message-assistant assistant-lane${lane.streaming ? ' is-streaming' : ''}`
+        + `${isWinner ? ' is-winner' : ''}${lane.collapsed ? ' is-collapsed' : ''}`
+        + `${lane.expanded ? ' is-expanded' : ''}`,
       'aria-label': `${lane.modelName || (key === 'b' ? "Model B" : "Model A")}, response`
     });
+    laneCardRefs.set(card, { lane, turn, key });
     const baseKey = `${uiKey || `turn:${turn.msgEnd ?? 'live'}`}:${key}`;
     const visibleText = visibleLaneText(lane);
     const hasWorkTimeline = Boolean(
@@ -5290,26 +5310,62 @@ You can start with a more structured option: one script, short captions, and a c
     const label = lane.modelOrg || (lane.modelName ? '' : (key === 'b' ? "Model B" : "Model A"));
     const googleLane = state.track === 'google' && !lane.modelName;
     const hideSlotBadge = googleLane || lane.modelName === 'Google AI mode' || isAgentLane || isMaxLane;
+    // A Battle lane keeps its identity secret until the vote is counted, so
+    // the header reads "Assistant A" in small caps; a revealed (or Direct)
+    // lane shows the real model id in monospace, like arena.ai does.
+    const anonymous = !lane.modelName && turnMode === 'battle' && !turn.revealed;
+    const titleText = googleLane ? "Google AI mode"
+      : (lane.modelName || (anonymous ? `Assistant ${key.toUpperCase()}` : (key === 'b' ? "Model B" : "Model A")));
+    const answerText = visibleLaneText(lane);
+    const tools = el('div', { class: 'lane-tools' });
+    if (lane.streaming) {
+      tools.appendChild(el('span', { class: 'generating-label', role: 'status' },
+        el('span', { class: 'generating-dots' }, el('i'), el('i'), el('i')),
+        el('span', { text: "Generating…" })
+      ));
+    }
+    if (answerText && !lane.streaming && !isAgentLane && turn.user) {
+      tools.appendChild(el('button', {
+        class: 'icon-button lane-tool', type: 'button', 'data-regen-lane': key,
+        title: totalLanes > 1 ? "Regenerate this exchange" : "Regenerate the answer",
+        'aria-label': 'Regenerate'
+      }, iconEl('refresh')));
+    }
+    if (answerText) {
+      tools.appendChild(el('button', {
+        class: 'icon-button lane-tool answer-copy-button', type: 'button', 'data-copy-answer': key,
+        title: "Copy answer", 'aria-label': `Copy model response ${lane.modelName || key.toUpperCase()}`
+      }, iconEl('copy')));
+    }
+    if (answerText && !lane.streaming) {
+      tools.appendChild(el('button', {
+        class: `icon-button lane-tool lane-collapse${lane.collapsed ? ' is-collapsed' : ''}`, type: 'button',
+        'data-collapse-lane': key, 'aria-pressed': String(Boolean(lane.collapsed)),
+        title: lane.collapsed ? "Show the full answer" : "Collapse the answer",
+        'aria-label': lane.collapsed ? 'Expand answer' : 'Collapse answer'
+      }, iconEl('chevron-down')));
+      tools.appendChild(el('button', {
+        class: `icon-button lane-tool lane-wide${lane.expanded ? ' is-on' : ''}`, type: 'button',
+        'data-expand-lane': key, 'aria-pressed': String(Boolean(lane.expanded)),
+        title: lane.expanded ? "Back to the column width" : "Read this answer wide",
+        'aria-label': 'Toggle wide answer'
+      }, iconEl(lane.expanded ? 'minimize' : 'maximize')));
+    }
     const head = el('div', { class: 'assistant-head' },
       avatar,
       el('div', { class: 'assistant-id' },
-        el('span', { class: 'model-name', title: lane.modelName || '',
-          text: googleLane ? "Google AI mode" : (lane.modelName || (key === 'b' ? "Model B" : "Model A")) }),
+        el('span', {
+          class: `model-name${lane.modelName && !hideSlotBadge ? ' model-id-mono' : ''}${anonymous ? ' lane-slot-title' : ''}`,
+          title: lane.modelName || titleText, text: titleText
+        }),
         hideSlotBadge ? null
           : el('span', { class: 'lane-badge', text: key.toUpperCase() }),
-        turn.vote === (key === 'a' ? 'model_a' : 'model_b')
+        isWinner
           ? el('span', { class: 'lane-winner', title: "Your choice in this battle" }, iconEl('trophy'), el('span', { text: "best" }))
           : null,
         label ? el('span', { class: 'option-desc', text: label }) : null
       ),
-      lane.streaming ? el('span', { class: 'generating-label', role: 'status' },
-        el('span', { class: 'generating-dots' }, el('i'), el('i'), el('i')),
-        el('span', { text: "Generates…" })
-      ) : el('span', { class: 'assistant-spacer' }),
-      visibleLaneText(lane) ? el('button', {
-        class: 'icon-button answer-copy-button', type: 'button', 'data-copy-answer': key,
-        title: "Copy answer", 'aria-label': `Copy model response ${lane.modelName || key.toUpperCase()}`
-      }, iconEl('copy')) : null
+      tools
     );
     card.appendChild(head);
     if (hasWorkTimeline && visibleText.trim().length > 900 && !lane.streaming) {
@@ -5324,14 +5380,16 @@ You can start with a more structured option: one script, short captions, and a c
 
     if (lane.reasoning) {
       const details = preservedDetails(`${baseKey}:reasoning`, 'reasoning',
-        el('summary', { text: lane.demo ? "Thinking · demo" : "Thinking" }),
+        el('summary', { class: 'thought-summary' },
+          el('span', { class: 'thought-label', text: thoughtLabel(lane) }),
+          el('span', { class: 'thought-chevron', 'aria-hidden': 'true' }, iconEl('chevron-right'))),
         el('div', { class: 'reasoning-content', text: lane.reasoning, 'data-scroll-key': `${baseKey}:reasoning-content` })
       );
       card.appendChild(details);
     }
 
     const markdown = el('div', {
-      class: `markdown${hasWorkTimeline ? ' markdown-summary' : ''}`,
+      class: `markdown${hasWorkTimeline ? ' markdown-summary' : ''}${lane.collapsed ? ' markdown-collapsed' : ''}`,
       ...(hasWorkTimeline ? { 'data-lane-summary': baseKey } : {})
     });
     if (visibleText) markdown.appendChild(renderMarkdown(visibleText));
@@ -5344,6 +5402,13 @@ You can start with a more structured option: one script, short captions, and a c
     // answer text is the turn summary, so it is appended after the timeline
     // below from the first token, before any timeline block exists.
     if (!deferTextToEnd) card.appendChild(markdown);
+    if (lane.collapsed && answerText) {
+      const preview = answerText.replace(/\s+/g, ' ').trim();
+      card.appendChild(el('button', {
+        class: 'lane-collapsed-note', type: 'button', 'data-collapse-lane': key,
+        title: "Show the full answer"
+      }, iconEl('message'), el('span', { text: preview.length > 180 ? `${preview.slice(0, 180)}…` : preview })));
+    }
 
     if (Array.isArray(lane.agentStages) && lane.agentStages.length) {
       card.appendChild(el('div', { class: 'agent-steps' }, lane.agentStages.slice(-5).map((stage) => el('span', { class: 'agent-step' }, iconEl('spark'), el('span', { text: stage })))));
@@ -5448,6 +5513,33 @@ You can start with a more structured option: one script, short captions, and a c
     });
     bar.appendChild(el('span', { class: 'vote-hint', text: "After voting, the models will be revealed" }));
     return bar;
+  }
+
+  function regenerateFromLane(card) {
+    const ref = card ? laneCardRefs.get(card) : null;
+    const turn = ref?.turn;
+    if (!turn || !turn.user) return;
+    if (chatIsGenerating(state.activeChatId)) {
+      toast("This chat is still working on the previous message.", 'warning', "Generation is already in progress");
+      return;
+    }
+    const text = String(turn.user.content || '').trim();
+    if (!text) {
+      toast("That message has no text to send again.", 'warning', "Nothing to regenerate");
+      return;
+    }
+    if (Array.isArray(turn.user.attachments) && turn.user.attachments.length) {
+      toast('The file from that message is not re-uploaded — attach it again if the new answer needs it.',
+            'info', "Regenerating without the file");
+    }
+    if (els.prompt) {
+      els.prompt.value = text;
+      state.draft = text;
+      saveComposerDraft();
+      resizePrompt();
+    }
+    focusComposer();
+    void sendMessage();
   }
 
   async function submitVote(turn, pairIndex, value) {
@@ -6406,6 +6498,9 @@ You can start with a more structured option: one script, short captions, and a c
   let _lastRenderAt = 0;
   function renderMessages({ preserveScroll = true, immediate = false } = {}) {
     if (!els.messageList) return;
+    // The lane layout is mode-aware (Battle/Side by Side get a wider reading
+    // column than Direct), so the stylesheet needs the current mode on <body>.
+    document.body?.setAttribute('data-mode', validMode(state.mode) || 'direct');
     if (!immediate && state.streaming) {
       const now = performance.now();
       if (now - _lastRenderAt < 110) {
@@ -6981,6 +7076,7 @@ You can start with a more structured option: one script, short captions, and a c
     else if (noAuth && state.track !== 'google') disabledReason = "First, log in in a separate window or using cookies";
     else if (!text && !readyAttachments().length) disabledReason = "Enter a message or attach a file";
     else if (!text && readyAttachments().length && state.track !== 'google') disabledReason = "Add a text to the file: Arena refuses an attachment without a word";
+    else if (readyAttachments().length && state.track === 'google') disabledReason = "Google AI mode does not receive files: remove them (×) or switch to Arena";
     else if (state.track !== 'google' && !requiredModelsReady()) disabledReason = state.modelsLoading ? "Loading models"
       : state.modelsError ? "Models unavailable"
         : "Select a model";
@@ -6993,7 +7089,9 @@ You can start with a more structured option: one script, short captions, and a c
       const base = (TRACK_COPY[state.track === 'google' ? 'google' : 'arena'] || {}).placeholder || 'Ask anything…';
       els.prompt.placeholder = wantsText
         ? 'Add a few words to the file — Arena refuses a photo without a text…'
-        : base;
+        : (readyAttachments().length && state.track === 'google'
+          ? 'Google AI mode does not receive files — remove them (×) or switch to Arena…'
+          : base);
     }
 
     const send = els.sendButton;
@@ -7274,6 +7372,15 @@ You can start with a more structured option: one script, short captions, and a c
   /* ---------------------------------------------------------------------- */
   /* History normalization                                                 */
   /* ---------------------------------------------------------------------- */
+  function sealLane(lane) {
+    if (!lane) return lane;
+    lane.streaming = false;
+    lane.done = true;
+    if (!lane.completedAt) lane.completedAt = Date.now();
+    if (lane.reasoningStartedAt && !lane.reasoningEndedAt) lane.reasoningEndedAt = lane.completedAt;
+    return lane;
+  }
+
   function emptyLane(key, model = null) {
     return {
       modelId: model?.id || null,
@@ -7295,6 +7402,11 @@ You can start with a more structured option: one script, short captions, and a c
       done: false,
       stopped: false,
       error: false,
+      startedAt: null,
+      completedAt: null,
+      reasoningStartedAt: null,
+      reasoningEndedAt: null,
+      collapsed: false,
       demo: state.demo
     };
   }
@@ -8107,7 +8219,10 @@ You can start with a more structured option: one script, short captions, and a c
 
     if (type === 'text' || type === 'message') {
       const delta = textValue(event.text ?? event.delta ?? event.content ?? '');
-      if (delta) lane.text += delta;
+      if (delta) {
+        if (lane.reasoningStartedAt && !lane.reasoningEndedAt) lane.reasoningEndedAt = Date.now();
+        lane.text += delta;
+      }
       // Google AI mode has no tool stages: "writing…" is a spinner line, not
       // a step to keep once the answer itself is on screen.
       if (delta && state.track === 'google') lane.agentStages = [];
@@ -8125,7 +8240,13 @@ You can start with a more structured option: one script, short captions, and a c
     }
     if (type === 'reasoning') {
       const delta = textValue(event.text ?? event.delta ?? event.reasoning ?? '');
-      if (delta) lane.reasoning += delta;
+      if (delta) {
+        // The lane header reports how long the model thought, like the site's
+        // "Thought for 6 seconds" line, so the window has to be measured.
+        if (!lane.reasoningStartedAt) lane.reasoningStartedAt = Date.now();
+        lane.reasoningEndedAt = Date.now();
+        lane.reasoning += delta;
+      }
       scheduleChatRender();
       return;
     }
@@ -8462,8 +8583,7 @@ You can start with a more structured option: one script, short captions, and a c
           lane.errorAction = event.sign_in ? 'sign_in' : 'open_window';
           lane.errorCode = event.code || '';
         }
-        lane.streaming = false;
-        lane.done = true;
+        sealLane(lane);
       } else if (!turn.error) {
         // Global backend error: show it once at turn level instead of
         // attributing it to Model A or pretending a card generated it.
@@ -8496,10 +8616,7 @@ You can start with a more structured option: one script, short captions, and a c
           turn.error = message;
         }
       }
-      Object.values(turn.lanes).forEach((laneItem) => {
-        laneItem.streaming = false;
-        laneItem.done = true;
-      });
+      Object.values(turn.lanes).forEach((laneItem) => { sealLane(laneItem); });
       const controller = generation.controller;
       window.setTimeout(() => {
         if (!generation.finished && controller) {
@@ -8532,10 +8649,12 @@ You can start with a more structured option: one script, short captions, and a c
       laneA.modelOrg = "Automatic model selection";
     }
     laneA.streaming = true;
+    laneA.startedAt = Date.now();
     lanes.a = laneA;
     if (mode === 'battle' || mode === 'side-by-side') {
       const laneB = emptyLane('b', currentModelB());
       laneB.streaming = true;
+      laneB.startedAt = Date.now();
       lanes.b = laneB;
     }
     return {
@@ -8570,8 +8689,7 @@ You can start with a more structured option: one script, short captions, and a c
       generation.turn.error = message;
     }
     entries.forEach(([, lane]) => {
-      lane.streaming = false;
-      lane.done = true;
+      sealLane(lane);
       const hasReceived = lane.text || lane.errors.length || (lane.media || []).length || lane.stopped;
       if (entries.length > 1 && !hasReceived) lane.notices.push('No answer was received from this model.');
     });
@@ -8587,8 +8705,7 @@ You can start with a more structured option: one script, short captions, and a c
     }
     Object.values(generation.turn.lanes || {}).forEach((lane) => {
       const wasStreaming = lane.streaming;
-      lane.streaming = false;
-      lane.done = true;
+      sealLane(lane);
       if (wasStopped && wasStreaming) lane.stopped = true;
       if (!wasStopped && !generation.done && !lane.error && !generation.hadError) {
         lane.notices.push("Stream ended without a done event. The result may be incomplete.");
@@ -8975,6 +9092,14 @@ You can start with a more structured option: one script, short captions, and a c
       updateComposerState();
       return;
     }
+    if (readyAttachments().length && state.track === 'google') {
+      toast('Google AI mode does not receive files in this build — its protocol is text-only. '
+            + 'Remove the file (×) to send the text, or ask with the photo in an Arena mode.',
+            'warning', 'Google AI mode: no files');
+      focusComposer();
+      updateComposerState();
+      return;
+    }
     if (attachmentsBusy()) {
       toast('Files are still uploading. The message sends when they finish — try again in a moment.', 'info', 'Uploading files');
       return;
@@ -9135,7 +9260,7 @@ You can start with a more structured option: one script, short captions, and a c
           markGenerationError(generation, errorMessage(error));
           toast(errorMessage(error), 'error', "Generation interrupted");
         } else if (generation.stopRequested) {
-          Object.values(turn.lanes).forEach((lane) => { lane.stopped = true; lane.streaming = false; });
+          Object.values(turn.lanes).forEach((lane) => { lane.stopped = true; sealLane(lane); });
         }
       } finally {
         if (generation.hadError) restoreFailedSend(generation);
@@ -15041,6 +15166,36 @@ You can start with a more structured option: one script, short captions, and a c
       void copyText(answerText).then((ok) => {
         toast(ok ? "Response text copied to clipboard." : "Failed to copy the response.", ok ? 'success' : 'error');
       });
+      return;
+    }
+
+    const collapseLane = target.closest('[data-collapse-lane]');
+    if (collapseLane) {
+      const card = collapseLane.closest('.assistant-lane');
+      const ref = card ? laneCardRefs.get(card) : null;
+      if (ref) {
+        ref.lane.collapsed = !ref.lane.collapsed;
+        if (ref.lane.collapsed) ref.lane.expanded = false;
+        renderMessages();
+      }
+      return;
+    }
+
+    const wideLane = target.closest('[data-expand-lane]');
+    if (wideLane) {
+      const card = wideLane.closest('.assistant-lane');
+      const ref = card ? laneCardRefs.get(card) : null;
+      if (ref) {
+        ref.lane.expanded = !ref.lane.expanded;
+        if (ref.lane.expanded) ref.lane.collapsed = false;
+        renderMessages();
+      }
+      return;
+    }
+
+    const regenLane = target.closest('[data-regen-lane]');
+    if (regenLane) {
+      regenerateFromLane(regenLane.closest('.assistant-lane'));
       return;
     }
 

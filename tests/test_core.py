@@ -4347,6 +4347,39 @@ def test_photo_without_text_is_refused_before_it_reaches_arena(web):
     assert g.get_json().get("code") != "text_required"
 
 
+def test_google_track_says_the_file_did_not_travel(web):
+    """Google AI mode must not pretend it saw a photo it never received.
+
+    Field report of 2026-11-30 (image-70.png): the person attached a picture
+    in Google AI mode, and Google answered "there are no images in your
+    message". The Google transport here is /async/folwr — a text query plus
+    page tokens — and google_http.py has no upload channel, so a file was
+    silently dropped while the UI showed it as attached. The turn now says so
+    out loud, keeps the file in the transcript, and never asks Google a
+    question that cannot include it.
+    """
+    appmod, c, *_ = web
+    chat_id = "77777777-7777-4777-8777-777777777777"
+    attachment = [{"name": "photo.png", "contentType": "image/png",
+                   "url": "https://messages-prod.r2.cloudflarestorage.com/x/photo.png"}]
+    r = c.post("/api/chat", json={"message": "что на фото?", "track": "google",
+                                  "chat_id": chat_id, "attachments": attachment})
+    assert r.status_code == 200
+    body = r.get_data(as_text=True)
+    assert "google_no_files" in body
+    assert "did not receive the file" in body
+    # The bubble the person sees keeps its chip: the file is in the transcript.
+    saved = appmod._load_chat(chat_id)
+    assert saved and saved["source"] == "google"
+    stored = saved["messages"][0]["attachments"][0]
+    assert stored == {"name": "photo.png", "contentType": "image/png",
+                      "url": "https://messages-prod.r2.cloudflarestorage.com/x/photo.png"}
+    # A text-only Google turn still goes to Google (no refusal in the stream).
+    clean = c.post("/api/chat", json={"message": "привет", "track": "google",
+                                      "chat_id": chat_id})
+    assert "google_no_files" not in clean.get_data(as_text=True)
+
+
 def test_vote_probe_targets_the_chat_route_with_the_router_tree():
     """The action is dispatched against /c/<session>, like the website does.
 

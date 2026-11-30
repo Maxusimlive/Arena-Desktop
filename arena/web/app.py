@@ -288,7 +288,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.2.1"
+APP_VERSION = "6.3.0"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -9722,18 +9722,48 @@ def _google_ask_with_deadline(client, query: str, budget: float = None):
     return result
 
 
-def _google_track_stream(chat_id, message):
+def _google_track_stream(chat_id, message, attachments=None):
     """One Google AI mode turn: drive the window, save what Google rendered."""
     existing = _load_chat(chat_id) or {}
     messages = list(existing.get("messages") or [])
     first = not any(m.get("role") == "assistant" for m in messages)
-    messages.append({"role": "user", "text": message})
+    user_entry: dict = {"role": "user", "text": message}
+    files = [dict(item) for item in (attachments or []) if isinstance(item, dict)]
+    if files:
+        # The transcript must match the bubble: the chip the person sees is
+        # stored with the turn even though Google never receives it (below).
+        user_entry["attachments"] = [{k: item.get(k) for k in ("name", "contentType", "url")}
+                                      for item in files]
     title = existing.get("title")
     if not title or title == "New chat":
         title = " ".join(str(message).split())[:52] or "Google AI mode chat"
+    messages.append(user_entry)
     _save_chat(chat_id, title=title, messages=messages, mode="direct",
                modality="text", source="google")
-    LOG.info("google turn: chat %s first=%s (%s chars)", chat_id[:8], first, len(message))
+    LOG.info("google turn: chat %s first=%s (%s chars, %s file(s))",
+             chat_id[:8], first, len(message), len(files))
+
+    if files:
+        # Google AI mode's transport here is the /async/folwr HTTPS protocol:
+        # a text query plus page tokens. It has no file channel we can
+        # authenticate (the site's composer uploads through Google's own
+        # lens/upload endpoints, which need the page's live session), so a
+        # turn with a file would reach Google as text only — exactly the
+        # "I don't see any image" answer the field report showed. Say that
+        # instead of silently dropping the file, and keep it in the chat.
+        def _no_files():
+            yield _sse({"type": "chat", "chat_id": chat_id})
+            yield _sse({"type": "error", "code": "google_no_files",
+                        "message": "Google AI mode did not receive the file: this build talks to it "
+                                   "over its text-only HTTPS protocol, which has no channel for "
+                                   "images. The file stays in this chat — remove it (×) and send the "
+                                   "text alone, or ask the same question with the photo in an Arena "
+                                   "mode, which does send attachments.",
+                        "retry": False})
+        return Response(
+            stream_with_context(_sse_wrap(_no_files(), chat_id=chat_id)),
+            mimetype="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     def generate():
         _set_track("google")
@@ -10631,7 +10661,10 @@ def _api_chat_impl():
         if _chat_generating(google_id):
             return jsonify({"error": "This chat is still working on the previous message.",
                             "code": "busy"}), 409
-        return _google_track_stream(google_id, message)
+        google_files, google_file_error = _request_attachments(data, native_agent_files=False)
+        if google_file_error:
+            return jsonify({"error": google_file_error, "code": "unsupported_attachment"}), 400
+        return _google_track_stream(google_id, message, attachments=google_files)
     if not _signed_in_somewhere(client):
         return jsonify({"error": "Not signed in. Press Sign in first.", "code": "auth"}), 401
     chat_id = data.get("chat_id") or str(uuid.uuid4())

@@ -1,3 +1,23 @@
+## Arena Desktop v6.3.0
+
+Two things from your report of 2026-11-30: pictures never reached **Google AI mode**,
+and the chat panels of **Battle / Side by side / Direct** did not look like the site.
+Both are addressed here — the Google one honestly (the transport really has no file
+channel), the visual one by rebuilding the lane card.
+
+### Fixed in 6.3.0
+
+- **Google AI mode no longer pretends it received a picture.** Your screenshot showed Google answering "there are no images in your message" — because the file never left the app. Google AI mode is driven here over its `/async/folwr` HTTPS protocol (a text query plus page tokens); `google_http.py` has no upload channel, and the hidden-window fallback loads a search URL, so the attachment was silently dropped while the composer still showed it as attached. Now the composer refuses the send up front ("Google AI mode does not receive files: remove them (×) or switch to Arena", the file stays attached so you can switch modes with it), the local server refuses it too with the same explanation as an in-chat error instead of asking Google a question that cannot contain the picture, and the turn keeps the file chip in the transcript so nothing looks lost. Arena modes still send attachments normally.
+
+### Redesigned in 6.3.0
+
+- **Every answer is a card again — Battle, Side by side and Direct alike.** Lane surfaces were flattened to transparent in an earlier pass; they are now bordered rounded cards on a slightly lighter surface, with a hover edge, a stronger edge while generating, and a hairline under the identity row. Battle/Side by side get a wider reading column (1180px) so two lanes are readable next to each other; Direct stays at 860px.
+- **Identity row like the site.** An anonymous Battle lane reads `ASSISTANT A` / `ASSISTANT B` in small caps; once the models are revealed (or in Direct/Side by side) the header shows the real model id in **monospace** next to the org mark, and the redundant `A`/`B` chip disappears.
+- **Lane toolbar: regenerate · copy · collapse · wide.** Four icon buttons on the right of each card, dimmed until you hover the card: ↻ resends that exchange (it warns when the original message had a file, since the file is not re-uploaded), ⧉ copies the answer, ⌄ collapses the answer to a two-line preview you can click to reopen, ⤢ widens the lane to the full row for comfortable reading (the other lane drops below).
+- **"Thought for N seconds".** The reasoning block is now folded behind the site's own wording, with the thinking window measured while the answer streams (chevron rotates when open), instead of a plain "Thinking" label.
+- **The lane you voted for keeps a green edge** with a soft glow and a `best` chip, matching the site's revealed Battle result.
+- **Streaming reads better**: `Generating…` sits in the toolbar of the lane that is working, and an empty lane shows the spinner line "Waiting for response text…" inside the card.
+
 ## Arena Desktop v6.2.1
 
 Evidence-driven release: both Arena-side failures from 6.2.0 were reproduced from

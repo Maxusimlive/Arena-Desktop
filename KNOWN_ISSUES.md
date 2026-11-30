@@ -10,6 +10,11 @@ Things that are broken or unfinished in Arena Desktop. Fixes and pull requests a
 - **Preview link:** the `<id>.arena.site` link is picked up when arena.ai sends it in the stream; when arena finishes building after the stream ends, the link may not appear yet.
 - **Battle in Code mode** writes each model's files to `option-a` and `option-b`. Not tested live yet.
 
+## Google AI mode
+
+- **Files are not sent to Google.** This build talks to Google AI mode over its `/async/folwr` HTTPS protocol: a text query plus the page tokens (`_xsrf`, `at`), with the hidden-window fallback loading a search URL. Neither path has an upload channel, and Google's own composer uploads through endpoints that need the live page session — so an attachment would reach Google as text only and it would answer "there is no image in your message" (reported 2026-11-30). Since 6.3.0 the composer and the local server refuse such a turn with that explanation instead of silently dropping the file; the chip stays in the transcript. Sending pictures to Google needs a real upload path (Google's lens/upload endpoints from inside the window) — not built yet.
+- **No conversation memory on Google's side.** Each turn is composed locally from the last couple of messages (`_google_compose_query`), so Google sees one query, not a thread.
+
 ## Chats
 
 - Switching models inside a chat now keeps the same arena.ai conversation, like arena's own follow-up box. Not tested live yet; if arena.ai refuses it, the app starts a new conversation.

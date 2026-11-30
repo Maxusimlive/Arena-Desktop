@@ -43,6 +43,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 GATEWAY_SERVER_NAME = "desktop_connectors"
 GATEWAY_ALIAS_PREFIX = "__desktop_conn__:"
 
+# These two ship as plain functions of the app: always on, called by their own
+# tool names on the desktop_connectors server, with no card in Settings and no
+# on/off switch. Everything else in BUILTIN_SPECS is a connector a person can
+# turn off.
+BUILTIN_FUNCTIONS = ("web_fetch", "memory")
+
 
 def default_state_path() -> Path:
     return Path.home() / ".arena-personal" / "desktop_connectors.json"
@@ -846,6 +852,14 @@ BUILTIN_SPECS: Dict[str, Dict[str, Any]] = {
 }
 
 
+BUILTIN_TOOL_SLUGS: Dict[str, str] = {
+    str(tool["name"]): slug
+    for slug in BUILTIN_FUNCTIONS
+    for tool in (BUILTIN_SPECS.get(slug, {}).get("tools") or [])
+    if isinstance(tool, dict) and tool.get("name")
+}
+
+
 META_TOOLS_SCHEMA: Dict[str, Tuple[bool, str, Dict[str, Any]]] = {
     "desktop_list_connector_tools": (
         True,
@@ -869,6 +883,26 @@ META_TOOLS_SCHEMA: Dict[str, Tuple[bool, str, Dict[str, Any]]] = {
                 "reason": {"type": "string", "description": "Short 1-sentence reason shown to the user."},
             },
             "required": ["connector", "reason"],
+        },
+    ),
+    "request_mcp_server": (
+        False,
+        "Propose adding a local MCP server to Arena Desktop for the user. The user gets an approval card "
+        "right in the chat; on approve the server is written into the MCP config and started, and its tools "
+        "appear under its own slug. Use it when the task needs a capability no enabled connector provides "
+        "and the user would otherwise have to configure MCP by hand. Provide either `command` (a CLI line "
+        "for a stdio server, e.g. 'npx -y @modelcontextprotocol/server-filesystem D:\\work') or `url` "
+        "(a streamable-http server). Never invent servers the task does not need.",
+        {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Short slug for the server (e.g. 'filesystem')."},
+                "command": {"type": "string", "description": "CLI command line for a stdio server. Mutually exclusive with url."},
+                "url": {"type": "string", "description": "http(s) URL of a streamable-http MCP server. Mutually exclusive with command."},
+                "env": {"type": "object", "description": "Optional environment variables for a stdio server."},
+                "reason": {"type": "string", "description": "One sentence for the user: why this server helps right now."},
+            },
+            "required": ["name"],
         },
     ),
     "desktop_call_connector_tool": (
@@ -981,6 +1015,8 @@ class DesktopConnectorManager:
                 return None, str(e)
 
     def is_builtin_enabled(self, slug: str) -> bool:
+        if slug in BUILTIN_FUNCTIONS:
+            return True          # a built-in function has no off switch
         spec = BUILTIN_SPECS.get(slug)
         if not spec:
             return False
@@ -992,6 +1028,8 @@ class DesktopConnectorManager:
 
     def set_enabled(self, slug: str, enabled: bool) -> Dict[str, Any]:
         slug = str(slug or "").strip()
+        if slug in BUILTIN_FUNCTIONS and not enabled:
+            return self.list_all()   # built-in functions stay on
         with self._lock:
             if slug in BUILTIN_SPECS:
                 st = self._load_state()
@@ -1062,8 +1100,11 @@ class DesktopConnectorManager:
                         })
             except Exception:
                 pass
-        # 2. Built-in connectors in canonical order
+        # 2. Built-in connectors in canonical order (built-in functions are
+        #    plain tools of the app, so they get no card here)
         for slug, spec in BUILTIN_SPECS.items():
+            if slug in BUILTIN_FUNCTIONS:
+                continue
             enabled = self.is_builtin_enabled(slug)
             cfg = self._connector_cfg(slug)
             fields = spec.get("config_fields") or []
@@ -1119,6 +1160,17 @@ class DesktopConnectorManager:
         for item in self.list_all().get("connectors") or []:
             if item["slug"] == slug:
                 return item
+        if slug in BUILTIN_FUNCTIONS:
+            spec = BUILTIN_SPECS[slug]
+            return {
+                "slug": slug, "name": slug, "title": spec["title"],
+                "icon": spec.get("icon") or slug,
+                "description": spec["description"],
+                "enabled": True, "configured": True, "running": True,
+                "setup_guide": None, "config_fields": [],
+                "kind": "builtin_function",
+                "tools_count": len(spec.get("tools") or []),
+            }
         return None
 
     def list_connector_tools(self, slug: str) -> Dict[str, Any]:
@@ -1700,6 +1752,23 @@ class DesktopConnectorManager:
                 "input_schema": schema,
                 "read_only": ro,
             }
+        # Built-in functions: their tools are offered under their own names,
+        # so the agent calls fetch_page / save_note directly instead of
+        # wrapping them into desktop_call_connector_tool.
+        for slug in BUILTIN_FUNCTIONS:
+            spec = BUILTIN_SPECS.get(slug) or {}
+            for tool in spec.get("tools") or []:
+                name = str(tool.get("name") or "")
+                if not name or name in tools:
+                    continue
+                tools[name] = {
+                    "alias": f"{GATEWAY_ALIAS_PREFIX}{name}",
+                    "description": f"[built-in function · {spec.get('title') or slug}] "
+                                   f"{tool.get('description') or ''}".strip(),
+                    "input_schema": tool.get("input_schema") or {
+                        "type": "object", "properties": {}},
+                    "read_only": bool(tool.get("read_only")),
+                }
         return {GATEWAY_SERVER_NAME: {"tools": tools}}
 
     def prompt_status_note(self, xml_syntax: bool = False) -> str:
@@ -1709,7 +1778,7 @@ class DesktopConnectorManager:
         lines = [
             "[Arena Desktop Local Connectors]",
             "IMPORTANT — Separate from Arena.ai's cloud connectors (`list_connector_tools` / `call_connector_tool`), "
-            "Arena Desktop provides LOCAL connectors (`orchestrator`, `github`, `notion`, `google_drive`, `gmail`, `telegram`, `slack`, `discord`, `roblox_studio`, `kaggle`, 'web_fetch', 'memory', plus any connected MCP server slug):",
+            "Arena Desktop provides LOCAL connectors (`orchestrator`, `github`, `notion`, `google_drive`, `gmail`, `telegram`, `slack`, `discord`, `roblox_studio`, `kaggle`, plus any connected MCP server slug) and two BUILT-IN FUNCTION groups that are always ON and are called by their own tool names on server `desktop_connectors`: web_fetch (fetch_page, extract_links) and memory (save_note, list_notes, search_notes, delete_note):",
             f"  • Enabled Desktop connectors (ON): {', '.join(on_list) if on_list else 'none'}",
             f"  • Disabled Desktop connectors (OFF, can be enabled in 1 click): {', '.join(off_list) if off_list else 'none'}",
         ]

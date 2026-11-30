@@ -5006,3 +5006,191 @@ def test_the_window_starts_on_the_startup_screen(monkeypatch):
     src = (Path(__file__).resolve().parent.parent / "arena" / "desktop.py").read_text(encoding="utf-8")
     assert 'start_url = f"http://127.0.0.1:{port}/boot"' in src
     assert "def boot_done(self):" in src and "components.webview2_installed()" in src
+
+
+# --------------------------------------------------------------------------
+# v6.7.0: expired accounts, the saved Google session, built-in functions,
+#         and MCP servers the agent proposes
+# --------------------------------------------------------------------------
+def _seed_account_stores(appmod, monkeypatch, tmp_path):
+    """One dead and one live saved session per provider, on disk."""
+    arena_file = tmp_path / "accounts.json"
+    arena_file.write_text(json.dumps({
+        "current": "dead1",
+        "accounts": [
+            {"id": "dead1", "email": "gone@example.com", "name": "Gone",
+             "cookie": "sid=dead", "expired": True},
+            {"id": "live1", "email": "kept@example.com", "name": "Kept",
+             "cookie": "sid=live", "expired": False},
+        ],
+    }), encoding="utf-8")
+    monkeypatch.setattr(appmod, "ACCOUNTS_FILE", arena_file)
+    google_file = tmp_path / "google_accounts.json"
+    google_file.write_text(json.dumps({
+        "current": "gdead",
+        "accounts": [
+            {"id": "gdead", "email": "gdead@example.com", "cookie": "SID=dead",
+             "expired": True, "expired_reason": "Google no longer accepts this session."},
+            {"id": "glive", "email": "glive@example.com", "cookie": "SID=live",
+             "expired": False},
+        ],
+    }), encoding="utf-8")
+    monkeypatch.setattr(appmod, "GOOGLE_ACCOUNTS_FILE", lambda: google_file)
+    return arena_file, google_file
+
+
+def test_expired_accounts_are_listed_and_purged(web, monkeypatch, tmp_path):
+    """Dead sessions get one warning window after load, then one click removes them."""
+    appmod, c, *_ = web
+    _seed_account_stores(appmod, monkeypatch, tmp_path)
+
+    payload = c.get("/api/accounts/expired").get_json()
+    assert [a["id"] for a in payload["arena"]] == ["dead1"]
+    assert [a["id"] for a in payload["google"]] == ["gdead"]
+    assert payload["google"][0]["expired_reason"]
+
+    result = c.post("/api/accounts/expired/purge", json={}).get_json()
+    assert result["removed"] == {"arena": ["dead1"], "google": ["gdead"]}
+    assert {a["id"] for a in result["accounts"]} == {"live1"}
+    assert {a["id"] for a in result["google_accounts"]} == {"glive"}
+
+    again = c.get("/api/accounts/expired").get_json()
+    assert again["arena"] == [] and again["google"] == []
+    # The survivor became the current Google session; nothing else was touched.
+    assert appmod._google_accounts_load()["current"] == "glive"
+    assert appmod._accounts_load()["current"] is None
+
+
+def test_a_saved_google_session_shows_until_google_disproves_it(web, monkeypatch, tmp_path):
+    """'Not signed in' while the person IS signed in was the bug: a rate-limited
+    probe is not an answer, and the stored session is the evidence."""
+    appmod, c, *_ = web
+    _seed_account_stores(appmod, monkeypatch, tmp_path)
+    # Only the live account is ours now: drop the expired one from the store.
+    store = appmod._google_accounts_load()
+    store["accounts"] = [a for a in store["accounts"] if not a.get("expired")]
+    store["current"] = "glive"
+    appmod._google_accounts_save(store)
+
+    monkeypatch.setattr(appmod, "_google_live_account",
+                        lambda: {"signed_in": False, "email": "", "name": "",
+                                 "source": "http", "inconclusive": True})
+    payload = c.get("/api/google/status").get_json()
+    assert payload["signed_in"] is True
+    assert payload["account"]["source"] == "stored"
+    assert payload["account"]["email"] == "glive@example.com"
+
+    # A clean "signed out" page from Google still wins over the stored session.
+    monkeypatch.setattr(appmod, "_google_live_account",
+                        lambda: {"signed_in": False, "email": "", "name": "",
+                                 "source": "http"})
+    payload = c.get("/api/google/status").get_json()
+    assert payload["signed_in"] is False
+
+
+def test_the_startup_account_check_accepts_a_saved_google_session(web, monkeypatch, tmp_path):
+    appmod, c, *_ = web
+    _seed_account_stores(appmod, monkeypatch, tmp_path)
+
+    class RefusingGoogle:
+        def __init__(self, cookie, timeout=None):
+            self.cookie = cookie
+
+        def account(self):
+            raise RuntimeError("rate limited")
+
+    monkeypatch.setattr(appmod.google_http, "GoogleHTTP", RefusingGoogle)
+    monkeypatch.setattr(appmod, "_google_engine", lambda: None)
+    result = appmod._check_accounts()
+    assert result["google_signed_in"] is True
+    assert "saved on this device" in result["detail"]
+
+
+def test_web_fetch_and_memory_are_built_in_functions_not_connectors(web, monkeypatch):
+    """No card, no switch: their tools are plain functions, always callable."""
+    appmod, c, *_ = web
+    dc = appmod.DESKTOP_CONNECTORS
+    slugs = [item["slug"] for item in dc.list_all()["connectors"]]
+    assert "web_fetch" not in slugs and "memory" not in slugs
+    assert "github" in slugs, "real connectors keep their cards"
+
+    info = dc.get_connector_info("web_fetch")
+    assert info["enabled"] is True and info["kind"] == "builtin_function"
+    assert dc.is_builtin_enabled("memory") is True
+    dc.set_enabled("web_fetch", False)
+    assert dc.is_builtin_enabled("web_fetch") is True, "a function has no off switch"
+
+    tools = dc.gateway_index()["desktop_connectors"]["tools"]
+    for name in ("fetch_page", "extract_links", "save_note", "list_notes",
+                 "search_notes", "delete_note"):
+        assert name in tools, name
+    assert tools["fetch_page"]["read_only"] is True
+    assert tools["save_note"]["read_only"] is False
+    assert "built-in function" in tools["fetch_page"]["description"]
+
+    # A direct call reaches the implementation without connector wrapping.
+    seen = {}
+
+    def fake_exec(slug, tool, args):
+        seen.update(slug=slug, tool=tool, args=args)
+        return {"ok": True}
+
+    monkeypatch.setattr(dc, "_exec_builtin", fake_exec)
+    out = json.loads(appmod._gateway_desktop_connector_call(
+        "save_note", {"key": "k", "content": "v"}))
+    assert out["status"] == "success" and out["connector"] == "memory"
+    assert seen == {"slug": "memory", "tool": "save_note",
+                    "args": {"key": "k", "content": "v"}}
+
+
+def test_the_agent_can_propose_an_mcp_server_and_the_user_decides(web, monkeypatch):
+    appmod, c, *_ = web
+    asked = []
+    decisions = ["allow"]
+
+    class FakeBroker:
+        def ask(self, info):
+            asked.append(info)
+            return "pid-1"
+
+        def wait(self, pid, timeout):
+            return decisions.pop(0)
+
+        def check(self, *a, **k):
+            return "ask"
+
+    monkeypatch.setattr(appmod, "BROKER", FakeBroker())
+    added = []
+    monkeypatch.setattr(appmod.CONNECTORS, "add_cli",
+                        lambda name, cmd, env=None, cwd=None, description="":
+                        added.append((name, cmd, env)) or {"ok": True})
+    monkeypatch.setattr(appmod.CONNECTORS, "connect", lambda name, timeout=30: {"ok": True})
+
+    out = json.loads(appmod._gateway_desktop_connector_call("request_mcp_server", {
+        "name": "filesystem", "command": "npx -y @mcp/server-filesystem D:\\work",
+        "env": {"TOKEN": "x"}, "reason": "The task needs folder access."}))
+    assert out["status"] == "added" and out["server"] == "filesystem"
+    assert added and added[0][0] == "filesystem"
+    card = asked[0]
+    assert card["permission_type"] == "add_mcp_server"
+    assert card["mcp_command"].startswith("npx -y")
+    assert card["mcp_env"] == {"TOKEN": "x"}
+
+    # Declined means declined: nothing is written, and the agent is told so.
+    decisions.append("deny")
+    out = json.loads(appmod._gateway_desktop_connector_call("request_mcp_server", {
+        "name": "other", "url": "https://localhost:9000/mcp"}))
+    assert out["status"] == "declined_by_user"
+    assert [a[0] for a in added] == ["filesystem"]
+
+    # A server that already exists is not proposed twice.
+    monkeypatch.setattr(appmod.connectors, "configured_servers",
+                        lambda: {"filesystem": {"command": "x"}})
+    out = json.loads(appmod._gateway_desktop_connector_call("request_mcp_server", {
+        "name": "filesystem", "command": "npx -y again"}))
+    assert out["status"] == "already_configured"
+
+    # Exactly one of command/url is required.
+    out = json.loads(appmod._gateway_desktop_connector_call("request_mcp_server", {
+        "name": "both", "command": "x", "url": "https://y/mcp"}))
+    assert out["status"] == "error"

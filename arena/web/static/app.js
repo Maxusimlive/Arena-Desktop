@@ -799,6 +799,8 @@
     switchAccount(id) { return this.request('/api/accounts/switch', { method: 'POST', body: { id } }); },
     addAccount() { return this.request('/api/accounts/add', { method: 'POST', body: {} }); },
     removeAccount(id) { return this.request('/api/accounts/remove', { method: 'POST', body: { id } }); },
+    expiredAccounts() { return this.request('/api/accounts/expired'); },
+    purgeExpiredAccounts() { return this.request('/api/accounts/expired/purge', { method: 'POST', body: {} }); },
     async streamChat(body, onEvent, signal) {
       let response;
       try {
@@ -1267,6 +1269,17 @@
       await sleep(80);
       demoStore.accounts = demoStore.accounts.filter((a) => a.id !== id);
       return { ok: true, accounts: demoStore.accounts.map((a) => ({ ...a, current: a.id === demoStore.currentAccountId && demoStore.authenticated })) };
+    },
+    async expiredAccounts() {
+      await sleep(40);
+      const arena = demoStore.accounts.filter((a) => a.expired).map((a) => ({ id: a.id, email: a.email, name: a.name, expired: true }));
+      return { ok: true, arena, google: [] };
+    },
+    async purgeExpiredAccounts() {
+      await sleep(70);
+      const gone = demoStore.accounts.filter((a) => a.expired).map((a) => a.id);
+      demoStore.accounts = demoStore.accounts.filter((a) => !a.expired);
+      return { ok: true, removed: { arena: gone, google: [] }, accounts: demoStore.accounts, google_accounts: [] };
     },
     async loginPoll() {
       await sleep(260);
@@ -4766,6 +4779,7 @@ You can start with a more structured option: one script, short captions, and a c
         const allTools = [...text.matchAll(/["']tool["']\s*:\s*["']([^"']+)["']/g)].map((m) => m[1]);
         const meta = allTools[0] || '';
         if (meta === 'request_desktop_connector') push('', `enable · ${cSlug}`);
+        else if (meta === 'request_mcp_server') push('', `add MCP · ${String(raw.name || (text.match(/"name"\s*:\s*"([^"]+)"/) || [])[1] || '')}`);
         else if (meta === 'desktop_list_connector_tools') push('', `list_tools · ${cSlug}`);
         else if (allTools[1]) push(cSlug, `${cSlug} · ${allTools[1]}`);
         else if (meta) push(cSlug, meta);
@@ -5097,6 +5111,56 @@ You can start with a more structured option: one script, short captions, and a c
           'data-permission-decision': 'deny', 'data-permission-id': id, disabled
         }, el('span', { text: 'Keep off' }))
       );
+      card.append(head, body, actions);
+      return card;
+    }
+
+    const isMcpProposal = permission.raw?.permission_type === 'add_mcp_server';
+    if (isMcpProposal) {
+      const rawM = permission.raw || {};
+      const mName = String(rawM.mcp_name || 'MCP server');
+      const mTarget = String(rawM.mcp_command || rawM.mcp_url || rawM.path || '');
+      const card = el('div', {
+        class: `permission-card mcp-proposal-card${isDone ? ' is-done' : ''}`,
+        'data-permission-card': permission.id || ''
+      });
+      const head = el('div', { class: 'permission-head' },
+        el('span', { class: 'permission-icon connector-enable-icon' }, iconEl('plug')),
+        el('div', { class: 'permission-heading' },
+          el('p', { class: 'permission-title', text: `Add MCP server '${mName}'?` }),
+          el('p', { class: 'permission-subtitle', text: 'Local MCP server · proposed by the agent' })
+        )
+      );
+      const body = el('div', { class: 'permission-body' });
+      if (permission.description) body.appendChild(el('p', { class: 'permission-note', text: permission.description }));
+      if (mTarget) {
+        body.appendChild(el('div', { class: 'permission-detail-label', text: rawM.mcp_command ? 'Command' : 'URL' }));
+        body.appendChild(el('pre', { class: 'permission-detail', text: mTarget }));
+      }
+      const envKeys = Object.keys(rawM.mcp_env || {});
+      if (envKeys.length) {
+        body.appendChild(el('div', { class: 'permission-detail-label', text: 'Environment' }));
+        body.appendChild(el('pre', { class: 'permission-detail', text: envKeys.join(', ') }));
+      }
+      if (isDone) {
+        const allowed = permission.status === 'allow' || permission.status === 'always' || permission.status === 'allowed';
+        card.append(head, body, el('div', { class: `permission-result${allowed ? '' : ' is-deny'}` },
+          iconEl(allowed ? 'check' : 'x'),
+          el('span', { text: allowed ? `Server '${mName}' added` : `Server '${mName}' not added` })
+        ));
+        return card;
+      }
+      const id = permission.id ? String(permission.id) : '';
+      const disabled = state.decidingPermissions.has(String(permission.id)) || !id;
+      const actions = el('div', { class: 'permission-actions' },
+        el('button', {
+          class: 'button button-allow permission-decision', type: 'button',
+          'data-permission-decision': 'allow', 'data-permission-id': id, disabled
+        }, iconEl('plug'), el('span', { text: 'Add server' })),
+        el('button', {
+          class: 'button button-deny permission-decision', type: 'button',
+          'data-permission-decision': 'deny', 'data-permission-id': id, disabled
+        }, el('span', { text: "Don't add" })));
       card.append(head, body, actions);
       return card;
     }
@@ -15393,8 +15457,85 @@ You can start with a more structured option: one script, short captions, and a c
 
 let APP_STARTED = false;
 
+async function expiredAccountsWarning() {
+  // Right after the startup screen: dead sessions get one warning window and
+  // one click, instead of living in the account menus forever.
+  let data;
+  try { data = await API.expiredAccounts(); } catch (error) { return; }
+  const arena = (data?.arena || []).map((a) => ({
+    provider: 'arena', id: a.id || '',
+    email: a.email || a.name || 'Arena account',
+    reason: 'Session expired: arena.ai no longer accepts it',
+  }));
+  const google = (data?.google || []).map((a) => ({
+    provider: 'google', id: a.id || '',
+    email: a.email || a.name || 'Google account',
+    reason: a.expired_reason || 'Session expired: Google no longer accepts it',
+  }));
+  const items = arena.concat(google);
+  if (!items.length) return;
+  showExpiredAccountsDialog(items);
+}
+
+function showExpiredAccountsDialog(items) {
+  if (document.querySelector('.expired-accounts-overlay')) return;
+  const overlay = el('div', {
+    class: 'expired-accounts-overlay', role: 'dialog', 'aria-modal': 'true',
+    'aria-label': 'Expired accounts'
+  });
+  const card = el('div', { class: 'expired-accounts-card' });
+  card.appendChild(el('div', { class: 'expired-accounts-head' },
+    iconEl('shield-alert'),
+    el('div', { class: 'expired-accounts-headcopy' },
+      el('p', { class: 'expired-accounts-title', text: 'Expired accounts found' }),
+      el('p', { class: 'expired-accounts-sub', text: 'These sessions no longer sign in. Remove them from this device, or keep them and sign in again later.' }))));
+  const list = el('div', { class: 'expired-accounts-list' });
+  items.forEach((item) => {
+    list.appendChild(el('div', { class: 'expired-accounts-row' },
+      el('span', {
+        class: `account-avatar${item.provider === 'google' ? ' is-google' : ''}`,
+        'aria-hidden': 'true', text: item.provider === 'google' ? 'G' : 'A'
+      }),
+      el('div', { class: 'expired-accounts-copy' },
+        el('p', { class: 'expired-accounts-email', text: item.email }),
+        el('p', { class: 'expired-accounts-reason', text: item.reason }))));
+  });
+  card.appendChild(list);
+  const close = () => overlay.remove();
+  const actions = el('div', { class: 'expired-accounts-actions' },
+    el('button', { class: 'button', type: 'button', onclick: close },
+      el('span', { text: 'Keep them' })),
+    el('button', {
+      class: 'button button-deny', type: 'button',
+      onclick: () => { overlay.remove(); void purgeExpiredAccounts(items); }
+    }, iconEl('trash'),
+      el('span', { text: `Remove ${items.length} expired account${items.length === 1 ? '' : 's'}` })));
+  card.appendChild(actions);
+  overlay.appendChild(card);
+  overlay.addEventListener('click', (event) => { if (event.target === overlay) close(); });
+  document.addEventListener('keydown', function onKey(event) {
+    if (event.key === 'Escape') { close(); document.removeEventListener('keydown', onKey); }
+  });
+  document.body.appendChild(overlay);
+}
+
+async function purgeExpiredAccounts(items) {
+  try {
+    const result = await API.purgeExpiredAccounts();
+    if (Array.isArray(result?.accounts)) state.accounts = result.accounts;
+    const gone = ((result?.removed?.arena || []).length) + ((result?.removed?.google || []).length);
+    toast(`Removed ${gone} expired account${gone === 1 ? '' : 's'} from this device.`,
+      'success', 'Expired accounts removed');
+    void loadStatus({ quiet: true });
+    void loadGoogleStatus({ silent: true });
+  } catch (error) {
+    toast(errorMessage(error), 'error', 'Accounts not removed');
+  }
+}
+
 async function boot() {
   await startApp();
+  void expiredAccountsWarning();
   let retries = 0;
   const timer = setInterval(() => {
     retries += 1;

@@ -18,6 +18,16 @@ Things that are broken or unfinished in Arena Desktop. Fixes and pull requests a
 - **A picture answered by the window is uploaded twice.** Because a blob belongs to the session that uploaded it (the 11:52 turn in `desktop-13.log` proved the other way round: *"The uploaded file expired or you don't have access to it"*), a throttled turn with a picture uploads it once over HTTPS and once inside the window. Since 6.5.0 both uploads use Google's own Lens channel, so the second one is the one that is quoted; the cost is a few hundred milliseconds and one extra request to Google per affected turn.
 - **No conversation memory on Google's side.** Each turn is composed locally from the last couple of messages (`_google_compose_query`), so Google sees one query, not a thread.
 
+## Accounts
+
+- **The expired-accounts dialog returns on every launch while anything is expired.** "Keep them" is a decision for this launch only; the accounts stay in the menus (marked) until you remove them or sign in to them again. Purging the *current* Arena account leaves the app with no current account until you pick or sign in to another one.
+- **A stored Google session shows as signed in without a fresh live proof.** When Google rate-limits the probe and no window is open, the badge trusts the saved session (`source: "stored"`). Settings ▸ Google ▸ verify re-asks Google and will mark the account expired if Google rejects it.
+
+## MCP servers proposed by the agent
+
+- **The approval card waits up to 180 s.** If you never answer, the agent is told the request timed out as a decline and proceeds without the server. The proposal is not queued anywhere: ask again and the card comes back.
+- **Approving starts the server immediately.** A server that crashes on start shows its error in Settings ▸ Connectors like any other MCP server; the proposal flow does not retry.
+
 ## Startup screen
 
 - **The account rows need the network.** The probe asks arena.ai `/api/me` and Google; with no connection the rows say "Could not check this session: …" and offer no sign-in button (an unknown session is not a dead one). The screen only blocks when the probe *finished* and neither account works — otherwise **Continue anyway** is there.

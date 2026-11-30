@@ -106,7 +106,7 @@ def build_checks(modules, entries):
     app = modules["arena.web.app"]
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.6.0", b"6.6.0" in app))
+    checks.append(("app: APP_VERSION 6.7.0", b"6.7.0" in app))
     checks.append(("app: native create direct with genuine-cx ladder",
                    b"genuine-cx+connectors" in app and b"_native_drive" not in app))
     checks.append(("app: turn-complete record detection + drain resume",
@@ -459,6 +459,29 @@ def build_checks(modules, entries):
                    b"bootGate" not in index and b"bootSteps" not in index
                    and b"runBootGate" not in app_js and b"BOOT_STEPS" not in app_js
                    and b"/api/readiness" not in app and b".boot-gate" not in style))
+    # ---- v6.7.0: dead accounts get cleaned out, a saved Google session shows,
+    #      web_fetch/memory are functions, the agent can propose an MCP server ----
+    dc_m = modules.get("arena.desktop_connectors", b"")
+    checks.append(("6.7.0: expired accounts are removed behind one warning window",
+                   b"/api/accounts/expired" in app and b"expired/purge" in app
+                   and b"_google_remove_account" in app
+                   and b"expiredAccountsWarning" in app_js
+                   and b"expired-accounts-overlay" in app_js
+                   and b"purgeExpiredAccounts" in app_js))
+    checks.append(("6.7.0: a saved Google session Google has not disproved shows as signed in",
+                   b"inconclusive" in google_m and b"inconclusive" in app
+                   and b"Google session saved on this device" in app
+                   and b"inconclusive" in app))
+    checks.append(("6.7.0: web_fetch and memory are built-in functions, not connectors",
+                   b"BUILTIN_FUNCTIONS" in dc_m and b"BUILTIN_TOOL_SLUGS" in dc_m
+                   and b"builtin_function" in dc_m
+                   and b"fetch_page" in dc_m and b"save_note" in dc_m
+                   and b"BUILTIN_TOOL_SLUGS" in app and b"builtin_slug" in app))
+    checks.append(("6.7.0: the agent can propose an MCP server; the user approves in chat",
+                   b"request_mcp_server" in dc_m and b"request_mcp_server" in app
+                   and b"add_mcp_server" in app and b"add_mcp_server" in app_js
+                   and b"mcp-proposal-card" in app_js
+                   and b"Add MCP server" in app_js))
     checks.append(("6.6.0: dependency checks spawn no console window",
                    b"_hidden_popen_kwargs" in components_m
                    and b"CREATE_NO_WINDOW" in components_m

@@ -6541,3 +6541,75 @@ body[data-track="google"] .assistant-lane.is-streaming { border-color: rgba(110,
   body[data-mode="battle"] .message-list,
   body[data-mode="side-by-side"] .message-list { max-width: 860px !important; }
 }
+
+/* ---------------- Expired-accounts warning (after the startup screen) ----- */
+.expired-accounts-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(6, 7, 8, .62);
+  backdrop-filter: blur(3px);
+}
+.expired-accounts-card {
+  width: min(460px, 100%);
+  max-height: min(72vh, 620px);
+  display: flex;
+  flex-direction: column;
+  padding: 18px 18px 14px;
+  border: 1px solid #5a3a37;
+  border-radius: 14px;
+  background: #1d1516;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .55);
+}
+.expired-accounts-head {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin-bottom: 12px;
+  color: #e2a09a;
+}
+.expired-accounts-head > svg { flex: none; width: 18px; height: 18px; margin-top: 2px; }
+.expired-accounts-headcopy { min-width: 0; }
+.expired-accounts-title { margin: 0 0 3px; font-size: 14px; font-weight: 650; color: #f0d9d6; }
+.expired-accounts-sub { margin: 0; font-size: 11.5px; line-height: 1.5; color: #c9a8a4; }
+.expired-accounts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  margin-bottom: 14px;
+}
+.expired-accounts-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 1px solid rgba(226, 160, 154, .25);
+  border-radius: 10px;
+  background: rgba(226, 160, 154, .07);
+}
+.expired-accounts-row .account-avatar { width: 26px; height: 26px; font-size: 11px; }
+.expired-accounts-copy { min-width: 0; }
+.expired-accounts-email {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 560;
+  color: #f0e2e0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.expired-accounts-reason { margin: 1px 0 0; font-size: 11px; color: #c9a8a4; }
+.expired-accounts-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: auto;
+}
+
+/* The MCP proposal card wears the connector accent, not the amber warning. */
+.mcp-proposal-card .permission-icon { color: #7fd1c0; }

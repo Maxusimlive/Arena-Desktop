@@ -288,7 +288,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.6.0"
+APP_VERSION = "6.7.0"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -1362,6 +1362,7 @@ def _check_accounts() -> dict:
                 continue
 
     google_signed = False
+    stored_google = False
     g_store = _google_accounts_load()
     g_records = [a for a in (g_store.get("accounts") or []) if isinstance(a, dict) and a.get("cookie")]
     g_current = g_store.get("current")
@@ -1375,7 +1376,7 @@ def _check_accounts() -> dict:
         try:
             info = google_http.GoogleHTTP(ck, timeout=2.5).account()
         except Exception:
-            info = {}
+            info = {"inconclusive": True}   # network refused: not an answer
         if info.get("signed_in"):
             google_signed = True
             if g_store.get("current") != rec.get("id"):
@@ -1383,6 +1384,11 @@ def _check_accounts() -> dict:
                 _google_accounts_save(g_store)
             _google_flag_account(str(rec.get("id") or ""), ok=True)
             break
+        if info.get("inconclusive"):
+            # Google rate-limited the probe instead of answering it. The
+            # saved session was verified when it was stored and nothing has
+            # disproved it since, so it still counts as signed in here.
+            stored_google = True
 
     if not google_signed:
         google_engine = _google_engine()
@@ -1391,6 +1397,9 @@ def _check_accounts() -> dict:
                 google_signed = bool(google_engine.state().get("signed_in"))
             except Exception:
                 google_signed = False
+    if not google_signed and stored_google:
+        google_signed = True
+        detail.append("Google session saved on this device")
     if google_signed:
         detail.append("Google session present")
 
@@ -5321,6 +5330,11 @@ def _gateway_tool_index() -> dict:
 
 def _gateway_desktop_connector_call(meta_tool: str, arguments) -> str:
     args = dict(arguments or {})
+    builtin_slug = desktop_connectors.BUILTIN_TOOL_SLUGS.get(meta_tool)
+    if builtin_slug:
+        # fetch_page / save_note / ... are plain functions of the app: the
+        # tool name itself is the whole address.
+        return DESKTOP_CONNECTORS.call_connector_tool(builtin_slug, meta_tool, args)
     slug = str(args.get("connector") or args.get("service") or "").strip()
     if meta_tool == "desktop_list_connector_tools":
         return json.dumps(DESKTOP_CONNECTORS.list_connector_tools(slug), ensure_ascii=False)
@@ -5362,6 +5376,78 @@ def _gateway_desktop_connector_call(meta_tool: str, arguments) -> str:
             "status": "declined_by_user",
             "message": f"The user chose to keep Desktop connector '{slug}' disabled. Respect their decision and proceed without it.",
         }, ensure_ascii=False)
+    if meta_tool == "request_mcp_server":
+        name = str(args.get("name") or "").strip()
+        command = str(args.get("command") or "").strip()
+        url = str(args.get("url") or "").strip()
+        env = {str(k): str(v) for k, v in (args.get("env") or {}).items()} \
+            if isinstance(args.get("env"), dict) else {}
+        reason = str(args.get("reason") or "").strip() or \
+            "The agent needs this server for the current task."
+        if not name:
+            return json.dumps({"status": "error",
+                               "error": "A server name is required."}, ensure_ascii=False)
+        try:
+            name = connectors.validate_server_name(name)
+        except Exception as exc:
+            return json.dumps({"status": "error",
+                               "error": f"Bad server name: {exc}"}, ensure_ascii=False)
+        if bool(command) == bool(url):
+            return json.dumps({"status": "error",
+                               "error": "Provide exactly one of `command` (stdio) or `url` (http)."},
+                              ensure_ascii=False)
+        if name in (connectors.configured_servers() or {}):
+            return json.dumps({"status": "already_configured", "server": name,
+                               "message": f"MCP server '{name}' is already configured. "
+                                          f"Call its tools through desktop_call_connector_tool."},
+                              ensure_ascii=False)
+        target = command or url
+        ask_info = {
+            "tool": "request_mcp_server",
+            "permission_type": "add_mcp_server",
+            "category": "MCP server",
+            "title": f"Add MCP server '{name}'?",
+            "summary": reason,
+            "description": reason,
+            "mcp_name": name,
+            "mcp_command": command,
+            "mcp_url": url,
+            "mcp_env": env,
+            "gateway": True,
+            "inside": True,
+            "chat_id": getattr(_tl, "chat_id", None) or _current_chat_id,
+            "path": target,
+        }
+        pid = BROKER.ask(ask_info)
+        _notify("Arena Desktop", f"Add MCP server '{name}'?", "permission")
+        decision = BROKER.wait(pid, 180)
+        if decision not in ("allow", "always"):
+            return json.dumps({
+                "status": "declined_by_user", "server": name,
+                "message": f"The user declined adding MCP server '{name}'. "
+                           "Respect the decision and proceed without it."},
+                ensure_ascii=False)
+        try:
+            if command:
+                CONNECTORS.add_cli(name, command, env=env or None,
+                                   description=f"Added from an agent request: {reason}"[:200])
+            else:
+                entry: dict = {"url": url}
+                if env:
+                    entry["env"] = env
+                CONNECTORS.add_entry(name, entry)
+        except Exception as exc:
+            return json.dumps({"status": "error", "server": name,
+                               "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False)
+        try:
+            CONNECTORS.connect(name, timeout=30)
+        except Exception:
+            LOG.exception("the newly added MCP server did not start right away")
+        return json.dumps({
+            "status": "added", "server": name,
+            "message": f"MCP server '{name}' is configured and starting. Its tools appear "
+                       f"under connector '{name}' (desktop_list_connector_tools shows them)."},
+            ensure_ascii=False)
     if meta_tool == "desktop_call_connector_tool":
         tname = str(args.get("tool") or "").strip()
         targs = args.get("arguments")
@@ -5411,8 +5497,28 @@ def _gateway_approve(server, tool, read_only, arguments) -> bool:
     if server == "subagents":
         return True  # capability is checked inside _subagent_control
     if server == desktop_connectors.GATEWAY_SERVER_NAME:
-        if tool in ("desktop_list_connector_tools", "request_desktop_connector"):
-            return True  # request_desktop_connector runs its own dedicated Enable banner
+        if tool in ("desktop_list_connector_tools", "request_desktop_connector",
+                    "request_mcp_server"):
+            # Each of these runs its own dedicated card in the chat.
+            return True
+        builtin_slug = desktop_connectors.BUILTIN_TOOL_SLUGS.get(tool)
+        if builtin_slug:
+            if DESKTOP_CONNECTORS.is_tool_read_only(builtin_slug, tool):
+                return True
+            # A note vault write grades like a file write, a delete like one.
+            permission_tool = "delete" if tool == "delete_note" else "write_file"
+            summary = f"Built-in function {builtin_slug}: {tool}"
+            verdict = BROKER.check(_perm_mode(), permission_tool, inside=True, command="")
+            if verdict == "allow":
+                return True
+            if verdict in ("deny", "blocked"):
+                return False
+            info = {"tool": permission_tool, "summary": summary,
+                    "gateway": True, "server": builtin_slug, "mcp_tool": tool,
+                    "inside": True, "rel": builtin_slug,
+                    "path": json.dumps(arguments, ensure_ascii=False)[:300]}
+            pid = BROKER.ask(info)
+            return BROKER.wait(pid, 180) == "allow"
         c_slug = str(arguments.get("connector") or "")
         c_tool = str(arguments.get("tool") or "")
         c_info = DESKTOP_CONNECTORS.get_connector_info(c_slug)
@@ -9363,10 +9469,12 @@ def _google_live_account() -> dict:
         info["window"] = _google_window_present()
         return info
     engine = _google_engine()
-    if engine is None or not getattr(engine, "window", None):
+    if engine is None or not getattr(engine, "window", None) or not engine.ready():
+        # No window answer to weigh in: the HTTP verdict (including its
+        # "inconclusive" mark) is all there is.
         return info or {"signed_in": False, "email": "", "name": "",
                         "window": False, "source": "http"}
-    live = engine.account() if engine.ready() else {"signed_in": False, "email": "", "name": ""}
+    live = engine.account()
     live["window"] = True
     live["source"] = "window"
     return live
@@ -10010,6 +10118,7 @@ def api_google_status():
         fallback,
         limit=2.5,
     )
+    inconclusive = bool(live.get("pending")) or bool(live.get("inconclusive"))
     # Google itself just answered whether it still knows this session: keep the
     # saved account in step, so the profile button tells the truth without the
     # person having to click anything.
@@ -10019,6 +10128,15 @@ def api_google_status():
         _google_flag_account("", ok=True)
         box = _google_account_state()
     signed_in = bool(live.get("signed_in")) and not box["session_expired"]
+    if not signed_in and not box["session_expired"] and has_stored_cookie and inconclusive:
+        # The probe could not answer (rate limit, no window open yet) and
+        # Google has not rejected the saved session either: the person IS
+        # signed in on this device, and the badge has to say so instead of
+        # "not signed in". A clean "signed out" answer from Google still wins.
+        signed_in = True
+        live = {**live, "signed_in": True, "source": "stored",
+                "email": live.get("email") or box["current_account"],
+                "name": live.get("name") or box["current_account"]}
     return jsonify({
         "ok": True,
         "desktop": engine is not None,
@@ -10233,18 +10351,61 @@ def api_google_account_use():
                     "live": _google_live_account()})
 
 
-@app.route("/api/google/accounts/remove", methods=["POST"])
-def api_google_account_remove():
-    data = request.get_json(silent=True) or {}
-    acc_id = str(data.get("id") or "")
+def _google_remove_account(acc_id: str) -> bool:
+    """Forget one saved Google session on this device."""
     store = _google_accounts_load()
     before = len(store["accounts"])
     store["accounts"] = [a for a in store["accounts"] if a.get("id") != acc_id]
     if store.get("current") == acc_id:
         store["current"] = store["accounts"][0]["id"] if store["accounts"] else None
     _google_accounts_save(store)
-    return jsonify({"ok": len(store["accounts"]) < before,
+    return len(store["accounts"]) < before
+
+
+@app.route("/api/google/accounts/remove", methods=["POST"])
+def api_google_account_remove():
+    data = request.get_json(silent=True) or {}
+    acc_id = str(data.get("id") or "")
+    return jsonify({"ok": _google_remove_account(acc_id),
                     "accounts": _google_accounts_public()})
+
+
+@app.route("/api/accounts/expired")
+def api_accounts_expired():
+    """Every saved session this device already knows to be dead.
+
+    The app asks once, right after the startup screen, so dead accounts can
+    be cleaned out with one warning dialog instead of sitting in the menus
+    forever.
+    """
+    return jsonify({
+        "ok": True,
+        "arena": [a for a in _accounts_public() if a.get("expired")],
+        "google": [a for a in _google_accounts_public() if a.get("expired")],
+    })
+
+
+@app.route("/api/accounts/expired/purge", methods=["POST"])
+def api_accounts_expired_purge():
+    """Remove every expired Arena and Google session from this device."""
+    arena_ids = [str(a.get("id")) for a in _accounts_public()
+                 if a.get("expired") and a.get("id")]
+    for acc_id in arena_ids:
+        _remove_account(acc_id)
+    google_ids = [str(a.get("id")) for a in _google_accounts_public()
+                  if a.get("expired") and a.get("id")]
+    for acc_id in google_ids:
+        _google_remove_account(acc_id)
+    if arena_ids or google_ids:
+        _me_cache.update(t=0.0, user=None, err=None)
+        bootstrap.reset_probes()   # the next check must not reuse the dead verdict
+        LOG.info("expired accounts purged: arena=%s google=%s", arena_ids, google_ids)
+    return jsonify({
+        "ok": True,
+        "removed": {"arena": arena_ids, "google": google_ids},
+        "accounts": _accounts_public(),
+        "google_accounts": _google_accounts_public(),
+    })
 
 
 def _google_import_chats(items: list) -> dict:

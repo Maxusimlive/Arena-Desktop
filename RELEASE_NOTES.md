@@ -1,3 +1,20 @@
+## Arena Desktop v6.7.0
+
+Built from your four requests: dead accounts should clean themselves out, a
+Google sign-in that exists has to show, Web Fetch and Memory & Knowledge are
+not connectors, and the agent needs a way to ask for an MCP server without you
+touching MCP config.
+
+### New in 6.7.0
+
+- **Expired accounts are removed behind one warning window.** Right after the startup screen the app asks `/api/accounts/expired` for every saved Arena and Google session this device already knows to be dead (the ones the menus mark "Session expired: sign in"). If there are any, a warning dialog lists them — avatar, e-mail, why — with two buttons: **Remove N expired accounts** and **Keep them**. Removing calls `/api/accounts/expired/purge`, which deletes them from both stores in one go and re-points the current Google session at a survivor. The dialog comes back on the next launch only while something is still expired.
+- **Web Fetch and Memory & Knowledge are built-in functions now.** They left the connector list: no card in Settings, no on/off switch, no "disabled → enable it" dance. Their six tools (`fetch_page`, `extract_links`, `save_note`, `list_notes`, `search_notes`, `delete_note`) are offered to the agent under their own names on the `desktop_connectors` server, always on, and a call goes straight to the implementation. Writes to the note vault grade like file writes, `delete_note` like a delete, reads need no approval. Everything else in the connector list is still a connector you can turn off.
+- **The agent can propose an MCP server; you approve it in chat.** New built-in tool `request_mcp_server` (name + `command` or `url`, optional `env`, one-sentence `reason`). It raises an approval card in the chat lane — server name, the reason, the exact command or URL, env variable names — with **Add server** / **Don't add**. On approve the server is written into the MCP config (`CONNECTORS.add_cli` / `add_entry`), started, and its tools appear under its own slug; on decline the agent is told to proceed without it. A server that already exists is reported as configured instead of being proposed twice, and the card never appears for a nameless or double-targeted request.
+
+### Fixed in 6.7.0
+
+- **A Google sign-in that exists now shows as signed in.** The badge and the accounts menu said "Google: not signed in" while you were signed in, because the only accepted proof was a live answer from Google — and Google answers its rate-limit interstitial far more often than it answers this session. A rate-limited probe (or a window that is not open yet) is now what it is: *no answer*. When the probe cannot answer and the device holds a saved session that Google has not rejected, the status reports signed in with `source: "stored"`, and the startup account check counts it too ("Google session saved on this device"). A clean signed-out page from Google still wins, and a session Google disproved stays marked expired — which is exactly the set the new purge dialog then offers to remove.
+
 ## Arena Desktop v6.6.0
 
 Built from your two requests about the startup screen: it should be **yours** —

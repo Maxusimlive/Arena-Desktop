@@ -408,9 +408,13 @@ def test_v41_demo_arena_connectors_connect_flow(site):
         row.get_by_role('button', name='Connect').click()
         row.get_by_text('Connected to account').wait_for(timeout=10000)
 
+        # Add MCP is a compact popover now (no presets modal any more).
         page.locator('#addConnectorButton').click()
-        page.get_by_role('heading', name='Official Arena connectors').wait_for()
-        page.get_by_role('heading', name='Ready local MCP servers').wait_for()
+        popover = page.locator('.popover[data-popover="1"]')
+        popover.wait_for()
+        assert 'Official presets' not in popover.inner_text()
+        popover.get_by_text('Add with CLI command').click()
+        page.get_by_role('heading', name='Add with CLI command').wait_for()
         page.keyboard.press('Escape')
         assert not errors
         browser.close()
@@ -618,9 +622,12 @@ def test_v47_resize_layout_and_local_mcp_add(site):
         add = page.locator('.connector-group-row button', has_text='Add').first
         add.wait_for(timeout=10000)
         add.click()
-        page.get_by_role('heading', name='Add MCP server').wait_for(timeout=10000)
-        modal = page.locator('.modal').inner_text()
-        assert 'Playwright' in modal and 'CLI command' in modal and 'JSON' in modal
+        # Add MCP is a compact popover: two ways in, no preset gallery.
+        popover = page.locator('.popover[data-popover="1"]')
+        popover.wait_for(timeout=10000)
+        menu = popover.inner_text()
+        assert 'CLI command' in menu and 'mcp.json' in menu
+        assert 'Official presets' not in menu and 'Playwright' not in menu
         page.keyboard.press('Escape')
         assert not errors
         browser.close()
@@ -1489,4 +1496,43 @@ def test_v57_voice_choice_stats_and_saved_summary_order(site):
         assert answers[0]['listen_seconds'][1] > 0
         assert 'Played 1×' in card.inner_text()
         assert not errors, errors
+        browser.close()
+
+
+def test_add_mcp_popover_closes_on_a_click_inside_settings(site):
+    """The menu must die on any click outside it — Settings still open.
+
+    Reported from the field: after pressing "Add MCP" in the Settings window
+    the menu stayed on screen until Settings itself was closed and something
+    else was clicked. The click-outside handler used to exempt everything
+    inside .modal-backdrop, which is exactly where the menu lives.
+    """
+    sync_api = pytest.importorskip('playwright.sync_api')
+    with sync_api.sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, args=['--no-sandbox'])
+        page = browser.new_page(viewport={'width': 1500, 'height': 950})
+        errors = []
+        page.on('pageerror', lambda err: errors.append(str(err)))
+        page.goto(site + '/?demo=1', wait_until='networkidle')
+        page.locator('[data-action="settings"]').first.click()
+        page.locator('#settings-tab-connectors').click()
+        add = page.locator('.modal-backdrop button', has_text='Add MCP').first
+        add.wait_for(timeout=10000)
+        add.click()
+        popover = page.locator('.popover[data-popover="1"]')
+        popover.wait_for(timeout=10000)
+        assert 'CLI command' in popover.inner_text()
+        # A click on the Settings window itself (outside the menu) closes the
+        # menu and leaves the Settings window open.
+        page.locator('.modal-backdrop .modal-head h2').first.click()
+        page.wait_for_function("() => !document.querySelector('.popover[data-popover=\"1\"]')",
+                               timeout=5000)
+        assert page.locator('.modal-backdrop').count() >= 1
+        # Pressing the trigger again toggles the menu closed, not open-again.
+        add.click()
+        popover.wait_for(timeout=10000)
+        add.click()
+        page.wait_for_function("() => !document.querySelector('.popover[data-popover=\"1\"]')",
+                               timeout=5000)
+        assert not errors
         browser.close()

@@ -1170,7 +1170,8 @@ def test_connector_routes_use_isolated_config_and_mask_secrets(web, tmp_path, mo
     assert server["env"]["API_TOKEN"] == "••••••" and server["env"]["PLAIN"] == "visible"
 
     preset = c.post("/api/connectors/preset", json={"preset_id": "time", "values": {}, "connect": False}).get_json()
-    assert {item["name"] for item in preset["servers"]} == {"demo-server", "time"}
+    # The built-in Orchestrator server is always listed next to configured ones.
+    assert {item["name"] for item in preset["servers"]} == {"demo-server", "time", "orchestrator"}
     disabled = c.post("/api/connectors/time/enabled", json={"enabled": False}).get_json()
     assert {item["name"]: item for item in disabled["servers"]}["time"]["enabled"] is False
 
@@ -1178,7 +1179,7 @@ def test_connector_routes_use_isolated_config_and_mask_secrets(web, tmp_path, mo
     opened = c.post("/api/connectors/config/open", json={}).get_json()
     assert opened == {"ok": True, "path": str(tmp_path / "mcp.json")}
     removed = c.post("/api/connectors/demo-server/delete", json={}).get_json()
-    assert {item["name"] for item in removed["servers"]} == {"time"}
+    assert {item["name"] for item in removed["servers"]} == {"time", "orchestrator"}
 
 
 class _FakeConnectorManager:
@@ -1435,8 +1436,14 @@ def test_direct_tools_without_folder_stay_off(web, monkeypatch):
     monkeypatch.setattr(appmod, "_chosen_ws", lambda: None)
     use(FakeResp(['a0:"plain"']))
     ev = events(c.post("/api/chat", json={
-        "message": "hi", "mode": "direct", "modality": "text", "model_id": "m2", "tools": True}))
+        "message": "hi", "mode": "direct", "modality": "text", "model_id": "m2"}))
     assert not any(e.get("type") == "agent" for e in ev)
+    # An explicit composer opt-in still gets the tool loop, sandboxed to the
+    # per-chat workspace when no folder is chosen.
+    use(FakeResp(['a0:"plain"']))
+    ev = events(c.post("/api/chat", json={
+        "message": "hi", "mode": "direct", "modality": "text", "model_id": "m2", "tools": True}))
+    assert any(e.get("type") == "agent" for e in ev)
 
 
 class _FakeNativeEngine:
@@ -1545,6 +1552,7 @@ class _FakeNativeChatEngine:
         self.window = object()
         self.challenge = None
         self.calls = []
+        self.headers_log = []
         self.preflights = []
 
     def ready(self):
@@ -1564,6 +1572,7 @@ class _FakeNativeChatEngine:
         import json as _json
         self.calls.append((path, body, v3_action))
         self.last_headers = headers
+        self.headers_log.append((path, dict(headers or {})))
         if path == "/nextjs-api/stream/create-chat":
             return _FakeEngineResp(200, _json.dumps({
                 "id": _NATIVE_SESSION_ID,
@@ -1650,7 +1659,9 @@ def _native_create_and_stream(web, monkeypatch):
     assert create[1]["message"]["id"][14] == "7"  # UUIDv7, like the website
     assert create[1]["cx"] == "fake-genuine-cx"
     assert create[1]["enabledConnectors"] == ["github"]
-    assert engine.last_headers and engine.last_headers.get("X-Agent-Browser-Attempt-Id")
+    create_headers = next(h for (p, h) in engine.headers_log
+                          if p == "/nextjs-api/stream/create-chat")
+    assert create_headers.get("X-Agent-Browser-Attempt-Id")
     assert engine.preflights and engine.preflights[0] == "agentic_chat_submit"
     assert appends == []  # first message rides inside create-chat
 
@@ -1681,10 +1692,10 @@ def test_native_agent_followup_appends_without_recreate(web, monkeypatch):
         "agent_backend": "arena", "timezone": "Europe/Moscow"}))
     assert ev[-1]["text_a"] == "Продолжаю"
     assert len([1 for call in engine.calls if call[0].endswith("create-chat")]) == creates_before
-    assert any(call[0] == "/api/chat/trigger-session" for call in engine.calls)
+    assert any(call[0].endswith("/session") for call in engine.calls)
     assert len(appends) == 1
     url, payload = appends[0]
-    assert url.endswith(f"/ai-proxy/realtime/v1/sessions/{_NATIVE_TRIGGER}/in/append")
+    assert url.endswith(f"/api/chat/{_NATIVE_TRIGGER}/input")
     assert payload["kind"] == "message"
     assert payload["payload"]["chatId"] == _NATIVE_TRIGGER
     assert payload["payload"]["message"]["parts"][0]["text"] == "Дальше"
@@ -1922,6 +1933,19 @@ def test_battle_vote_reveals_models_and_persists(web, monkeypatch):
     engine = _FakeVoteEngine()
     monkeypatch.setattr(appmod, "ENGINE", engine)
     _save_battle_chat(appmod)
+    # The action's argument list carries the arena model id of each lane next
+    # to the message ids (as the website's own vote request does); a Battle
+    # chat does not store them locally before the reveal, so they are read
+    # from the evaluation session.
+    monkeypatch.setattr(appmod, "_arena_get_json", lambda path, timeout=30: (
+        {"messages": [
+            {"id": "msg-a", "role": "assistant", "participantPosition": "a",
+             "parentMessageIds": ["u1"], "createdAt": "2026-01-01T00:00:01Z",
+             "content": "A", "modelId": "lane-model-a"},
+            {"id": "msg-b", "role": "assistant", "participantPosition": "b",
+             "parentMessageIds": ["u1"], "createdAt": "2026-01-01T00:00:02Z",
+             "content": "B", "modelId": "lane-model-b"},
+        ]}, None, 200))
     r = c.post(f"/api/chats/{_BATTLE_CHAT_ID}/vote", json={
         "value": "model_a", "pair_index": 0, "message_a_id": "msg-a", "message_b_id": "msg-b"})
     assert r.status_code == 200
@@ -1930,14 +1954,33 @@ def test_battle_vote_reveals_models_and_persists(web, monkeypatch):
     assert body["names"] == {"a": "Alpha Model", "b": "Beta Model"}
     assert body["model_a"] == "mid-a" and body["model_b"] == "mid-b"
     assert engine.votes == [{"evaluationSessionId": _BATTLE_EVAL_ID,
-                             "messageAId": "msg-a", "messageBId": "msg-b", "value": "model_a"}]
+                             "messageAId": "msg-a", "messageBId": "msg-b",
+                             "modelAId": "lane-model-a", "modelBId": "lane-model-b",
+                             "value": "model_a"}]
     saved = appmod._load_chat(_BATTLE_CHAT_ID)
     assert saved["messages"][1]["vote"] == "model_a"
     assert saved["messages"][1]["names"] == {"a": "Alpha Model", "b": "Beta Model"}
+    assert saved["messages"][1]["arena_model_ids"] == {"a": "mid-a", "b": "mid-b"}
     assert saved["model_a"] == "mid-a" and saved["model_b"] == "mid-b"
     again = c.post(f"/api/chats/{_BATTLE_CHAT_ID}/vote", json={"value": "tie", "pair_index": 0})
     assert again.status_code == 409
     assert len(engine.votes) == 1
+
+
+def test_battle_vote_still_submits_without_lane_model_ids(web, monkeypatch):
+    """An unreachable session must not stop the vote: ids simply stay out."""
+    appmod, c, *_ = web
+    engine = _FakeVoteEngine()
+    monkeypatch.setattr(appmod, "ENGINE", engine)
+    _save_battle_chat(appmod)
+    monkeypatch.setattr(appmod, "_arena_get_json",
+                        lambda path, timeout=30: (None, "arena.ai is offline", 0))
+    r = c.post(f"/api/chats/{_BATTLE_CHAT_ID}/vote", json={
+        "value": "model_b", "pair_index": 0, "message_a_id": "msg-a", "message_b_id": "msg-b"})
+    assert r.status_code == 200
+    assert engine.votes == [{"evaluationSessionId": _BATTLE_EVAL_ID,
+                             "messageAId": "msg-a", "messageBId": "msg-b",
+                             "value": "model_b"}]
 
 
 def test_battle_vote_resolves_message_ids_from_session(web, monkeypatch):
@@ -2276,7 +2319,10 @@ def test_mcp_guide_not_resent_when_unchanged(web, monkeypatch):
     monkeypatch.setattr(appmod, "CONNECTORS", _StubConnectors())
     appmod._ui_mode = "agent"
     cid = "33333333-3333-7333-8333-333333333333"
-    digest = _hashlib.sha1(b"MCPGUIDE-TEXT").hexdigest()[:12]
+    # The turn guide is the connector guide plus the Desktop-connectors
+    # status note; the stored hash covers both halves.
+    note = "\n" + appmod.DESKTOP_CONNECTORS.prompt_status_note(xml_syntax=True)
+    digest = _hashlib.sha1(("MCPGUIDE-TEXT" + note).encode("utf-8")).hexdigest()[:12]
     appmod._save_chat(cid, title="t", messages=[{"role": "user", "text": "hi"},
                                                 {"role": "assistant", "text": "hi"}],
                       mode="agent", modality="text", model_a="m1",
@@ -3267,6 +3313,11 @@ def test_gateway_injection_gating(web, monkeypatch):
 def test_gateway_endpoints_require_optin(web):
     _appmod, c, _cfg, _use, _sent = web
     _cfg["gateway_enabled"] = False
+    # An earlier chat turn may have auto-started (or tried to start) the
+    # process-wide gateway manager; the opt-in contract is about the switch.
+    mgr = _appmod._gateway()
+    if mgr.summary()["state"] != "off":
+        mgr.stop()
     body = c.get("/api/gateway").get_json()
     assert body["enabled"] is False and body["session"]["state"] == "off"
     assert c.post("/api/gateway/start", json={}).status_code == 403
@@ -4174,3 +4225,1182 @@ def test_native_input_only_question_does_not_wait_for_end_of_open_stream(web, mo
         assert appends
     finally:
         closed.set()
+
+
+def test_engine_close_does_not_block_the_gui_thread_and_rebuilds():
+    """Closing the arena.ai window must never freeze the app.
+
+    The old handler cancelled the close and hid the window from a timer:
+    both operations are blocking calls onto the GUI thread, which was the
+    one thread waiting for the handler to return. The window is now allowed
+    to die and the engine rebuilds one on the next call.
+    """
+    class FakeEvent:
+        def __init__(self):
+            self.handlers = []
+
+        def __iadd__(self, handler):
+            self.handlers.append(handler)
+            return self
+
+    class Events:
+        def __init__(self):
+            self.loaded = FakeEvent()
+            self.closing = FakeEvent()
+            self.closed = FakeEvent()
+
+    class FakeWin:
+        def __init__(self):
+            self.events = Events()
+            self.hidden = False
+            self.on_top = False
+
+        def hide(self):
+            self.hidden = True
+
+        def show(self):
+            self.hidden = False
+
+        def restore(self):
+            pass
+
+        def resize(self, *a):
+            pass
+
+        def move(self, *a):
+            pass
+
+    eng = BrowserEngine()
+    first = FakeWin()
+    built = []
+
+    def factory():
+        win = FakeWin()
+        built.append(win)
+        return win
+
+    eng.set_window_factory(factory)
+    eng.attach(first, None)
+    assert eng.window_alive()
+
+    # The close is allowed to proceed: returning False is what cancelled it
+    # and deadlocked the GUI thread.
+    assert eng._on_closing() is None
+    assert eng._after_close_pane is not None  # hiding happens off-thread
+
+    eng._on_closed()
+    assert not eng.window_alive() and not eng.loaded
+
+    # The next call rebuilds a window instead of talking to a dead one.
+    assert eng.ensure_window() and eng.window is built[0]
+    assert eng.window_alive()
+
+
+def test_save_chat_survives_a_locked_chat_file(web, monkeypatch):
+    """Windows lets antivirus/indexers hold chat.json: the save must retry.
+
+    The field log showed `PermissionError: [WinError 5] chat.json.tmp ->
+    chat.json`, which lost the whole turn.
+    """
+    import os
+
+    appmod, c, *_ = web
+    chat_id = "55555555-5555-4555-8555-555555555556"
+    calls = {"n": 0}
+    real_replace = os.replace
+
+    def flaky_replace(src, dst):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise PermissionError(13, "Access is denied")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(appmod.os, "replace", flaky_replace)
+    appmod._save_chat(chat_id, title="Locked", messages=[{"role": "user", "text": "Привет"}])
+    saved = appmod._load_chat(chat_id)
+    assert saved and saved["messages"][0]["text"] == "Привет"
+    assert calls["n"] >= 2
+    assert not (appmod.CHATS_DIR / chat_id / "chat.json.tmp").exists()
+
+
+def test_photo_without_text_is_refused_before_it_reaches_arena(web):
+    """arena.ai rejects a file with an empty text: ZodError on userMessage.
+
+    Field log of 2026-11-30 (desktop-11.log): the app posted
+    ``userMessage.content == ""`` with one image attachment and Arena
+    answered HTTP 400 "User message is invalid". The composer must say so
+    instead of sending a request that cannot succeed.
+    """
+    appmod, c, *_ = web
+    attachment = [{"name": "image.png", "contentType": "image/png",
+                   "url": "https://messages-prod.r2.cloudflarestorage.com/x/image.png"}]
+    r = c.post("/api/chat", json={"message": "   ", "attachments": attachment})
+    assert r.status_code == 400
+    body = r.get_json()
+    assert body["code"] == "text_required"
+    assert "at least one word" in body["error"]
+    # Nothing was sent anywhere: no chat appeared.
+    assert not (appmod.CHATS_DIR / (body.get("chat_id") or "-")).exists()
+    # The Google track has no such rule (its API accepts an image part alone).
+    g = c.post("/api/chat", json={"message": "", "track": "google",
+                                  "chat_id": "g-1", "attachments": attachment})
+    assert g.get_json().get("code") != "text_required"
+
+
+def test_google_track_refuses_a_document_it_cannot_send(web):
+    """Google AI mode takes pictures; a document must not be dropped silently.
+
+    Field report of 2026-11-30 (image-70.png): the person attached a file in
+    Google AI mode and Google answered "there are no images in your message",
+    because the file never left the app. Pictures now travel through Google's
+    own Lens upload (see test_google_track_sends_the_picture_to_google), but a
+    document has no such channel — so the turn says so instead of asking
+    Google a question that cannot contain the file, and keeps it in the chat.
+    """
+    appmod, c, *_ = web
+    chat_id = "77777777-7777-4777-8777-777777777777"
+    attachment = [{"name": "report.pdf", "contentType": "application/pdf",
+                   "url": "https://messages-prod.r2.cloudflarestorage.com/x/report.pdf"}]
+    r = c.post("/api/chat", json={"message": "что в файле?", "track": "google",
+                                  "chat_id": chat_id, "attachments": attachment})
+    assert r.status_code == 200
+    body = r.get_data(as_text=True)
+    assert "google_no_files" in body
+    assert "takes pictures, not documents" in body
+    assert "report.pdf" in body
+    # The bubble the person sees keeps its chip: the file is in the transcript.
+    saved = appmod._load_chat(chat_id)
+    assert saved and saved["source"] == "google"
+    stored = saved["messages"][0]["attachments"][0]
+    assert stored == {"name": "report.pdf", "contentType": "application/pdf",
+                      "url": "https://messages-prod.r2.cloudflarestorage.com/x/report.pdf"}
+
+
+def test_google_track_sends_the_picture_to_google(web, monkeypatch):
+    """An attached picture is uploaded to Google and quoted in the question.
+
+    The capture of a real AI mode turn with an image (www.google.com HAR of
+    2026-11-30 11:24) shows the channel: ``GET lensfrontend…/v1/gsessionid`` →
+    ``POST lensfrontend…/v1/crupload`` → ``GET /async/folif?…&vsrid=…&vit=img``,
+    and Google then described the picture. The turn must therefore upload the
+    bytes and ask with the reference — never ask a text-only question while the
+    UI shows a picture attached.
+    """
+    appmod, c, *_ = web
+    chat_id = "88888888-8888-4888-8888-888888888888"
+    calls = {}
+
+    class FakeGoogle:
+        hl = "ru"
+
+        def upload_image(self, blob, mime=""):
+            calls["upload"] = (len(blob), mime)
+            return {"vsrid": "VS", "gsessionid": "GS", "mime": "image/png", "bytes": len(blob)}
+
+        def ask(self, query, image=None):
+            calls["ask"] = {"query": query, "image": image}
+            return {"text": "Да, я вижу изображение.", "sources": [], "chars": 24,
+                    "elapsed": 0.4, "query": query, "image": bool(image)}
+
+    monkeypatch.setattr(appmod, "_google_http_client", lambda hl="", cookie="": FakeGoogle())
+    monkeypatch.setattr(appmod, "_google_download_image",
+                        lambda item, limit=None: (b"\x89PNG fake bytes", "image/png"))
+    attachment = [{"name": "photo.png", "contentType": "image/png",
+                   "url": "https://messages-prod.r2.cloudflarestorage.com/x/photo.png"}]
+    r = c.post("/api/chat", json={"message": "что на фото?", "track": "google",
+                                  "chat_id": chat_id, "attachments": attachment})
+    assert r.status_code == 200
+    body = r.get_data(as_text=True)
+    assert "google_no_files" not in body
+    assert "Sending the picture to Google" in body
+    assert "вижу изображение" in body
+    # The picture was uploaded, and the question quoted it.
+    assert calls["upload"] == (len(b"\x89PNG fake bytes"), "image/png")
+    assert calls["ask"]["image"] == {"vsrid": "VS", "gsessionid": "GS",
+                                     "mime": "image/png", "bytes": len(b"\x89PNG fake bytes")}
+    assert calls["ask"]["query"].startswith("что на фото?")
+    # The transcript keeps the chip the person saw while typing.
+    saved = appmod._load_chat(chat_id)
+    assert saved["messages"][0]["attachments"][0]["name"] == "photo.png"
+
+
+def test_google_track_answers_as_text_when_the_upload_fails(web, monkeypatch):
+    """A refused upload is a notice next to the answer, not a dead turn."""
+    appmod, c, *_ = web
+    from arena import google_http
+
+    class FakeGoogle:
+        hl = "ru"
+
+        def upload_image(self, blob, mime=""):
+            raise google_http.GoogleHTTPError("lens_session_http_403",
+                                              "Google's upload service answered HTTP 403.")
+
+        def ask(self, query, image=None):
+            assert image is None, "a failed upload must not be quoted as sent"
+            return {"text": "Ответ без картинки.", "sources": [], "chars": 18,
+                    "elapsed": 0.3, "query": query, "image": False}
+
+    monkeypatch.setattr(appmod, "_google_http_client", lambda hl="", cookie="": FakeGoogle())
+    monkeypatch.setattr(appmod, "_google_download_image",
+                        lambda item, limit=None: (b"\x89PNG bytes", "image/png"))
+    r = c.post("/api/chat", json={
+        "message": "что на фото?", "track": "google",
+        "chat_id": "99999999-9999-4999-8999-999999999999",
+        "attachments": [{"name": "photo.png", "contentType": "image/png",
+                         "url": "https://messages-prod.r2.cloudflarestorage.com/x/photo.png"}]})
+    body = r.get_data(as_text=True)
+    assert "did not reach Google" in body
+    assert "Ответ без картинки." in body
+
+
+# --------------------------------------------------------------------------
+# Google AI mode with a picture when the *window* answers the turn
+# --------------------------------------------------------------------------
+GOOGLE_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24 + b"field-picture"
+
+GOOGLE_ROUTING = {
+    "cell": "lu",
+    "task": 39,
+    "multimodalUnderstandingLroToken": {
+        "id": "lfe-dummy:11111111-2222-3333-4444-555555555555",
+        "backend": {"bnsAddress": "/bns/lu/borg/lu/bns/lens-frontend-api/prod.lens-frontend-api/123"},
+    },
+    "cacheOptions": {"cacheServerCell": "lu"},
+}
+
+EXPIRED_CARD = "The uploaded file expired or you don't have access to it."
+
+
+class FakeGoogleWindow:
+    """The Google window, able to run both Lens calls from inside the page."""
+
+    hl = "ru"
+
+    def __init__(self, answers):
+        self.window = object()          # a live window: the fallback may use it
+        self.answers = list(answers)
+        self.loaded = []
+        self.shown = 0
+        self.sessions = 0
+        self.posts = []
+
+    def search_url(self, query, hl=""):
+        return "https://www.google.com/search?udm=50&q=" + str(query)
+
+    def load(self, url):
+        self.loaded.append(url)
+
+    def show(self):
+        self.shown += 1
+
+    def lens_session(self):
+        self.sessions += 1
+        return {"ok": True, "id": "WIN-UPLOAD-%d" % self.sessions, "gws": "GWS-1",
+                "routing": GOOGLE_ROUTING}
+
+    def lens_post(self, body, session_id=""):
+        from arena import google_http
+        import base64
+        self.posts.append((bytes(body), session_id))
+        reply = google_http._pb_field_bytes(2, google_http._pb_field_bytes(7, (
+            google_http._pb_field_str(1, "blob-%d" % len(self.posts))
+            + google_http._pb_field_str(2, "WIN-QUERY-%d" % len(self.posts)))))
+        return {"ok": True, "status": 200, "body": base64.b64encode(reply).decode()}
+
+    def _answer_text(self):
+        # The first read is the first answer; later reads see the last one.
+        return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+    def clean_answer(self, raw, query):
+        return str(raw or "").strip()
+
+
+class ThrottledGoogle:
+    """Plain HTTPS: the upload works, the question hits Google's JS interstitial."""
+
+    hl = "ru"
+
+    def upload_image(self, blob, mime=""):
+        return {"vsrid": "JAR-VSRID", "gsessionid": "JAR-SESSION", "mime": mime,
+                "bytes": len(blob), "via": "http"}
+
+    def ask(self, query, image=None):
+        from arena import google_http
+        raise google_http.GoogleHTTPError("throttled", "Google is showing its JS check.")
+
+
+def _google_window_turn(web, monkeypatch, answers):
+    """Run one Google AI mode turn with a picture that the window must answer."""
+    from arena import google_http
+    appmod, c, *_ = web
+    real_sleep = time.sleep
+    monkeypatch.setattr(appmod.time, "sleep", lambda seconds: real_sleep(0.05))
+    engine = FakeGoogleWindow(answers)
+    monkeypatch.setattr(appmod, "GOOGLE_ENGINE", engine)
+    monkeypatch.setattr(appmod, "_google_http_client",
+                        lambda hl="", cookie="": ThrottledGoogle())
+    monkeypatch.setattr(appmod, "_google_download_image",
+                        lambda item, limit=None: (GOOGLE_PNG, "image/png"))
+    chat_id = "aaaaaaaa-bbbb-4ccc-8ddd-%012d" % len(answers)
+    response = c.post("/api/chat", json={
+        "message": "что на фото?", "track": "google", "chat_id": chat_id,
+        "attachments": [{"name": "photo.png", "contentType": "image/png",
+                         "url": "https://messages-prod.r2.cloudflarestorage.com/x/photo.png"}]})
+    return appmod, engine, response.get_data(as_text=True), google_http
+
+
+def test_google_window_fallback_uploads_the_picture_inside_the_window(web, monkeypatch):
+    """A picture the window answers about must be uploaded by the window.
+
+    Field evidence of 2026-11-30 11:52 (desktop-13.log + image-78.png): the
+    upload ran over plain HTTPS with the saved cookie jar, the turn was then
+    throttled and answered by the Google *window* — another session — and
+    Google replied "The uploaded file expired or you don't have access to it".
+    Both Lens calls now happen inside the page, and the question quotes that
+    page's own session.
+    """
+    _appmod, engine, body, google_http = _google_window_turn(
+        web, monkeypatch, ["Да, я вижу это же изображение."])
+    assert "вижу это же изображение" in body
+    # One in-page session, one in-page upload carrying the real bytes.
+    assert engine.sessions == 1 and len(engine.posts) == 1
+    posted, session_id = engine.posts[0]
+    assert session_id == "WIN-UPLOAD-1"
+    assert google_http._pb_read(posted, 1, 3, 1, 1) == GOOGLE_PNG
+    # The window was sent to the image turn of *its own* session, not the jar's.
+    assert len(engine.loaded) == 1
+    url = engine.loaded[0]
+    assert "vit=img" in url and "gsessionid=WIN-QUERY-1" in url
+    assert "JAR-VSRID" not in url and "JAR-SESSION" not in url
+    assert EXPIRED_CARD not in body
+
+
+def test_google_window_uploads_again_when_the_page_quotes_a_dead_picture(web, monkeypatch):
+    """The expired-file card is a signal to re-upload, never an answer."""
+    _appmod, engine, body, _gh = _google_window_turn(
+        web, monkeypatch, [EXPIRED_CARD, "Теперь вижу: на фото кот."])
+    assert "на фото кот" in body
+    assert EXPIRED_CARD not in body and "expired" not in body
+    assert engine.sessions == 2 and len(engine.posts) == 2
+    assert len(engine.loaded) == 2
+    assert "gsessionid=WIN-QUERY-2" in engine.loaded[1]
+
+
+def test_google_window_never_hands_back_the_expired_picture_card(web, monkeypatch):
+    """When even the window cannot read the blob, the turn says so — in its own words."""
+    _appmod, engine, body, _gh = _google_window_turn(web, monkeypatch, [EXPIRED_CARD])
+    assert "image_access" in body
+    assert "cannot read the uploaded picture" in body
+    # The card itself never reaches the bubble, and the window is left open so
+    # the person can sign in again in the session that must read the picture.
+    assert EXPIRED_CARD not in body
+    assert engine.shown == 1
+    assert engine.sessions == 2  # it tried once more before giving up
+
+
+def test_google_window_fallback_without_a_picture_still_loads_the_search_page(web, monkeypatch):
+    """No picture, no Lens calls: the window just renders the question."""
+    from arena import google_http
+    appmod, c, *_ = web
+    real_sleep = time.sleep
+    monkeypatch.setattr(appmod.time, "sleep", lambda seconds: real_sleep(0.05))
+    engine = FakeGoogleWindow(["Обычный ответ без картинки."])
+    monkeypatch.setattr(appmod, "GOOGLE_ENGINE", engine)
+
+    class NoUploadGoogle:
+        hl = "ru"
+
+        def ask(self, query, image=None):
+            raise google_http.GoogleHTTPError("throttled", "Google is showing its JS check.")
+
+    monkeypatch.setattr(appmod, "_google_http_client", lambda hl="", cookie="": NoUploadGoogle())
+    r = c.post("/api/chat", json={"message": "привет", "track": "google",
+                                  "chat_id": "cccccccc-dddd-4eee-8fff-cccccccccccc"})
+    body = r.get_data(as_text=True)
+    assert "Обычный ответ без картинки." in body
+    assert engine.sessions == 0 and engine.posts == []
+    assert "udm=50" in engine.loaded[0]
+
+
+def test_vote_probe_targets_the_chat_route_with_the_router_tree():
+    """The action is dispatched against /c/<session>, like the website does.
+
+    Posting it to whatever page the hidden window sits on answers "{}" and
+    React then raises "An unexpected response was received from the server".
+    """
+    eng = BrowserEngine()
+    eng.loaded = True
+    seen = {}
+
+    def fake_run_script(js):
+        seen["js"] = js
+        eng._drive_queue.put(("vote", {"ok": True, "result": {"success": True},
+                                       "error": None, "trace": ["vote_via=flight_fetch"]}))
+        return True
+
+    eng.run_script = fake_run_script
+    eng.wait_ready = lambda timeout=0: True
+    out = eng._run_vote_probe({"evaluationSessionId": "S1"}, 5, vote_path="/c/S1")
+    assert out and out["ok"]
+    js = seen["js"]
+    assert '"votePath": "/c/S1"' in js
+    assert "Next-Router-State-Tree" in js
+    assert "%22(evaluation)%22" in js  # the captured router state tree
+    assert "x-nextjs-deployment-id" in js  # deployment headers on the retry
+
+
+def test_pairwise_vote_retries_from_the_chat_page():
+    eng = BrowserEngine()
+    eng.login_open = False
+    eng.ensure_window = lambda: True
+    calls = []
+    navigated = []
+
+    def probe(args, timeout, vote_path=None):
+        calls.append((vote_path, args.get("value")))
+        if len(calls) == 1:
+            return {"ok": False, "result": None, "trace": ["flight_pass1_err=Route answered {}"],
+                    "error": "Route answered {} instead of a flight stream: the action did not run on /c/S9"}
+        return {"ok": True, "result": {"success": True, "modelAId": "a", "modelBId": "b"},
+                "error": None, "trace": ["vote_via=page_ref"]}
+
+    eng._run_vote_probe = probe
+    eng._navigate_for_vote = lambda path, timeout: navigated.append(path) or True
+    res = eng.pairwise_vote({"evaluationSessionId": "S9", "value": "tie"})
+    assert res["ok"] and res["result"]["success"]
+    assert navigated == ["/c/S9"]
+    assert calls == [("/c/S9", "tie"), ("/c/S9", "tie")]
+    assert res["trace"][0] == "retry_after_navigating_to_chat_page"
+
+
+def test_pairwise_vote_does_not_navigate_when_the_first_try_works():
+    eng = BrowserEngine()
+    eng.login_open = False
+    eng.ensure_window = lambda: True
+    calls = []
+    eng._run_vote_probe = lambda args, timeout, vote_path=None: (
+        calls.append(vote_path) or
+        {"ok": True, "result": {"success": True}, "error": None, "trace": ["vote_via=flight_fetch"]})
+    eng._navigate_for_vote = lambda path, timeout: pytest.fail("must not navigate")
+    res = eng.pairwise_vote({"evaluationSessionId": "S2", "value": "model_a"})
+    assert res["ok"] and calls == ["/c/S2"]
+
+
+@pytest.mark.parametrize("data,worth", [
+    ({"ok": False, "error": "Route answered {} instead of a flight stream"}, True),
+    ({"ok": False, "error": "page_ref:An unexpected response was received|flight:{}"}, True),
+    ({"ok": False, "error": "UnrecognizedActionError: …"}, False),
+    ({"ok": False, "error": "vote_timeout"}, False),
+    ({"ok": False, "error": None}, False),
+    ({"ok": True, "result": {"success": False, "error": "already voted"}}, False),
+])
+def test_vote_worth_navigating(data, worth):
+    assert BrowserEngine._vote_worth_navigating(data) is worth
+
+# --------------------------------------------------------------------------
+# the startup screen: dependencies and accounts, and nothing else
+# --------------------------------------------------------------------------
+def _checks(client, want_done=True, timeout=8.0):
+    deadline = time.time() + timeout
+    payload = client.get("/api/bootstrap/checks").get_json()
+    while want_done and payload["accounts"]["state"] != "done" and time.time() < deadline:
+        time.sleep(0.05)
+        payload = client.get("/api/bootstrap/checks").get_json()
+    return payload
+
+
+def _boot_probe(appmod, monkeypatch, arena=True, google=False):
+    """Keep the account probe local: no test may spend seconds on the network."""
+    appmod.bootstrap.reset_probes()
+    monkeypatch.setattr(appmod.bootstrap, "_probe_accounts_default",
+                        lambda: {"arena_signed_in": arena, "google_signed_in": google,
+                                 "detail": "Arena account signed in"})
+
+
+def test_boot_screen_is_its_own_page(web):
+    """The screen must not depend on the app's own bundle to appear."""
+    appmod, c, *_ = web
+    r = c.get("/boot")
+    assert r.status_code == 200
+    body = r.get_data(as_text=True)
+    assert "Starting Arena Desktop" in body
+    for marker in ('id="deps"', 'id="accounts"', 'id="continue"', 'id="selftest"',
+                   "Add a test dependency", 'name="api-token"'):
+        assert marker in body, marker
+    # The WebView2 profile has served a previous build's file from cache more
+    # than once, so the asset is stamped with the running version.
+    assert f'boot.js?v={appmod.APP_VERSION}' in body
+    assert r.headers["Cache-Control"] == "no-store"
+
+
+def test_the_old_startup_gate_is_gone(web):
+    """The previous screen was removed completely: no markup, no route, no walker."""
+    appmod, c, *_ = web
+    page = c.get("/").get_data(as_text=True)
+    assert "bootGate" not in page and "bootSteps" not in page and "boot-gate" not in page
+    assert c.get("/api/readiness").status_code == 404
+    js = (Path(__file__).resolve().parent.parent / "arena" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    for dead in ("runBootGate", "BOOT_STEPS", "bootSignInGoogle", "reloadSingleBootStep",
+                 "dismissBootGate", "/api/readiness"):
+        assert dead not in js, dead
+    css = (Path(__file__).resolve().parent.parent / "arena" / "web" / "static" / "style.css").read_text(encoding="utf-8")
+    assert ".boot-gate" not in css and ".boot-step" not in css
+
+
+def test_startup_screen_checks_dependencies_and_accounts(web, monkeypatch, tmp_path):
+    appmod, c, *_ = web
+    monkeypatch.setattr(appmod.bootstrap.config, "CONFIG_DIR", tmp_path)
+    from arena import components
+    monkeypatch.setattr(components, "detect", lambda refresh=False: [
+        {"id": "webview2", "name": "Microsoft Edge WebView2 Runtime", "installed": True,
+         "version": "126.0.2592.68", "purpose": "Renders the app window.",
+         "install_kind": "bootstrapper", "source": "Microsoft"},
+        {"id": "cloudflared", "name": "cloudflared (Cloudflare Tunnel)", "installed": False,
+         "version": None, "purpose": "Agent Gateway tunnel.",
+         "install_kind": "download", "source": "github.com/cloudflare/cloudflared"},
+    ])
+    monkeypatch.setattr(components, "install_status", lambda: {"jobs": {}})
+    _boot_probe(appmod, monkeypatch, arena=True, google=False)
+
+    payload = _checks(c)
+    assert payload["version"] == appmod.APP_VERSION
+    rows = {row["id"]: row for row in payload["checks"]}
+    assert rows["webview2"]["kind"] == "dependency" and rows["webview2"]["state"] == "ok"
+    assert rows["cloudflared"]["state"] == "warn"
+    assert rows["cloudflared"]["install"]["id"] == "cloudflared"
+    assert rows["arena"]["kind"] == "account" and rows["arena"]["state"] == "ok"
+    assert rows["google"]["signin"] == "google"
+    # An optional component and one working account: the screen does not block.
+    assert payload["blocked"] is False
+    # …and only the two groups the screen promises are reported.
+    assert {row["kind"] for row in payload["checks"]} == {"dependency", "account"}
+
+
+def test_startup_screen_requires_sign_in_when_no_account_works(web, monkeypatch, tmp_path):
+    appmod, c, *_ = web
+    monkeypatch.setattr(appmod.bootstrap.config, "CONFIG_DIR", tmp_path)
+    from arena import components
+    monkeypatch.setattr(components, "detect", lambda refresh=False: [])
+    monkeypatch.setattr(components, "install_status", lambda: {"jobs": {}})
+    _boot_probe(appmod, monkeypatch, arena=False, google=False)
+    payload = _checks(c)
+    assert payload["blocked"] is True and payload["all_ok"] is False
+    accounts = {row["id"]: row for row in payload["checks"] if row["kind"] == "account"}
+    assert accounts["arena"]["state"] == "error" and accounts["arena"]["signin"] == "arena"
+    assert accounts["google"]["state"] == "error" and accounts["google"]["signin"] == "google"
+    assert "separate window" in accounts["arena"]["detail"]
+
+
+def test_startup_screen_does_not_claim_nobody_is_signed_in_while_probing(web, monkeypatch, tmp_path):
+    appmod, c, *_ = web
+    monkeypatch.setattr(appmod.bootstrap.config, "CONFIG_DIR", tmp_path)
+    from arena import components
+    monkeypatch.setattr(components, "detect", lambda refresh=False: [])
+    monkeypatch.setattr(components, "install_status", lambda: {"jobs": {}})
+    appmod.bootstrap.reset_probes()
+    monkeypatch.setattr(appmod.bootstrap, "_probe_accounts_default",
+                        lambda: time.sleep(0.4) or {"arena_signed_in": True,
+                                                    "google_signed_in": True, "detail": ""})
+    payload = c.get("/api/bootstrap/checks").get_json()
+    assert payload["accounts"]["state"] == "checking"
+    assert payload["blocked"] is False and payload["all_ok"] is False
+    accounts = {row["id"]: row for row in payload["checks"] if row["kind"] == "account"}
+    assert accounts["arena"]["state"] == "warn" and "Checking" in accounts["arena"]["detail"]
+
+
+def test_bootstrap_install_refuses_an_unknown_component(web, monkeypatch, tmp_path):
+    appmod, c, *_ = web
+    monkeypatch.setattr(appmod.bootstrap.config, "CONFIG_DIR", tmp_path)
+    from arena import components
+    monkeypatch.setattr(components, "detect", lambda refresh=False: [])
+    r = c.post("/api/bootstrap/install", json={"id": "not-a-component"})
+    assert r.status_code == 404
+    assert r.get_json()["ok"] is False
+
+
+def test_bootstrap_test_dependency_can_be_added_and_installed(web, monkeypatch, tmp_path):
+    """The demo dependency proves the whole screen works, and downloads nothing."""
+    appmod, c, *_ = web
+    monkeypatch.setattr(appmod.bootstrap.config, "CONFIG_DIR", tmp_path)
+    from arena import components
+    monkeypatch.setattr(components, "detect", lambda refresh=False: [])
+    monkeypatch.setattr(components, "install_status", lambda: {"jobs": {}})
+    _boot_probe(appmod, monkeypatch)
+
+    assert appmod.bootstrap.SELFTEST_ID not in {row["id"] for row in _checks(c)["checks"]}
+    r = c.post("/api/bootstrap/selftest", json={"on": True})
+    assert r.status_code == 200 and r.get_json()["selftest"]["on"] is True
+    row = next(row for row in _checks(c)["checks"] if row["id"] == appmod.bootstrap.SELFTEST_ID)
+    assert row["state"] == "missing"
+    assert row["install"]["id"] == appmod.bootstrap.SELFTEST_ID
+
+    r = c.post("/api/bootstrap/install", json={"id": appmod.bootstrap.SELFTEST_ID})
+    assert r.status_code == 200 and r.get_json()["ok"] is True
+    deadline = time.time() + 8.0
+    while time.time() < deadline:
+        payload = c.get("/api/bootstrap/components").get_json()
+        row = next(x for x in payload["components"] if x["id"] == appmod.bootstrap.SELFTEST_ID)
+        if row["state"] == "ok":
+            break
+        time.sleep(0.05)
+    assert row["state"] == "ok" and row["install"] is None
+    assert row["label"] == appmod.bootstrap.SELFTEST_LABEL
+    # The whole install is one small local file — nothing was downloaded.
+    assert list(tmp_path.iterdir()) == [tmp_path / "boot-selftest.json"]
+
+    r = c.post("/api/bootstrap/selftest", json={"on": False})
+    assert r.get_json()["selftest"]["on"] is False
+
+
+def test_bootstrap_signin_opens_the_dedicated_google_window(web, monkeypatch, tmp_path):
+    """Sign-in from the screen is its own window, never a jump into Settings."""
+    appmod, c, *_ = web
+    monkeypatch.setattr(appmod.bootstrap.config, "CONFIG_DIR", tmp_path)
+    calls = {}
+
+    class FakeGoogleSignIn:
+        window = object()
+
+        def open_sign_in(self, fresh=True):
+            calls["fresh"] = fresh
+
+        def watch_sign_in(self, on_signed_in=None, **kwargs):
+            calls["watched"] = on_signed_in
+
+    monkeypatch.setattr(appmod, "GOOGLE_ENGINE", FakeGoogleSignIn())
+    monkeypatch.setattr(appmod, "_google_accounts_load", lambda: {"current": None, "accounts": []})
+    r = c.post("/api/bootstrap/signin", json={"which": "google"})
+    assert r.status_code == 200
+    payload = r.get_json()
+    assert payload["ok"] is True and payload["pending"] is True and payload["window"] == "google"
+    # Nothing saved: the jar is wiped so Google cannot sign the person straight
+    # back into the session that just failed the check.
+    assert calls["fresh"] is True
+    assert calls["watched"] is appmod._google_on_signed_in
+
+    # A saved (but unverified) session is kept: wiping it would sign out an
+    # account that may well work.
+    monkeypatch.setattr(appmod, "_google_accounts_load",
+                        lambda: {"current": "g1", "accounts": [{"id": "g1", "cookie": "SID=x"}]})
+    c.post("/api/bootstrap/signin", json={"which": "google"})
+    assert calls["fresh"] is False
+
+
+def test_bootstrap_signin_opens_the_arena_window_not_settings(web, monkeypatch):
+    appmod, c, *_ = web
+    opened = []
+    monkeypatch.setattr(appmod, "_engine_on", lambda: True)
+    monkeypatch.setattr(appmod.ENGINE, "clear_session_cookies",
+                        lambda *a, **k: opened.append("cleared"))
+    monkeypatch.setattr(appmod.ENGINE, "open_login", lambda *a, **k: opened.append("login"))
+    r = c.post("/api/bootstrap/signin", json={"which": "arena"})
+    assert r.status_code == 200
+    payload = r.get_json()
+    assert payload["ok"] is True and payload["window"] == "arena"
+    assert opened == ["cleared", "login"]
+
+
+def test_bootstrap_signin_says_when_the_windows_are_not_part_of_this_build(web, monkeypatch):
+    appmod, c, *_ = web
+    monkeypatch.setattr(appmod, "GOOGLE_ENGINE", None)
+    monkeypatch.setattr(appmod, "_engine_on", lambda: False)
+    google = c.post("/api/bootstrap/signin", json={"which": "google"})
+    assert google.status_code == 400
+    assert "Arena-Desktop.exe" in google.get_json()["error"]
+    arena = c.post("/api/bootstrap/signin", json={"which": "arena"})
+    assert arena.status_code == 400
+    assert "Arena Desktop" in arena.get_json()["error"]
+    unknown = c.post("/api/bootstrap/signin", json={"which": "telegram"})
+    assert unknown.status_code == 400
+
+
+def test_the_screen_leaves_through_the_window_bridge():
+    """boot_done() navigates this same window; the sign-in windows stay separate."""
+    js = (Path(__file__).resolve().parent.parent / "arena" / "web" / "static" / "boot.js").read_text(encoding="utf-8")
+    assert "pywebview.api" in js and "boot_done" in js
+    assert "window.location.href = '/'" in js          # a plain browser falls back
+    for path in ("'/api/bootstrap/checks'", "'/api/bootstrap/install'",
+                 "'/api/bootstrap/signin'", "'/api/bootstrap/selftest'"):
+        assert path in js, path
+    # The sign-in windows are separate top-level windows; leaving the screen
+    # must not take them with it.
+    assert "state.blocked" in js and "AUTO_OPEN_MS" in js
+    assert "continueBtn.disabled = Boolean(state.blocked);" in js
+
+
+# --------------------------------------------------------------------------
+# dependency checks must not put a console window on screen
+# --------------------------------------------------------------------------
+def test_version_checks_run_without_a_console_window(monkeypatch):
+    """The flash of cmd.exe before the UI existed came from these calls.
+
+    Detecting a component asks console programs for their version (node,
+    python, cloudflared). A GUI process that spawns one on Windows gets a
+    visible console for the whole call, so the app looked like it was opening
+    three terminals before its first pixel.
+    """
+    import subprocess as _subprocess
+    from arena import components
+
+    monkeypatch.setattr(components, "_is_windows", lambda: True)
+    kwargs = components._hidden_popen_kwargs()
+    assert kwargs["stdin"] is _subprocess.DEVNULL
+    # CREATE_NO_WINDOW (0x08000000), or the same bit from the real constant.
+    assert kwargs["creationflags"] & 0x08000000
+    if hasattr(_subprocess, "STARTUPINFO"):
+        info = kwargs["startupinfo"]
+        assert info.wShowWindow == 0                    # SW_HIDE
+        assert info.dwFlags & _subprocess.STARTF_USESHOWWINDOW
+
+    # Off Windows there is nothing to hide and no flag to pass.
+    monkeypatch.setattr(components, "_is_windows", lambda: False)
+    assert components._hidden_popen_kwargs() == {"stdin": _subprocess.DEVNULL}
+
+
+def test_run_version_passes_the_hidden_flags_and_reads_one_line(monkeypatch):
+    from arena import components
+    seen = {}
+
+    class FakeProc:
+        stdout = "v22.1.0\nextra noise"
+        stderr = ""
+
+    def fake_run(args, **kwargs):
+        seen["args"] = args
+        seen["kwargs"] = kwargs
+        return FakeProc()
+
+    monkeypatch.setattr(components.subprocess, "run", fake_run)
+    monkeypatch.setattr(components, "_is_windows", lambda: True)
+    components._version_cache.clear()
+    assert components._run_version(["node", "--version"], "node") == "v22.1.0"
+    assert seen["args"] == ["node", "--version"]
+    assert seen["kwargs"]["creationflags"] & 0x08000000
+    assert seen["kwargs"]["timeout"] == 8
+    components._version_cache.clear()
+
+
+def test_the_preflight_reads_the_registry_instead_of_spawning_checks(monkeypatch):
+    """Before any window exists, the pre-flight must not run helper processes."""
+    from arena import components, desktop
+    spawned = []
+    monkeypatch.setattr(components, "detect",
+                        lambda refresh=False: spawned.append("detect") or [])
+    monkeypatch.setattr(components, "webview2_installed", lambda: True)
+    monkeypatch.setattr(desktop.sys, "platform", "win32")
+    desktop._ensure_webview2()
+    assert spawned == []
+
+
+def test_the_window_starts_on_the_startup_screen(monkeypatch):
+    from arena import desktop
+    monkeypatch.setattr(desktop.sys, "argv", ["Arena-Desktop.exe"])
+    monkeypatch.setitem(desktop.os.environ, "ARENA_BOOT_SCREEN", "1")
+    assert desktop._boot_screen_enabled() is True
+    monkeypatch.setattr(desktop.sys, "argv", ["Arena-Desktop.exe", "--no-boot"])
+    assert desktop._boot_screen_enabled() is False
+    monkeypatch.setattr(desktop.sys, "argv", ["Arena-Desktop.exe"])
+    monkeypatch.setitem(desktop.os.environ, "ARENA_BOOT_SCREEN", "0")
+    assert desktop._boot_screen_enabled() is False
+    src = (Path(__file__).resolve().parent.parent / "arena" / "desktop.py").read_text(encoding="utf-8")
+    assert 'start_url = f"http://127.0.0.1:{port}/boot"' in src
+    assert "def boot_done(self):" in src and "components.webview2_installed()" in src
+
+
+# --------------------------------------------------------------------------
+# v6.7.0: expired accounts, the saved Google session, built-in functions,
+#         and MCP servers the agent proposes
+# --------------------------------------------------------------------------
+def _seed_account_stores(appmod, monkeypatch, tmp_path):
+    """One dead and one live saved session per provider, on disk."""
+    arena_file = tmp_path / "accounts.json"
+    arena_file.write_text(json.dumps({
+        "current": "dead1",
+        "accounts": [
+            {"id": "dead1", "email": "gone@example.com", "name": "Gone",
+             "cookie": "sid=dead", "expired": True},
+            {"id": "live1", "email": "kept@example.com", "name": "Kept",
+             "cookie": "sid=live", "expired": False},
+        ],
+    }), encoding="utf-8")
+    monkeypatch.setattr(appmod, "ACCOUNTS_FILE", arena_file)
+    google_file = tmp_path / "google_accounts.json"
+    google_file.write_text(json.dumps({
+        "current": "gdead",
+        "accounts": [
+            {"id": "gdead", "email": "gdead@example.com", "cookie": "SID=dead",
+             "expired": True, "expired_reason": "Google no longer accepts this session."},
+            {"id": "glive", "email": "glive@example.com", "cookie": "SID=live",
+             "expired": False},
+        ],
+    }), encoding="utf-8")
+    monkeypatch.setattr(appmod, "GOOGLE_ACCOUNTS_FILE", lambda: google_file)
+    return arena_file, google_file
+
+
+def test_expired_accounts_are_listed_and_purged(web, monkeypatch, tmp_path):
+    """Dead sessions get one warning window after load, then one click removes them."""
+    appmod, c, *_ = web
+    _seed_account_stores(appmod, monkeypatch, tmp_path)
+
+    payload = c.get("/api/accounts/expired").get_json()
+    assert [a["id"] for a in payload["arena"]] == ["dead1"]
+    assert [a["id"] for a in payload["google"]] == ["gdead"]
+    assert payload["google"][0]["expired_reason"]
+
+    result = c.post("/api/accounts/expired/purge", json={}).get_json()
+    assert result["removed"] == {"arena": ["dead1"], "google": ["gdead"]}
+    assert {a["id"] for a in result["accounts"]} == {"live1"}
+    assert {a["id"] for a in result["google_accounts"]} == {"glive"}
+
+    again = c.get("/api/accounts/expired").get_json()
+    assert again["arena"] == [] and again["google"] == []
+    # The survivor became the current Google session; nothing else was touched.
+    assert appmod._google_accounts_load()["current"] == "glive"
+    assert appmod._accounts_load()["current"] is None
+
+
+def test_a_saved_google_session_shows_until_google_disproves_it(web, monkeypatch, tmp_path):
+    """'Not signed in' while the person IS signed in was the bug: a rate-limited
+    probe is not an answer, and the stored session is the evidence."""
+    appmod, c, *_ = web
+    _seed_account_stores(appmod, monkeypatch, tmp_path)
+    # Only the live account is ours now: drop the expired one from the store.
+    store = appmod._google_accounts_load()
+    store["accounts"] = [a for a in store["accounts"] if not a.get("expired")]
+    store["current"] = "glive"
+    appmod._google_accounts_save(store)
+
+    monkeypatch.setattr(appmod, "_google_live_account",
+                        lambda: {"signed_in": False, "email": "", "name": "",
+                                 "source": "http", "inconclusive": True})
+    payload = c.get("/api/google/status").get_json()
+    assert payload["signed_in"] is True
+    assert payload["account"]["source"] == "stored"
+    assert payload["account"]["email"] == "glive@example.com"
+
+    # A clean "signed out" page from Google still wins over the stored session.
+    monkeypatch.setattr(appmod, "_google_live_account",
+                        lambda: {"signed_in": False, "email": "", "name": "",
+                                 "source": "http"})
+    payload = c.get("/api/google/status").get_json()
+    assert payload["signed_in"] is False
+
+
+def test_the_startup_account_check_accepts_a_saved_google_session(web, monkeypatch, tmp_path):
+    appmod, c, *_ = web
+    _seed_account_stores(appmod, monkeypatch, tmp_path)
+
+    class RefusingGoogle:
+        def __init__(self, cookie, timeout=None):
+            self.cookie = cookie
+
+        def account(self):
+            raise RuntimeError("rate limited")
+
+    monkeypatch.setattr(appmod.google_http, "GoogleHTTP", RefusingGoogle)
+    monkeypatch.setattr(appmod, "_google_engine", lambda: None)
+    result = appmod._check_accounts()
+    assert result["google_signed_in"] is True
+    assert "saved on this device" in result["detail"]
+
+
+def test_web_fetch_and_memory_are_built_in_functions_not_connectors(web, monkeypatch):
+    """No card, no switch: their tools are plain functions, always callable."""
+    appmod, c, *_ = web
+    dc = appmod.DESKTOP_CONNECTORS
+    slugs = [item["slug"] for item in dc.list_all()["connectors"]]
+    assert "web_fetch" not in slugs and "memory" not in slugs
+    assert "github" in slugs, "real connectors keep their cards"
+
+    info = dc.get_connector_info("web_fetch")
+    assert info["enabled"] is True and info["kind"] == "builtin_function"
+    assert dc.is_builtin_enabled("memory") is True
+    dc.set_enabled("web_fetch", False)
+    assert dc.is_builtin_enabled("web_fetch") is True, "a function has no off switch"
+
+    tools = dc.gateway_index()["desktop_connectors"]["tools"]
+    for name in ("fetch_page", "extract_links", "save_note", "list_notes",
+                 "search_notes", "delete_note"):
+        assert name in tools, name
+    assert tools["fetch_page"]["read_only"] is True
+    assert tools["save_note"]["read_only"] is False
+    assert "built-in function" in tools["fetch_page"]["description"]
+
+    # A direct call reaches the implementation without connector wrapping.
+    seen = {}
+
+    def fake_exec(slug, tool, args):
+        seen.update(slug=slug, tool=tool, args=args)
+        return {"ok": True}
+
+    monkeypatch.setattr(dc, "_exec_builtin", fake_exec)
+    out = json.loads(appmod._gateway_desktop_connector_call(
+        "save_note", {"key": "k", "content": "v"}))
+    assert out["status"] == "success" and out["connector"] == "memory"
+    assert seen == {"slug": "memory", "tool": "save_note",
+                    "args": {"key": "k", "content": "v"}}
+
+
+def test_the_agent_can_propose_an_mcp_server_and_the_user_decides(web, monkeypatch):
+    appmod, c, *_ = web
+    asked = []
+    decisions = ["allow"]
+
+    class FakeBroker:
+        def ask(self, info):
+            asked.append(info)
+            return "pid-1"
+
+        def wait(self, pid, timeout):
+            return decisions.pop(0)
+
+        def check(self, *a, **k):
+            return "ask"
+
+    monkeypatch.setattr(appmod, "BROKER", FakeBroker())
+    added = []
+    monkeypatch.setattr(appmod.CONNECTORS, "add_cli",
+                        lambda name, cmd, env=None, cwd=None, description="":
+                        added.append((name, cmd, env)) or {"ok": True})
+    monkeypatch.setattr(appmod.CONNECTORS, "connect", lambda name, timeout=30: {"ok": True})
+
+    out = json.loads(appmod._gateway_desktop_connector_call("request_mcp_server", {
+        "name": "filesystem", "command": "npx -y @mcp/server-filesystem D:\\work",
+        "env": {"TOKEN": "x"}, "reason": "The task needs folder access."}))
+    assert out["status"] == "added" and out["server"] == "filesystem"
+    assert added and added[0][0] == "filesystem"
+    card = asked[0]
+    assert card["permission_type"] == "add_mcp_server"
+    assert card["mcp_command"].startswith("npx -y")
+    assert card["mcp_env"] == {"TOKEN": "x"}
+
+    # Declined means declined: nothing is written, and the agent is told so.
+    decisions.append("deny")
+    out = json.loads(appmod._gateway_desktop_connector_call("request_mcp_server", {
+        "name": "other", "url": "https://localhost:9000/mcp"}))
+    assert out["status"] == "declined_by_user"
+    assert [a[0] for a in added] == ["filesystem"]
+
+    # A server that already exists is not proposed twice.
+    monkeypatch.setattr(appmod.connectors, "configured_servers",
+                        lambda: {"filesystem": {"command": "x"}})
+    out = json.loads(appmod._gateway_desktop_connector_call("request_mcp_server", {
+        "name": "filesystem", "command": "npx -y again"}))
+    assert out["status"] == "already_configured"
+
+    # Exactly one of command/url is required.
+    out = json.loads(appmod._gateway_desktop_connector_call("request_mcp_server", {
+        "name": "both", "command": "x", "url": "https://y/mcp"}))
+    assert out["status"] == "error"
+
+
+def test_request_cards_reach_the_person_during_the_turn():
+    """An MCP proposal or a permission the agent raises mid-turn used to sit
+    invisible until the turn ended (the broker then timed out). While anything
+    is generating the pending decisions are polled, and the render signature
+    counts them, so the streaming lane rebuilds and the card shows at once."""
+    static = Path(__file__).resolve().parent.parent / "arena" / "web" / "static"
+    js = (static / "app.js").read_text(encoding="utf-8")
+    poll = js.index("if (!anyGenerationRunning() && !state.remoteBusy) return;")
+    window = js[poll:poll + 400]
+    assert "loadPermissions({ quiet: true })" in window
+    assert "loadQuestions()" in window
+    # The signature that decides "full rebuild or token patch" counts the
+    # pending cards, otherwise the poll would fetch them and never show them.
+    sig = js[js.index("function laneStructureSignature()"):js.index("function laneStructureSignature()") + 2600]
+    assert "state.pendingPermissions" in sig and "state.pendingQuestions" in sig
+
+
+def test_the_three_request_cards_share_one_visual_language():
+    """ask_user, the action permission and the MCP proposal are one kind of
+    object — the app pausing for a decision — and wear the chat's surfaces."""
+    static = Path(__file__).resolve().parent.parent / "arena" / "web" / "static"
+    css = (static / "style.css").read_text(encoding="utf-8")
+    block = css[css.index("one visual language for everything that asks"):]
+    for selector in (".permission-card {", ".question-options .button",
+                     ".question-custom .input", ".permission-actions .button-allow",
+                     ".permission-actions .button-deny",
+                     ".mcp-proposal-card .permission-icon",
+                     ".connector-enable-card .permission-icon"):
+        assert selector in block, selector
+    # The card surface is the chat's own, not the old amber plate.
+    card = block[block.index(".permission-card {"):block.index(".permission-card {") + 220]
+    assert "#16181a" in card and "#333938" in card
+    # Choices are rows inside the card, not pills: full width, left aligned.
+    opts = block[block.index(".question-options .button {"):block.index(".question-options .button {") + 420]
+    assert "width: 100%" in opts and "justify-content: flex-start" in opts
+
+
+# --------------------------------------------------------------------------
+# v6.9.0: no console box for MCP servers, no per-token rebuild, and a silent
+#         Google window no longer reads as "not signed in"
+# --------------------------------------------------------------------------
+def test_mcp_stdio_servers_spawn_without_a_console_window(monkeypatch):
+    """An enabled MCP server is a console program (node, npx, python): spawned
+    from a GUI process on Windows it opened an empty cmd box that stayed for
+    the whole session. The pipes stay; the box is gone."""
+    from arena.tools import mcp as mcp_mod
+    import subprocess as _sp
+
+    monkeypatch.setattr(mcp_mod, "_is_windows", lambda: True)
+    kwargs = mcp_mod._no_window_kwargs()
+    assert kwargs["creationflags"] & 0x08000000          # CREATE_NO_WINDOW
+    if hasattr(_sp, "STARTUPINFO"):                      # absent off-Windows
+        assert kwargs["startupinfo"].wShowWindow == 0    # SW_HIDE
+
+    monkeypatch.setattr(mcp_mod, "_is_windows", lambda: False)
+    assert mcp_mod._no_window_kwargs() == {}
+
+    src = Path(mcp_mod.__file__).read_text(encoding="utf-8")
+    assert "**_no_window_kwargs()" in src, "the spawn itself must carry the flags"
+
+
+def test_the_token_fast_path_actually_engages():
+    """`state.streaming` was never assigned, so every token rebuilt the whole
+    message list in every mode. The flag is now derived from the lanes."""
+    js = (Path(__file__).resolve().parent.parent / "arena" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "function anyLaneStreaming()" in js
+    assert "const streamingNow = Boolean(state.streaming) || anyLaneStreaming();" in js
+    assert "if (!immediate && streamingNow) {" in js
+    assert "if (streamingNow && _laneNodes.size && performance.now() - _lastFullRenderAt < valveMs) {" in js
+    assert "if (state.streaming && _laneNodes.size" not in js
+
+
+def test_a_silent_google_window_falls_back_to_its_last_proven_session(web, monkeypatch):
+    """The window is the session the person sees; while it is hidden or
+    navigating it cannot answer JS, and the jar probe speaks for another
+    session. Its last proven verdict wins over that silence."""
+    appmod, c, *_ = web
+
+    class SilentWindow:
+        window = object()
+
+        def ready(self):
+            return False
+
+        def cached_account(self, max_age=43200.0):
+            return {"signed_in": True, "email": "window@example.com",
+                    "name": "Window", "source": "window-cached", "window": True}
+
+    monkeypatch.setattr(appmod, "_google_engine", lambda: SilentWindow())
+    monkeypatch.setattr(appmod, "_google_http_account", lambda: {"signed_in": False,
+                                                                 "inconclusive": True})
+    live = appmod._google_live_account()
+    assert live["signed_in"] is True and live["source"] == "window-cached"
+
+    # A window that CAN answer still outvotes its own cache.
+    class AnsweringWindow(SilentWindow):
+        def ready(self):
+            return True
+
+        def account(self):
+            return {"signed_in": False, "email": "", "name": ""}
+
+    monkeypatch.setattr(appmod, "_google_engine", lambda: AnsweringWindow())
+    live = appmod._google_live_account()
+    assert live["signed_in"] is False and live["source"] == "window"
+
+
+def test_a_rate_limited_picture_turn_retries_the_session_that_uploaded_it():
+    """desktop-14.log 14:28: the jar upload succeeded, the HTTPS question hit
+    the interstitial, and the window — another session — quoted "the uploaded
+    file expired" twice. The HTTPS question is now retried before the handover."""
+    src = (Path(__file__).resolve().parent.parent / "arena" / "web" / "app.py").read_text(encoding="utf-8")
+    start = src.index("            retry = 0\n")
+    block = src[start:start + 1900]
+    assert "retrying over HTTPS" in block
+    assert 'http_error.code == "throttled" and retry < 2' in block
+    assert "_google_ask_with_deadline(client, effective, image=image_ref)" in block
+    assert "http_error = None" in block
+
+
+class _ComposerEngine:
+    """The window, reduced to what the composer route touches."""
+
+    def __init__(self, attach="attached", submit=True, host="www.google.com"):
+        self.host = host
+        self.calls = []
+        self._attach = attach
+        self._submit = submit
+
+    def ai_home_url(self, hl="en"):
+        self.calls.append(("home", hl))
+        return "https://www.google.com/search?udm=50&hl=%s" % hl
+
+    def load(self, url):
+        self.calls.append(("load", url))
+
+    def wait_ready(self, timeout=30.0):
+        self.calls.append(("wait", timeout))
+        return True
+
+    def attach_picture(self, b64, mime, name="picture.png", *, timeout=8.0):
+        self.calls.append(("attach", mime, name, len(b64)))
+        return self._attach
+
+    def _submit_in_page(self, prompt):
+        self.calls.append(("submit", prompt))
+        return self._submit
+
+    def lens_session(self, timeout=15.0):
+        self.calls.append(("lens_session",))
+        raise AssertionError("the composer route must not touch the Lens wire")
+
+    def lens_post(self, body, session_id, *, timeout=40.0):
+        self.calls.append(("lens_post",))
+        raise AssertionError("the composer route must not touch the Lens wire")
+
+
+def test_a_picture_goes_through_the_windows_own_composer(web, monkeypatch):
+    """Google's "the uploaded file expired" card is what a reference from one
+    session looks like in another. Handing the file to the page's own input
+    keeps upload and question inside one gesture and one session."""
+    appmod, c, *_ = web
+    monkeypatch.setattr(appmod, "_google_download_image",
+                        lambda item: (b"\x89PNG\r\n\x1a\nfake", "image/png"))
+    monkeypatch.setattr(appmod.google_http, "image_mime", lambda blob, declared: "image/png")
+
+    engine = _ComposerEngine()
+    assert appmod._google_window_compose(engine, [{"name": "cat.png"}], "what is this?", "ru") is True
+    kinds = [call[0] for call in engine.calls]
+    assert "attach" in kinds and "submit" in kinds
+    assert "lens_session" not in kinds and "lens_post" not in kinds
+    assert dict(engine.calls[-1] and {}) is not None
+    assert engine.calls[-1] == ("submit", "what is this?")
+
+    # A page with no picture input falls back to the Lens wire instead.
+    stubborn = _ComposerEngine(attach="no-input")
+    assert appmod._google_window_compose(stubborn, [{"name": "cat.png"}], "q", "ru") is False
+    assert all(call[0] != "submit" for call in stubborn.calls)
+
+    # Off google.com the composer page is loaded first.
+    away = _ComposerEngine(host="accounts.google.com.signin")
+    away.host = "example.com"
+    assert appmod._google_window_compose(away, [{"name": "cat.png"}], "q", "ru") is True
+    assert away.calls[0][0] in ("home", "load") or "load" in [c0[0] for c0 in away.calls]
+
+
+def test_the_picture_button_never_opens_a_native_file_dialog():
+    """Clicking Google's picture button clicks a hidden file input, which on
+    Windows opens a modal picker this app cannot fill — so the click is
+    captured and the file is set on the captured input instead."""
+    from arena import google_ai
+    src = Path(google_ai.__file__).read_text(encoding="utf-8")
+    assert "def attach_picture(" in src
+    guard = src[src.index("HTMLInputElement.prototype.click = function ()"):][:400]
+    assert "window.__arenaPicker = this" in guard
+    assert "DataTransfer" in src and "dt.items.add(file)" in src
+    assert "no-window" in src and "picker-timeout" in src
+    assert "AI_HOME_URL" in src
+
+
+def test_a_rate_limited_picture_turn_prefers_the_composer_then_the_wire():
+    src = (Path(__file__).resolve().parent.parent / "arena" / "web" / "app.py").read_text(encoding="utf-8")
+    start = src.index("                    composed = False\n")
+    block = src[start:start + 2600]
+    assert "_google_window_compose(engine, pictures, effective, hl)" in block
+    order = block.index("_google_window_compose") < block.index("_google_window_upload")
+    assert order, "the composer must be tried before the Lens wire"
+    assert 'str((image_ref or {}).get("via")) != "window"' in block

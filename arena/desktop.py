@@ -268,6 +268,25 @@ class JsBridge:
 
     def __init__(self):
         self._window = None
+        self._app_url = None
+
+    def boot_done(self):
+        """The startup screen is satisfied (or accepted): show the app itself.
+
+        The screen is its own page in this same window, so leaving it is a
+        navigation. The sign-in windows it opens are separate top-level
+        windows and stay open on their own.
+        """
+        window, url = self._window, self._app_url
+        if window is None or not url:
+            return False
+        try:
+            window.load_url(url)
+            LOG.info("startup screen finished; loaded %s", url.split("?")[0])
+            return True
+        except Exception:
+            LOG.exception("could not leave the startup screen")
+            return False
 
     def open_file_dialog(self, file_types=None):
         ft = tuple(file_types or ()) + ("All files (*.*)",)
@@ -407,6 +426,18 @@ class Dock:
             pass
 
 
+def _boot_screen_enabled() -> bool:
+    """Whether the window starts on the startup screen (/boot).
+
+    On by default; ``--no-boot`` or ARENA_BOOT_SCREEN=0 skips it, which is what
+    a tray/background start and the automated UI checks want.
+    """
+    if "--no-boot" in sys.argv:
+        return False
+    flag = (os.environ.get("ARENA_BOOT_SCREEN") or "1").strip().lower()
+    return flag not in ("0", "false", "no", "off")
+
+
 def _ensure_webview2() -> None:
     """Pre-flight (v5.5): without the WebView2 Runtime no window can open at
     all, so detect it before any UI exists and offer Microsoft's official
@@ -415,7 +446,11 @@ def _ensure_webview2() -> None:
         return
     try:
         from arena import components
-        if any(c["id"] == "webview2" and c["installed"] for c in components.detect()):
+        # Registry read only. components.detect() would also ask node, python
+        # and cloudflared for their versions, and on Windows every one of those
+        # console programs puts a visible cmd window on screen for its whole
+        # run — three flashes before the first pixel of the app existed.
+        if components.webview2_installed():
             return
     except Exception:
         return  # detection problems must never block launch on their own
@@ -451,7 +486,7 @@ def main():
             return
 
     import webview
-    from arena import contracts
+    from arena import contracts, google_ai
     from arena.config import CONFIG_DIR
     from arena.engine import ENGINE
     from arena.web import app as web_app
@@ -501,16 +536,38 @@ def main():
     if query:
         start_url += "?" + urllib.parse.urlencode(query)
     bridge = JsBridge()
+    # The window opens on the startup screen: it checks the components the app
+    # uses and whether an account actually works, offers to install what is
+    # missing, and opens a dedicated sign-in window when nothing is signed in.
+    # boot_done() then navigates this same window to the app.
+    bridge._app_url = start_url
+    if _boot_screen_enabled():
+        start_url = f"http://127.0.0.1:{port}/boot"
+        LOG.info("startup screen on; the app will load from %s", bridge._app_url.split("?")[0])
     main_win = webview.create_window("Arena Desktop", start_url, width=1280, height=840,
                                      min_size=(860, 600), background_color="#242422", text_select=True,
                                      js_api=bridge, hidden=background)
     bridge._window = main_win
-    engine_win = webview.create_window("arena.ai - Arena Desktop", contracts.ORIGIN, width=1000, height=760, x=120, y=120,
-                                       hidden=True, background_color="#242422", js_api=ENGINE.bridge())
-    ENGINE.attach(engine_win, main_win)
+    def create_engine_window():
+        """One arena.ai window, at startup and again after the user closes it.
+
+        The verification window is allowed to die: the engine rebuilds it on
+        the next call, which is what keeps the app from freezing or losing
+        votes, sends and cookie reads after the window is closed.
+        """
+        return webview.create_window("arena.ai - Arena Desktop", contracts.ORIGIN, width=1000, height=760,
+                                     x=120, y=120, hidden=True, background_color="#242422",
+                                     js_api=ENGINE.bridge())
+
+    ENGINE.set_window_factory(create_engine_window)
+    ENGINE.attach(create_engine_window(), main_win)
     # Keep the Arena WebView as a genuine top-level window. Login, OAuth and
     # human checks need a separate window rather than a reparented child view.
     ENGINE.dock = None
+    google_win = webview.create_window("Google AI mode - Arena Desktop", "about:blank", width=1100, height=760,
+                                       x=140, y=140, hidden=True, background_color="#242422")
+    google_ai.ENGINE.attach(google_win, main_win)
+    web_app.GOOGLE_ENGINE = google_ai.ENGINE
     main_win.events.closed += lambda *a: os._exit(0)
     # Optional tray life: close hides to the tray; Ctrl+Alt+A toggles the window.
     tray = None

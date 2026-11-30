@@ -9,12 +9,17 @@ the engine window (session creation, needs cookies + reCAPTCHA) and plain
 HTTPS requests against the /ai-proxy data plane (PAT bearer auth).
 """
 
+import base64
+import copy
 import json
 import logging
 import os
+import re
 import time
 import urllib.parse
 import uuid
+
+from arena import contracts
 
 LOG = logging.getLogger(__name__)
 
@@ -64,6 +69,7 @@ def _tz(timezone) -> str:
 
 def user_message(text: str, message_id=None, files=None) -> dict:
     parts = []
+    origin = contracts.ORIGIN.rstrip("/")
     for item in files or []:
         if not isinstance(item, dict):
             continue
@@ -71,6 +77,10 @@ def user_message(text: str, message_id=None, files=None) -> dict:
         media = item.get("mediaType") or item.get("mimeType") or item.get("contentType")
         if not (isinstance(url, str) and url and isinstance(media, str) and media):
             continue
+        # The website's file parts carry same-origin CAS paths relative to
+        # arena.ai; an absolute https://arena.ai/... URL is the same file.
+        if url.startswith(origin + "/"):
+            url = url[len(origin):]
         part = {"type": "file", "url": url, "mediaType": media}
         name = item.get("filename") or item.get("name")
         if isinstance(name, str) and name:
@@ -135,6 +145,36 @@ _TOOL_DISPLAY_NAMES = {
     "generate_image": "Generate image",
     "add_voice": "Choose voice",
     "propose_plan": "Plan",
+    "read_file": "Read file",
+    "read": "Read file",
+    "write_file": "Write file",
+    "write": "Write file",
+    "edit_file": "Edit file",
+    "str_replace_editor": "Edit file",
+    "str_replace": "Edit file",
+    "patch": "Apply patch",
+    "apply_patch": "Apply patch",
+    "web_search": "Web search",
+    "web_fetch": "Fetch page",
+    "fetch": "Fetch page",
+    # built-in functions (web_fetch / memory) are called by their own names
+    "fetch_page": "Fetch page",
+    "extract_links": "Extract links",
+    "save_note": "Save note",
+    "list_notes": "List notes",
+    "search_notes": "Search notes",
+    "delete_note": "Delete note",
+    "request_mcp_server": "Propose MCP server",
+    "search": "Search",
+    "grep": "Search content",
+    "glob": "Find files",
+    "list_files": "List files",
+    "ls": "List files",
+    "computer": "Use computer",
+    "todo_write": "Update todos",
+    "set_todos": "Update todos",
+    "delegate_task": "Sub-agent",
+    "delete_subagent": "Sub-agent",
 }
 
 
@@ -297,6 +337,13 @@ def _candidate_list(value):
     return candidates
 
 
+_ATTRIBUTION_NAME_KEYS = ("model_name", "modelName", "model", "display_name",
+                          "displayName", "title", "label", "modelId", "model_id")
+_ATTRIBUTION_ORG_KEYS = ("organization", "org", "org_display", "orgDisplay",
+                         "provider", "organizationName", "organization_name",
+                         "vendor", "maker")
+
+
 def _attribution_list(value):
     attribution = []
     if not isinstance(value, list):
@@ -309,9 +356,15 @@ def _attribution_list(value):
         except (TypeError, ValueError):
             index = fallback_index
         clean = {"index": index}
-        for key in ("model_name", "organization"):
-            if isinstance(item.get(key), str) and item[key]:
-                clean[key] = item[key]
+        # Arena has shipped both snake_case and camelCase attribution
+        # shapes; accept either so a reveal never renders nameless.
+        for key, aliases in (("model_name", _ATTRIBUTION_NAME_KEYS),
+                             ("organization", _ATTRIBUTION_ORG_KEYS)):
+            for alias in aliases:
+                raw = item.get(alias)
+                if isinstance(raw, str) and raw.strip():
+                    clean[key] = raw.strip()
+                    break
         if item.get("is_private") is not None:
             clean["is_private"] = bool(item.get("is_private"))
         attribution.append(clean)
@@ -415,24 +468,81 @@ def in_url(origin: str, trigger_address: str) -> str:
             f"{urllib.parse.quote(str(trigger_address), safe='')}/in/append")
 
 
-def stream_headers(pat: str, last_event_id=None) -> dict:
+def out_url_candidates(origin: str, trigger_address) -> list:
+    """Every .out spelling this client knows, most likely first.
+
+    Arena keeps the session reader behind its /ai-proxy; the resource form
+    and the version prefix are the two things that have drifted between
+    releases, so a short probe settles it at runtime.
+    """
+    base = origin.rstrip("/")
+    quoted = urllib.parse.quote(str(trigger_address), safe="")
+    session_form = quoted if str(trigger_address).startswith("session_") else f"session_{quoted}"
+    urls = [
+        chat_events_url(origin, trigger_address),
+        out_url(origin, trigger_address),
+        f"{base}/ai-proxy/realtime/v1/sessions/{session_form}/out",
+        f"{base}/ai-proxy/realtime/v2/sessions/{quoted}/out",
+        f"{base}/ai-proxy/realtime/v1/sessions/{quoted}/out/stream",
+        f"{base}/ai-proxy/realtime/v1/sessions/{quoted}/subscribe",
+        f"{base}/api/ai-proxy/realtime/v1/sessions/{quoted}/out",
+    ]
+    seen, unique = set(), []
+    for url in urls:
+        if url not in seen:
+            seen.add(url)
+            unique.append(url)
+    return unique
+
+
+def _bare_session_uuid(session_id) -> str:
+    sid = str(session_id or "").strip()
+    if ":" in sid:
+        sid = sid.split(":", 1)[1].strip()
+    return sid
+
+
+def chat_events_url(origin: str, session_id) -> str:
+    """Arena's current reader for an agent session (SSE).
+
+    The website's transport rewrites the old Trigger ``.out`` resource to
+    ``/api/chat/:id/events`` before it hits the network, and strips the
+    Authorization header: the proxy authenticates with the account cookies.
+    """
+    return f"{origin.rstrip('/')}/api/chat/{urllib.parse.quote(_bare_session_uuid(session_id), safe='')}/events"
+
+
+def chat_input_url(origin: str, session_id) -> str:
+    """Arena's current writer for an agent session (one append = one message)."""
+    return f"{origin.rstrip('/')}/api/chat/{urllib.parse.quote(_bare_session_uuid(session_id), safe='')}/input"
+
+
+def chat_session_path(session_id) -> str:
+    """Start/reopen route: POST with ``{timezone}`` (was trigger-session)."""
+    return f"/api/chat/{urllib.parse.quote(_bare_session_uuid(session_id), safe='')}/session"
+
+
+def stream_headers(pat: str = None, last_event_id=None) -> dict:
     headers = {
-        "Authorization": f"Bearer {pat}",
         "Accept": "text/event-stream",
         "Timeout-Seconds": "120",
+        "X-Peek-Settled": "1",
     }
+    # No Authorization: Arena's proxy owns the token now and the website
+    # deletes the header before sending. Cookies are the credential.
     if last_event_id:
         headers["Last-Event-ID"] = str(last_event_id)
     return headers
 
 
 def append_headers(pat: str) -> dict:
-    return {
-        "Authorization": f"Bearer {pat}",
+    headers = {
         "Content-Type": "application/json",
-        "x-trigger-source": "sdk",
         "X-Part-Id": new_uuid(),
     }
+    # Cookies only: the website strips Authorization and x-trigger-source
+    # before its own append reaches Arena.
+    return headers
 
 
 def parse_bootstrap(payload) -> dict:
@@ -440,10 +550,14 @@ def parse_bootstrap(payload) -> dict:
     if not isinstance(payload, dict):
         return {"session_id": None, "trigger_address": None, "pat": None, "task_id": None}
     boot = payload.get("bootstrap") if isinstance(payload.get("bootstrap"), dict) else {}
+    # Token and address names drift between releases: read the canonical
+    # fields first, then fall back to a shape-aware search of the reply.
+    address = boot.get("triggerAddress") or find_trigger_address(payload)
+    pat = boot.get("publicAccessToken") or find_pat(payload)
     return {
         "session_id": payload.get("id") or boot.get("sessionId"),
-        "trigger_address": boot.get("triggerAddress"),
-        "pat": boot.get("publicAccessToken"),
+        "trigger_address": address,
+        "pat": pat,
         "task_id": boot.get("taskId"),
     }
 
@@ -566,6 +680,99 @@ def is_control(chunk) -> bool:
     return isinstance(chunk, dict) and str(chunk.get("type") or "").startswith("trigger:")
 
 
+_PAT_JWT_RE = re.compile(r"^[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}$")
+_PAT_KEY_HINTS = ("publicaccesstoken", "public_access_token", "triggertoken", "trigger_token",
+                  "publictoken", "public_token", "accesstoken", "access_token", "pat", "token")
+
+
+def _jwt_scopes_sessions(value) -> bool:
+    """True when the JWT payload scopes mention sessions (Trigger public token)."""
+    try:
+        payload = value.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload.encode("ascii")))
+    except Exception:
+        return False
+    scopes = claims.get("scopes")
+    if isinstance(scopes, dict):
+        for section in scopes.values():
+            if isinstance(section, dict) and any("session" in str(k).lower() for k in section):
+                return True
+    text = json.dumps(claims).lower()
+    return "sessions" in text
+
+
+def looks_like_pat(value) -> bool:
+    """A Trigger public access token: three base64url parts, session scopes."""
+    if not isinstance(value, str) or not _PAT_JWT_RE.match(value.strip()):
+        return False
+    return _jwt_scopes_sessions(value.strip())
+
+
+def find_pat(payload, depth=0):
+    """Best-effort PAT lookup in an Arena JSON reply (create or chat snapshot).
+
+    Only values that actually look like a Trigger session token are accepted,
+    so an unrelated JWT (auth cookie, captcha) must never win.
+    """
+    if depth > 6:
+        return None
+    if isinstance(payload, dict):
+        # Token-named keys first, then any value.
+        for key, value in payload.items():
+            if isinstance(value, str) and any(h in str(key).lower() for h in _PAT_KEY_HINTS):
+                if looks_like_pat(value):
+                    return value.strip()
+        for value in payload.values():
+            found = find_pat(value, depth + 1)
+            if found:
+                return found
+        return None
+    if isinstance(payload, list):
+        for item in payload:
+            found = find_pat(item, depth + 1)
+            if found:
+                return found
+    return None
+
+
+def find_trigger_address(payload, depth=0):
+    """The authoritative session address in a create reply or chat snapshot."""
+    if depth > 6:
+        return None
+    if isinstance(payload, dict):
+        for key in ("triggerAddress", "trigger_address"):
+            value = payload.get(key)
+            if isinstance(value, str) and value:
+                return value
+        boot = payload.get("bootstrap")
+        if isinstance(boot, dict):
+            for key in ("triggerAddress", "trigger_address"):
+                value = boot.get(key)
+                if isinstance(value, str) and value:
+                    return value
+        for key, value in payload.items():
+            if "triggeraddress" in str(key).lower().replace("_", ""):
+                if isinstance(value, str) and value:
+                    return value
+        for value in payload.values():
+            found = find_trigger_address(value, depth + 1)
+            if found:
+                return found
+        return None
+    if isinstance(payload, list):
+        for item in payload:
+            found = find_trigger_address(item, depth + 1)
+            if found:
+                return found
+    return None
+
+
+def coordinates(payload):
+    """(trigger_address, pat) recovered from a create reply or chat snapshot."""
+    return find_trigger_address(payload), find_pat(payload)
+
+
 def refreshed_pat(record):
     headers = record.get("headers") or {}
     pat = headers.get("public-access-token")
@@ -586,6 +793,37 @@ def _short(value, limit=4000) -> str:
         except (TypeError, ValueError):
             value = str(value)
     return value[:limit]
+
+
+def tool_command_and_path(tool_input) -> tuple:
+    """(command, path) as the tool card shows them, from one tool input.
+
+    The live card and the imported card must fill the same boxes: COMMAND
+    gets a shell command, PATH a file, otherwise both stay empty and the
+    card renders as a bare header.
+    """
+    if not isinstance(tool_input, dict):
+        return "", ""
+    command = ""
+    for key in ("command", "cmd", "script", "code"):
+        value = tool_input.get(key)
+        if isinstance(value, str) and value.strip():
+            command = value.strip()
+            break
+    path = ""
+    for key in ("path", "file_path", "filepath", "file", "filename", "cwd",
+                "notebook_path", "target_file"):
+        value = tool_input.get(key)
+        if isinstance(value, str) and value.strip():
+            path = value.strip()
+            break
+    if not command:
+        for key in ("url", "query", "q", "pattern", "prompt", "text", "content"):
+            value = tool_input.get(key)
+            if isinstance(value, str) and value.strip():
+                command = value.strip()
+                break
+    return command[:4000], path[:1000]
 
 
 def map_chunk(chunk, tool_names: dict, tool_inputs: dict = None) -> list:
@@ -615,10 +853,27 @@ def map_chunk(chunk, tool_names: dict, tool_inputs: dict = None) -> list:
             detail = str(tool_input.get("prompt") or tool_input.get("file_path") or detail)
         elif name == "add_voice" and isinstance(tool_input, dict):
             detail = str(tool_input.get("text") or detail)
+        elif name == "bash" and isinstance(tool_input, dict):
+            detail = str(tool_input.get("command") or tool_input.get("cmd") or detail)
+        elif name in ("read_file", "write_file", "edit_file", "str_replace_editor") \
+                and isinstance(tool_input, dict):
+            detail = str(tool_input.get("path") or tool_input.get("file_path")
+                         or tool_input.get("file") or detail)
+        elif name in ("web_search", "search") and isinstance(tool_input, dict):
+            detail = str(tool_input.get("query") or tool_input.get("q") or detail)
+        elif name in ("web_fetch", "fetch") and isinstance(tool_input, dict):
+            detail = str(tool_input.get("url") or detail)
+        elif name in ("grep", "glob") and isinstance(tool_input, dict):
+            detail = str(tool_input.get("pattern") or tool_input.get("query") or detail)
+        command, path = tool_command_and_path(tool_input)
         return [{
             "type": "tool_call", "id": call_id, "tool": name, "name": title,
             "model": "a", "title": title, "summary": title, "rel": title,
             "path": detail, "inside": False, "status": "running",
+            # The card's COMMAND/PATH boxes and the saved transcript entry:
+            # without the input, a reload can only draw an empty shell.
+            "command": command, "file_path": path,
+            "input": copy.deepcopy(tool_input) if isinstance(tool_input, dict) else None,
         }]
     if kind in ("tool-output-available", "tool-output-error"):
         call_id = str(chunk.get("toolCallId") or "")

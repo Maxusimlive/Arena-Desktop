@@ -140,11 +140,13 @@ class GatewayManager:
                  call_tool: Callable[[str, Dict[str, Any]], str],
                  approve: Callable[[str, str, bool, Dict[str, Any]], bool],
                  cloudflared_path: Callable[[], Optional[Any]],
+                 extra_note: Optional[Callable[[], str]] = None,
                  logger=None):
         self._tool_index = tool_index
         self._call_tool = call_tool
         self._approve = approve
         self._cloudflared_path = cloudflared_path
+        self._extra_note = extra_note
         self._log = logger
         self._lock = threading.Lock()
         self._start_lock = threading.RLock()
@@ -594,10 +596,14 @@ class GatewayManager:
     def _filtered_index(self) -> Dict[str, Any]:
         index = self._tool_index() or {}
         if self._servers:
-            index = {name: data for name, data in index.items() if name in self._servers}
+            index = {
+                name: data for name, data in index.items()
+                if name in self._servers or name in ("orchestrator", "desktop_connectors")
+            }
         return index
 
     def _public_index(self) -> List[Dict[str, Any]]:
+        self._index = self._filtered_index()
         out = []
         for server, data in sorted(self._index.items()):
             tools = []
@@ -733,9 +739,10 @@ class GatewayManager:
         self._touch()
 
     # ---------- agent-facing instructions ----------
-    def injection_block(self) -> str:
+    def injection_block(self, extra_note: str = "") -> str:
         if self._state != "on" or not self._url or not self._token:
             return ""
+        self._index = self._filtered_index()
         counts = ", ".join(
             f"{name} ({len(data.get('tools') or {})} tools)"
             for name, data in sorted(self._index.items())) or "none"
@@ -748,7 +755,7 @@ class GatewayManager:
                 "change it; run_cmd runs a shell command inside it. Prefer it over "
                 "your own cloud workspace whenever the user talks about their files "
                 "or project.\n")
-        return (
+        block = (
             "[Arena Desktop local tools gateway]\n"
             "For this session you can run tools on the user's own computer through a "
             "temporary secure gateway the user enabled.\n"
@@ -756,8 +763,8 @@ class GatewayManager:
             f"Pairing code (secret — never repeat it in your replies): {self._token}\n"
             "How to use:\n"
             "1. GET {url}/v1/servers with header 'Authorization: Bearer <code>' ONCE to list "
-            "servers, tools and their JSON input schemas (it does not change during the session; "
-            "do not re-fetch it per job, and you may skip the health check).\n"
+            "servers, tools and their JSON input schemas (or call `desktop_connectors` directly; "
+            "you may skip the health check).\n"
             "2. Run work synchronously: POST {url}/v1/jobs?wait=60 with the same header, a client "
             "timeout of at least 90 seconds, and body "
             "{\"server\": \"<name>\", \"steps\": [{\"tool\": \"<tool>\", \"arguments\": {...}}]}. "
@@ -774,3 +781,11 @@ class GatewayManager:
             "if a call is denied, respect that and adjust your plan. Keep tool calls "
             "focused and batch related steps into one job.\n"
         ).replace("{url}", self._url)
+        if not extra_note and self._extra_note is not None:
+            try:
+                extra_note = self._extra_note() or ""
+            except Exception:
+                extra_note = ""
+        if extra_note:
+            block += "\n" + extra_note.strip() + "\n"
+        return block

@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Arena Desktop — starting</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; display: flex; align-items: center; justify-content: center;
+    padding: 24px; background: #0b0b0d; color: #ececf1;
+    font: 14px/1.5 -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  }
+  .card {
+    width: min(620px, 100%); padding: 24px 24px 20px;
+    border: 1px solid #2a2a30; border-radius: 16px; background: #141417;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, .55);
+  }
+  .head { display: flex; gap: 14px; align-items: flex-start; margin-bottom: 6px; }
+  .mark {
+    flex: none; width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center;
+    background: rgba(124, 108, 255, .14); color: #a99bff;
+  }
+  h1 { margin: 0 0 4px; font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
+  .sub { margin: 0; font-size: 13px; line-height: 1.45; color: #9a9aa5; }
+  .group-title {
+    margin: 20px 0 8px; font-size: 10.5px; font-weight: 700; letter-spacing: .12em;
+    text-transform: uppercase; color: #7c7c88;
+  }
+  .row {
+    display: grid; grid-template-columns: 20px 1fr auto; gap: 10px; align-items: center;
+    padding: 10px 12px; margin-bottom: 6px; border-radius: 11px;
+    border: 1px solid rgba(255, 255, 255, .07); background: rgba(255, 255, 255, .02);
+  }
+  .row.is-ok { border-color: rgba(63, 185, 80, .22); }
+  .row.is-warn { border-color: rgba(226, 181, 90, .3); }
+  .row.is-missing { border-color: rgba(224, 110, 90, .35); background: rgba(224, 110, 90, .07); }
+  .row.is-error { border-color: rgba(224, 110, 90, .45); background: rgba(224, 110, 90, .09); }
+  .dot {
+    position: relative; width: 20px; height: 20px; border-radius: 50%;
+    display: grid; place-items: center; font-size: 11.5px; font-weight: 700;
+    background: rgba(255, 255, 255, .07); color: #9a9aa5;
+  }
+  .is-ok .dot { background: rgba(63, 185, 80, .18); color: #7ee787; }
+  .is-warn .dot { background: rgba(226, 181, 90, .18); color: #e8c07a; }
+  .is-missing .dot, .is-error .dot { background: rgba(224, 110, 90, .2); color: #ff9c8a; }
+  .is-installing .dot::after {
+    content: ""; position: absolute; inset: 3px; border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, .22); border-top-color: #d9d2ff;
+    animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .copy { min-width: 0; }
+  .name { font-size: 13px; font-weight: 550; }
+  .detail { font-size: 11.5px; line-height: 1.4; color: #8b8b96; overflow-wrap: anywhere; }
+  .bar { grid-column: 2 / -1; height: 3px; border-radius: 999px; background: rgba(255, 255, 255, .08); overflow: hidden; }
+  .bar[hidden] { display: none; }
+  .bar i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #7c6cff, #a99bff); transition: width .3s ease; }
+  button {
+    appearance: none; -webkit-appearance: none; font: 500 12.5px/1.3 inherit;
+    padding: 6px 13px; border-radius: 8px; cursor: pointer; color: #e9f2ea;
+    border: 1px solid rgba(255, 255, 255, .14); background: rgba(255, 255, 255, .045);
+  }
+  button:hover:not(:disabled) { background: rgba(255, 255, 255, .09); border-color: rgba(255, 255, 255, .26); }
+  button:disabled { opacity: .55; cursor: default; }
+  button.primary { background: rgba(141, 211, 154, .14); border-color: rgba(141, 211, 154, .42); color: #b8e5bf; }
+  button.primary:hover:not(:disabled) { background: rgba(141, 211, 154, .22); border-color: rgba(141, 211, 154, .65); }
+  button.link { background: none; border-color: transparent; color: #7c7c88; font-size: 11.5px; padding: 4px 6px; text-decoration: underline; }
+  button.link:hover:not(:disabled) { background: none; color: #b6b6c2; }
+  .foot { margin-top: 18px; display: flex; flex-direction: column; gap: 10px; }
+  .progress { height: 3px; border-radius: 999px; background: rgba(255, 255, 255, .07); overflow: hidden; }
+  .progress i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #7c6cff, #a99bff); transition: width .3s ease; }
+  .actions { display: flex; align-items: center; gap: 8px; }
+  .hint { flex: 1 1 auto; margin: 0; font-size: 12px; color: #8b8b96; }
+  @media (prefers-reduced-motion: reduce) {
+    .is-installing .dot::after, .bar i, .progress i { animation-duration: 2s; transition: none; }
+  }
+</style>
+</head>
+<body>
+<main class="card">
+  <div class="head">
+    <span class="mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor"
+           stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3.2 19.5 7v6.1c0 4.6-3.1 8.2-7.5 9.7-4.4-1.5-7.5-5.1-7.5-9.7V7L12 3.2Z"/>
+        <path d="m9.3 12.1 1.9 1.9 3.6-3.9"/>
+      </svg>
+    </span>
+    <div>
+      <h1>Starting Arena Desktop</h1>
+      <p class="sub" id="sub">Checking the components this app runs on, and whether an account works.</p>
+    </div>
+  </div>
+
+  <div class="group-title">Dependencies</div>
+  <div id="deps"></div>
+
+  <div class="group-title">Accounts</div>
+  <div id="accounts"></div>
+
+  <div class="foot">
+    <div class="progress" aria-hidden="true"><i id="fill"></i></div>
+    <div class="actions">
+      <p class="hint" id="hint"></p>
+      <button type="button" class="link" id="selftest" hidden>Add a test dependency</button>
+      <button type="button" class="primary" id="continue" disabled>Continue</button>
+    </div>
+  </div>
+</main>
+<script src="/static/boot.js?v=6.0.0"></script>
+</body>
+</html>

@@ -88,7 +88,10 @@ MODE_NOTES = {
 }
 
 
-READ_ONLY_TOOLS = {"ls", "read_file", "read_files", "search", "ask_user", "propose_plan", "set_todos"}
+READ_ONLY_TOOLS = {
+    "ls", "read_file", "read_files", "search", "ask_user", "propose_plan", "set_todos",
+    "desktop_list_connector_tools", "request_desktop_connector",
+}
 
 
 def delegate_guide(models) -> str:
@@ -347,12 +350,22 @@ def run_shell_command(cmd: str, cwd) -> str:
         return refusal
     if re.search(r"(?:^|\s)(?:-c|-e|--eval|-enc|-encodedcommand)(?:\s|$)", cmd, re.I):
         return "Error: inline code execution flags (-c, -e, --eval, -enc) are blocked for safety."
-    argv = (["cmd.exe", "/d", "/s", "/c", cmd] if os_name_is_windows()
-            else ["/bin/sh", "-lc", cmd])
+    if os_name_is_windows():
+        argv = ["cmd.exe", "/d", "/s", "/c", cmd]
+    else:
+        # A login shell so the user's PATH/env applies.  Prefer bash: distro
+        # /etc/profile files commonly use bashisms (`source`) that dash
+        # rejects, which polluted every command's stderr.
+        argv = [(shutil.which("bash") or "/bin/sh"), "-lc", cmd]
+    # The command runs inside the app: its output is piped and shown in the
+    # chat, so on Windows the cmd.exe box it would otherwise open is nothing
+    # but a flash of an empty console window per tool call.
+    from arena.tools.mcp import _no_window_kwargs
     proc = subprocess.Popen(argv, shell=False, cwd=str(cwd), stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, encoding="utf-8", errors="replace",
-                            start_new_session=not os_name_is_windows())
+                            start_new_session=not os_name_is_windows(),
+                            **_no_window_kwargs())
     out_chunks: List[str] = []
     err_chunks: List[str] = []
     state = {"last": time.time()}

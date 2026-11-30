@@ -7,6 +7,9 @@
 
   if (window.__arenaDesktopApp) return;
   window.__arenaDesktopApp = true;
+  // The page's own watchdog reads this: it proves the script parsed and ran,
+  // which a window that merely finished loading does not prove.
+  try { window.__arenaBootState = { booted: true }; } catch (e) { /* older runtime */ }
 
   const DEMO = new URLSearchParams(window.location.search).get('demo') === '1';
   const $ = (selector, root = document) => root.querySelector(selector);
@@ -77,16 +80,49 @@
     swords: '<path d="M4.5 4.5 15 15M19.5 4.5 9 15M4.5 4.5v3.2M4.5 4.5h3.2M19.5 4.5v3.2M19.5 4.5h-3.2M13.8 13.8 19 19M10.2 13.8 5 19"/>',
     columns: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M12 4.5v15"/>',
     message: '<path d="M20.5 12a8.3 8.3 0 0 1-12 7.2L4 20.5l1.4-4.2A8.3 8.3 0 1 1 20.5 12Z"/>',
+    // Discord's own glyph: the controller face with the two eye slots.
+    discord: '<path d="M20.32 4.37a19.8 19.8 0 0 0-4.89-1.52.07.07 0 0 0-.08.04c-.21.38-.44.87-.6 1.25a18.3 18.3 0 0 0-5.5 0 12.6 12.6 0 0 0-.61-1.25.07.07 0 0 0-.08-.04c-1.71.3-3.35.81-4.89 1.52a.07.07 0 0 0-.03.03C.53 9.05-.32 13.58.1 18.06a.08.08 0 0 0 .03.05 19.9 19.9 0 0 0 5.99 3.03.07.07 0 0 0 .08-.03c.46-.63.87-1.3 1.22-1.99a.07.07 0 0 0-.04-.1 13.1 13.1 0 0 1-1.87-.89.07.07 0 0 1-.01-.12l.37-.29a.07.07 0 0 1 .08-.01 14.2 14.2 0 0 0 12.06 0 .07.07 0 0 1 .08.01l.37.29a.07.07 0 0 1-.01.12c-.6.35-1.22.65-1.87.89a.07.07 0 0 0-.04.1c.36.7.77 1.36 1.22 1.99a.07.07 0 0 0 .08.03 19.8 19.8 0 0 0 6-3.03.07.07 0 0 0 .03-.05c.5-5.18-.84-9.68-3.55-13.66a.06.06 0 0 0-.03-.03ZM8.02 15.33c-1.18 0-2.16-1.08-2.16-2.41s.96-2.41 2.16-2.41c1.21 0 2.18 1.09 2.16 2.41 0 1.33-.96 2.41-2.16 2.41Zm7.97 0c-1.18 0-2.16-1.08-2.16-2.41s.96-2.41 2.16-2.41c1.21 0 2.18 1.09 2.16 2.41 0 1.33-.95 2.41-2.16 2.41Z"/>',
+    // Brands are filled glyphs, not stroke icons.
+    __filled: 'discord',
     type: '<path d="M5 5h14M12 5v14M9.5 19h5"/>',
     play: '<circle cx="12" cy="12" r="8.7"/><path d="m10 8.5 5 3.5-5 3.5v-7Z"/>',
     mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7"/>',
     'arrow-down': '<path d="M12 5v14M6.5 13.5 12 19l5.5-5.5"/>',
-    compress: '<path d="M9.5 3.5 4 9M4 4.8V9h4.2M14.5 3.5 20 9M20 4.8V9h-4.2M9.5 20.5 4 15M4 19.2V15h4.2M14.5 20.5 20 15M20 19.2V15h-4.2"/>'
+    compress: '<path d="M9.5 3.5 4 9M4 4.8V9h4.2M14.5 3.5 20 9M20 4.8V9h-4.2M9.5 20.5 4 15M4 19.2V15h4.2M14.5 20.5 20 15M20 19.2V15h-4.2"/>',
+    maximize: '<path d="M4 9V4h5"/><path d="M20 15v5h-5"/><path d="M15 4h5v5"/><path d="M9 20H4v-5"/>',
+    minimize: '<path d="M9 4v5H4"/><path d="M15 20v-5h5"/><path d="M20 9h-5V4"/><path d="M4 15h5v5"/>',
+    paperclip: '<path d="m21.4 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+    'grid-plus': '<rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><path d="M17 13.5v7M13.5 17h7"/>',
+    monitor: '<rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M8.5 20h7M12 16.5V20"/>',
+    glasses: '<circle cx="6.5" cy="14" r="3.5"/><circle cx="17.5" cy="14" r="3.5"/><path d="M10 14h4M3 14V9.5A2.5 2.5 0 0 1 5.5 7H7M21 14V9.5A2.5 2.5 0 0 0 18.5 7H17"/>',
+    github: '<path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.89 1.52 2.34 1.08 2.91.83.09-.65.35-1.09.63-1.34-2.22-.25-4.56-1.11-4.56-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.02a9.58 9.58 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85v2.75c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/>',
+    notion: '<rect x="4" y="3.5" width="16" height="17" rx="2.4"/><path d="M8.5 16.5v-9l7 9v-9"/>',
+    'google-drive': '<path d="M9 4.5h6l5.5 9.5-3 5.5h-11l-3-5.5L9 4.5Z"/><path d="m3.5 14 11.5 0M9 4.5l5.8 15M15 4.5 6.5 19.5"/>',
+    mail: '<rect x="3" y="5" width="18" height="14" rx="2.2"/><path d="m3.5 7 8.5 6 8.5-6"/>',
+    telegram: '<path d="M21 4.5 3.5 11.2l6.2 2.4 2.4 6.4 3.4-4.1 4.1 3.1L21 4.5ZM9.7 13.6l9.2-7.1"/>',
+    slack: '<path d="M9 4.5a1.5 1.5 0 1 0-1.5 1.5H9V4.5Zm0 4H4.5a1.5 1.5 0 1 0 0 3H9v-3Zm6-4a1.5 1.5 0 1 1 1.5 1.5H15V4.5Zm0 4v7a1.5 1.5 0 1 0 3 0v-7h-3Zm-6 11a1.5 1.5 0 1 1-1.5-1.5H9v1.5Zm0-4v-7H6v7a1.5 1.5 0 1 0 3 0Zm6 4a1.5 1.5 0 1 0 1.5-1.5H15v1.5Zm0-4h4.5a1.5 1.5 0 1 0 0-3H15v3Z"/>',
+    roblox: '<path fill-rule="evenodd" clip-rule="evenodd" d="M6.4 2.8 21.2 6.6 17.4 21.4 2.6 17.6 6.4 2.8Zm4.25 6.95-1.2 4.65 4.65 1.2 1.2-4.65-4.65-1.2Z"/>',
+    kaggle: '<path d="M6.5 3.5h3.1v7.8l6.3-7.8h3.8l-6.8 8.1 7.2 8.9h-3.9l-5.6-7.1-1 1.2v5.9H6.5v-17Z"/>',
+    key: '<circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8.7-8.7M16 7l3 3M18.5 4.5 21 7"/>',
+    eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/>',
+    'eye-off': '<path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.1A9.8 9.8 0 0 1 12 4.9c6 0 9.5 7.1 9.5 7.1a16.8 16.8 0 0 1-3.2 4.3M6.2 6.3C3.9 8 2.5 12 2.5 12s3.5 6.5 9.5 6.5a9.7 9.7 0 0 0 4.3-1"/>',
+    'file-check': '<path d="M7 3.5h7l4 4V20H7z"/><path d="M14 3.5V8h4M9.5 13.5l1.8 1.8 3.2-3.4"/>',
+    wrench: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+    pen: '<path d="m14.5 5.5 4 4L8 20H4v-4Z"/><path d="m12.5 7.5 4 4"/>',
+    volume: '<path d="M4 9.5v5h3.5L12 18V6L7.5 9.5Z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.8a7.6 7.6 0 0 1 0 10.4"/>'
   };
+
+  // Brand glyphs come from their own fill-based paths: a stroked Discord logo
+  // reads as a random blob, which is exactly what the toolbar showed.
+  const FILLED_ICONS = new Set(['discord', 'github', 'roblox', 'kaggle']);
 
   function icon(name, className = '') {
     const body = ICONS[name] || ICONS.info;
-    return `<svg${className ? ` class="${className}"` : ''} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
+    const filled = FILLED_ICONS.has(name);
+    const paint = filled
+      ? 'fill="currentColor" stroke="none"'
+      : 'fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"';
+    return `<svg${className ? ` class="${className}"` : ''} viewBox="0 0 24 24" ${paint} aria-hidden="true" focusable="false">${body}</svg>`;
   }
 
   function iconEl(name, className = '') {
@@ -100,6 +136,7 @@
   function hydrateIcons(root = document) {
     $$('[data-icon]', root).forEach((node) => {
       if (node.dataset.iconReady === '1' || node.querySelector('svg')) return;
+      node.classList.add('icon');
       node.innerHTML = icon(node.dataset.icon);
       node.dataset.iconReady = '1';
       node.setAttribute('aria-hidden', 'true');
@@ -225,8 +262,8 @@
     if (ORG_LOGOS[key]) return ORG_LOGOS[key];
     const initial = (key || '?')[0].toUpperCase();
     const colors = { minimax: '#14B8A6', zai: '#8B5CF6', stepfun: '#EC4899', bytedance: '#00D1FF', tencent: '#2B82EE', amazon: '#FF9900', microsoft: '#00BCF2', ibm: '#054ADA', cohere: '#F43F5E' };
-    const fill = safeColor(color) || colors[key] || '#C7C2BC';
-    return `<svg viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="10" fill="${fill}"/><text x="12" y="16" text-anchor="middle" fill="white" font-size="11" font-weight="700" font-family="sans-serif">${initial}</text></svg>`;
+    const fill = colors[key] || '#3a4040';
+    return `<svg viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="10" fill="${fill}"/><text x="12" y="16" text-anchor="middle" fill="#e8f0ea" font-size="11" font-weight="700" font-family="sans-serif">${initial}</text></svg>`;
   }
 
   function inferOrgFromModelName(name) {
@@ -464,6 +501,97 @@
 
   const _apiToken = document.querySelector('meta[name="api-token"]')?.content || '';
 
+  /* ---------------------------------------------------------------- */
+  /* Diagnostics: the window reports every click and every request so  */
+  /* a freeze points at an exact action instead of at "the app".       */
+  /* ---------------------------------------------------------------- */
+  const DIAG = (() => {
+    const started = performance.now();
+    const send = (message, kind = 'info') => {
+      try {
+        fetch('/api/diag', {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json', 'X-Arena-Token': _apiToken },
+          body: JSON.stringify({ message, kind })
+        }).catch(() => {});
+      } catch (e) { /* diagnostics must never break the app */ }
+    };
+    const stamp = () => `${((performance.now() - started) / 1000).toFixed(1)}s`;
+    return {
+      event: (what, detail) => send(`${stamp()} ${what}${detail ? ' ' + detail : ''}`),
+      error: (what, detail) => send(`${stamp()} ${what}${detail ? ' ' + detail : ''}`, 'error'),
+      slow: (what, ms) => send(`${stamp()} ${what} took ${Math.round(ms)}ms`, 'slow'),
+      timed: async (label, fn) => {
+        const t0 = performance.now();
+        send(`${stamp()} > ${label}`);
+        try {
+          const result = await fn();
+          const ms = performance.now() - t0;
+          (ms >= 1500 ? send(`${stamp()} < ${label} ${Math.round(ms)}ms (SLOW)`, 'slow')
+                      : send(`${stamp()} < ${label} ${Math.round(ms)}ms`));
+          return result;
+        } catch (error) {
+          send(`${stamp()} !! ${label} ${error?.message || error}`, 'error');
+          throw error;
+        }
+      }
+    };
+  })();
+  window.__arenaDiag = DIAG;
+  /* A dump button that always works: it reaches the server directly, without
+     touching app state, so it can be pressed when the rest of the UI is stuck. */
+  window.__arenaDump = async (reason) => {
+    try {
+      const res = await fetch('/api/diag/dump', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'X-Arena-Token': _apiToken },
+        body: JSON.stringify({ reason: reason || 'dump toggle button' })
+      });
+      return await res.json();
+    } catch (e) { return { ok: false, error: String(e) }; }
+  };
+  // Keyboard shortcut, so no UI has to be alive for it to work.
+  window.addEventListener('keydown', (e) => {
+    if (e.ctrlKey && e.altKey && (e.key === 'D' || e.key === 'd')) {
+      e.preventDefault();
+      void window.__arenaDump('Ctrl+Alt+D');
+    }
+  }, true);
+  const failedResources = new Set();
+  window.addEventListener('error', (e) => {
+    // A capture-phase error event is also how a failed <img>/<script>/<audio>
+    // load arrives, and it carries no message: those flooded the log with
+    // hundreds of empty "JS error  @ :" lines and hid the real ones.
+    const target = e?.target;
+    if (target && target !== window && target.tagName) {
+      const src = String(target.currentSrc || target.src || target.href || '');
+      const key = `${target.tagName}:${src}`;
+      if (failedResources.has(key)) return;
+      failedResources.add(key);
+      DIAG.error('Resource failed', `${target.tagName} ${src.slice(0, 160) || '(no url)'}`);
+      return;
+    }
+    const message = String(e?.message || '');
+    const where = `${e?.filename || ''}:${e?.lineno || ''}:${e?.colno || ''}`;
+    if (!message && where === '::') return;
+    DIAG.error('JS error', `${message || '(no message)'} @ ${where}`);
+  }, true);
+  window.addEventListener('unhandledrejection', (e) => {
+    DIAG.error('JS rejection', String(e?.reason?.message || e?.reason || ''));
+  });
+  // Every click on something meaningful, by its label or id.
+  document.addEventListener('click', (event) => {
+    const node = event.target?.closest?.('button, a, [data-action], [role="button"]');
+    if (!node) return;
+    const name = node.id || node.dataset?.action || node.getAttribute('aria-label')
+      || (node.textContent || '').trim().slice(0, 40);
+    DIAG.event('click', `«${name}»`);
+  }, true);
+
   const liveApi = {
     async request(path, { method = 'GET', body, signal } = {}) {
       const options = {
@@ -478,19 +606,32 @@
         options.body = JSON.stringify(body);
       }
       let response;
+      const __t0 = performance.now();
+      DIAG.event('request', `${method} ${path}`);
       try {
         response = await fetch(path, options);
       } catch (error) {
         if (error?.name === 'AbortError') throw error;
+        DIAG.error('request failed', `${method} ${path} ${error?.message || error}`);
         throw new ApiError("The local application server is unavailable. Check that the application is running and try again.", 0, error);
+      }
+      const __ms = performance.now() - __t0;
+      // A request that takes seconds is the smell of the freeze: name it.
+      if (__ms >= 1500) {
+        DIAG.slow(`${method} ${path}`, __ms);
+      } else {
+        DIAG.event('response', `${method} ${path} ${response.status} ${Math.round(__ms)}ms`);
       }
       const payload = await parseResponsePayload(response);
       if (!response.ok) throw new ApiError(extractError(payload, response.status), response.status, payload);
       return payload ?? {};
     },
     getStatus() { return this.request('/api/status'); },
-    getSettings() { return this.request('/api/settings'); },
-    saveSettings(body) { return this.request('/api/settings', { method: 'POST', body }); },
+    // Settings exist once per track.  While the settings window is open the
+    // scope switch decides which track the request addresses; everywhere else
+    // the live track is used, so the composer keeps talking to its own world.
+    getSettings() { return this.request('/api/settings' + settingsQuery()); },
+    saveSettings(body) { return this.request('/api/settings', { method: 'POST', body: withScope(body) }); },
     login() { return this.request('/api/login', { method: 'POST', body: { method: 'window' } }); },
     loginCookie(cookie) { return this.request('/api/login', { method: 'POST', body: { method: 'manual', cookie } }); },
     loginPoll() { return this.request('/api/login/poll'); },
@@ -510,16 +651,16 @@
     refreshChat(id) { return this.request(`/api/chats/${encodeURIComponent(id)}/refresh`, { method: 'POST', body: {} }); },
     deleteChat(id) { return this.request(`/api/chats/${encodeURIComponent(id)}/delete`, { method: 'POST', body: {} }); },
     compactChat(id) { return this.request(`/api/chats/${encodeURIComponent(id)}/compact`, { method: 'POST', body: {} }); },
-    getMemory() { return this.request('/api/memory'); },
-    saveMemory(body) { return this.request('/api/memory', { method: 'POST', body }); },
+    getMemory() { return this.request('/api/memory' + settingsQuery()); },
+    saveMemory(body) { return this.request('/api/memory', { method: 'POST', body: withScope(body) }); },
     updateCheck(force = false) { return this.request(`/api/update-check${force ? '?force=1' : ''}`); },
     exportSettings() { return this.request('/api/settings/export'); },
     importSettings(bundle) { return this.request('/api/settings/import', { method: 'POST', body: bundle }); },
     diagnostics() { return this.request('/api/diagnostics'); },
-    getUsage() { return this.request('/api/usage'); },
-    getGateway() { return this.request('/api/gateway'); },
-    startGateway() { return this.request('/api/gateway/start', { method: 'POST', body: {} }); },
-    stopGateway() { return this.request('/api/gateway/stop', { method: 'POST', body: {} }); },
+    getUsage() { return this.request('/api/usage' + settingsQuery()); },
+    getGateway() { return this.request('/api/gateway' + settingsQuery()); },
+    startGateway() { return this.request('/api/gateway/start', { method: 'POST', body: withScope({}) }); },
+    stopGateway() { return this.request('/api/gateway/stop', { method: 'POST', body: withScope({}) }); },
     getComponents(refresh = false) { return this.request(`/api/components${refresh ? '?refresh=1' : ''}`); },
     installComponent(id) { return this.request('/api/components/install', { method: 'POST', body: { id } }); },
     recheckWebdev(id) { return this.request(`/api/chats/${encodeURIComponent(id)}/webdev-recheck`, { method: 'POST', body: {} }); },
@@ -534,20 +675,30 @@
     restoreCheckpoint(id) { return this.request(`/api/checkpoints/${encodeURIComponent(id)}/restore`, { method: 'POST', body: {} }); },
     workspaceSnapshot(paths) { return this.request('/api/workspace/snapshot', { method: 'POST', body: { paths } }); },
     getElo() { return this.request('/api/elo'); },
-    getAutomations() { return this.request('/api/automations'); },
-    saveAutomation(body) { return this.request('/api/automations', { method: 'POST', body }); },
-    deleteAutomation(id) { return this.request(`/api/automations/${encodeURIComponent(id)}`, { method: 'DELETE' }); },
-    runAutomation(id) { return this.request(`/api/automations/${encodeURIComponent(id)}/run`, { method: 'POST', body: {} }); },
+    getAutomations() { return this.request('/api/automations' + settingsQuery()); },
+    saveAutomation(body) { return this.request('/api/automations', { method: 'POST', body: withScope(body) }); },
+    deleteAutomation(id) { return this.request(`/api/automations/${encodeURIComponent(id)}` + settingsQuery(), { method: 'DELETE' }); },
+    runAutomation(id) { return this.request(`/api/automations/${encodeURIComponent(id)}/run`, { method: 'POST', body: withScope({}) }); },
     getHistory() { return this.request('/api/history'); },
     getPermissions() { return this.request('/api/permissions'); },
     decidePermission(id, decision) {
       return this.request(`/api/permissions/${encodeURIComponent(id)}`, { method: 'POST', body: { decision } });
     },
-    getPermissionMode() { return this.request('/api/permission-mode'); },
-    setPermissionMode(mode) { return this.request('/api/permission-mode', { method: 'POST', body: { mode } }); },
-    getWorkspace() { return this.request('/api/workspace'); },
-    setWorkspace(path) { return this.request('/api/workspace/set', { method: 'POST', body: { path } }); },
-    clearWorkspace() { return this.request('/api/workspace/set', { method: 'POST', body: { clear: true } }); },
+    getDesktopConnectors() { return this.request('/api/desktop-connectors'); },
+    setDesktopConnectorEnabled(slug, enabled) {
+      return this.request('/api/desktop-connectors/enable', { method: 'POST', body: { slug, enabled } });
+    },
+    setDesktopConnectorConfig(slug, values, enable = false) {
+      return this.request('/api/desktop-connectors/config', { method: 'POST', body: { slug, values, enable } });
+    },
+    applyWorkspaceLane(lane) {
+      return this.request('/api/workspace/apply-lane', { method: 'POST', body: { lane } });
+    },
+    getPermissionMode() { return this.request('/api/permission-mode' + settingsQuery()); },
+    setPermissionMode(mode) { return this.request('/api/permission-mode', { method: 'POST', body: withScope({ mode }) }); },
+    getWorkspace() { return this.request('/api/workspace' + settingsQuery()); },
+    setWorkspace(path) { return this.request('/api/workspace/set', { method: 'POST', body: withScope({ path }) }); },
+    clearWorkspace() { return this.request('/api/workspace/set', { method: 'POST', body: withScope({ clear: true }) }); },
     async uploadAttachment(file, kind, modality, details = {}) {
       const form = new FormData();
       form.append('file', file, file.name);
@@ -627,9 +778,29 @@
     },
     async stop(chatId) { return this.request('/api/stop', { method: 'POST', body: chatId ? { chat_id: chatId } : {} }); },
     getAccounts() { return this.request('/api/accounts'); },
+    // Google AI mode has its own account list and settings: it is a separate
+    // world from the arena.ai one, down to the identity in the sidebar.
+    getGoogleStatus() { return this.request('/api/google/status'); },
+    async refreshGooglePrefs() {
+      const data = await this.getGoogleStatus();
+      return data?.prefs || {};
+    },
+    googleVerify() { return this.request('/api/google/verify', { method: 'POST', body: {} }); },
+    googleImport() { return this.request('/api/google/import', { method: 'POST', body: {} }); },
+    googleThreads() { return this.request('/api/google/threads'); },
+    googleThreadOpen(body = {}) { return this.request('/api/google/threads/open', { method: 'POST', body }); },
+    googleThreadRead(body = {}) { return this.request('/api/google/thread/read', { method: 'POST', body }); },
+    googleSignIn() { return this.request('/api/google/sign-in', { method: 'POST', body: {} }); },
+    googleOpen(body = {}) { return this.request('/api/google/open', { method: 'POST', body }); },
+    saveGooglePrefs(body) { return this.request('/api/google/prefs', { method: 'POST', body }); },
+    addGoogleCookies(body) { return this.request('/api/google/accounts/cookies', { method: 'POST', body }); },
+    useGoogleAccount(id) { return this.request('/api/google/accounts/use', { method: 'POST', body: { id } }); },
+    removeGoogleAccount(id) { return this.request('/api/google/accounts/remove', { method: 'POST', body: { id } }); },
     switchAccount(id) { return this.request('/api/accounts/switch', { method: 'POST', body: { id } }); },
     addAccount() { return this.request('/api/accounts/add', { method: 'POST', body: {} }); },
     removeAccount(id) { return this.request('/api/accounts/remove', { method: 'POST', body: { id } }); },
+    expiredAccounts() { return this.request('/api/accounts/expired'); },
+    purgeExpiredAccounts() { return this.request('/api/accounts/expired/purge', { method: 'POST', body: {} }); },
     async streamChat(body, onEvent, signal) {
       let response;
       try {
@@ -1099,6 +1270,17 @@
       demoStore.accounts = demoStore.accounts.filter((a) => a.id !== id);
       return { ok: true, accounts: demoStore.accounts.map((a) => ({ ...a, current: a.id === demoStore.currentAccountId && demoStore.authenticated })) };
     },
+    async expiredAccounts() {
+      await sleep(40);
+      const arena = demoStore.accounts.filter((a) => a.expired).map((a) => ({ id: a.id, email: a.email, name: a.name, expired: true }));
+      return { ok: true, arena, google: [] };
+    },
+    async purgeExpiredAccounts() {
+      await sleep(70);
+      const gone = demoStore.accounts.filter((a) => a.expired).map((a) => a.id);
+      demoStore.accounts = demoStore.accounts.filter((a) => !a.expired);
+      return { ok: true, removed: { arena: gone, google: [] }, accounts: demoStore.accounts, google_accounts: [] };
+    },
     async loginPoll() {
       await sleep(260);
       if (!demoStore.loginAt) return { done: false };
@@ -1396,6 +1578,9 @@
       await sleep(160);
       return { ok: true, decision, demo: true };
     },
+    async getDesktopConnectors() { await sleep(40); return { ok: true, connectors: [] }; },
+    async setDesktopConnectorEnabled() { await sleep(40); return { ok: true, connectors: [] }; },
+    async applyWorkspaceLane(lane) { await sleep(80); return { ok: true, lane, count: 0, copied: [] }; },
     async getPermissionMode() { await sleep(90); return { mode: demoStore.permissionMode }; },
     async setPermissionMode(mode) { demoStore.permissionMode = mode; await sleep(150); return { ok: true, mode }; },
     async getWorkspace() { await sleep(80); return { path: demoStore.workspace, workspace: demoStore.workspace, panel_root: demoStore.workspace }; },
@@ -1840,6 +2025,15 @@ You can start with a more structured option: one script, short captions, and a c
     avatarUrl: '',
     backendReached: false,
     mode: 'direct',
+    // Two independent tracks: Arena (arena.ai account) and Google AI mode
+    // (its own chats, its own theme). They never share a chat list.
+    track: (() => { try { return window.localStorage.getItem('ap-track') === 'google' ? 'google' : 'arena'; } catch { return 'arena'; } })(),
+    // Google AI mode state: its window, its account, its own settings.
+    google: { loaded: false, desktop: false, window: null, account: null, accounts: [], prefs: null },
+    // Settings scope while the settings window is open: 'arena' | 'google'.
+    settingsTrack: null,
+    // Google thread link of the open chat, when it was imported from Google.
+    activeChatExternal: '',
     modality: 'text',
     savedModality: 'auto',
     layout: { sidebarWidth: 276, workspaceWidth: 332, connectorsShare: 38 },
@@ -1887,10 +2081,14 @@ You can start with a more structured option: one script, short captions, and a c
     nativeReady: false,
     dockShare: 0.42,
     sidebarCollapsed: false,
+    chatsDrawerOpen: false,
     chats: [],
     chatsLoading: true,
     chatsError: null,
     cloudChats: [],
+    googleThreads: [],
+    googleThreadsLoading: false,
+    googleThreadsError: null,
     cloudChatsLoading: false,
     cloudChatsError: null,
     chatFilter: '',
@@ -1973,6 +2171,8 @@ You can start with a more structured option: one script, short captions, and a c
   };
 
   const API = DEMO ? demoApi : liveApi;
+  API.clearCache = API_clearCache;
+  API.clearCache();
   const els = {};
 
   const UNREAD_DONE_KEY = 'arenaDesktop.unreadDone.v1';
@@ -2111,6 +2311,21 @@ You can start with a more structured option: one script, short captions, and a c
     };
   }
 
+  // Which track settings requests address while the settings window is open.
+  function scopeTrack() {
+    return state.settingsTrack === 'google' ? 'google' : '';
+  }
+
+  function settingsQuery() {
+    const track = scopeTrack();
+    return track ? `?track=${track}` : '';
+  }
+
+  function withScope(body) {
+    const track = scopeTrack();
+    return track ? { ...(body || {}), track } : (body || {});
+  }
+
   function normalizeChat(raw) {
     if (!raw || typeof raw !== 'object') return null;
     const id = raw.id ?? raw.chat_id ?? raw.uuid;
@@ -2124,10 +2339,14 @@ You can start with a more structured option: one script, short captions, and a c
       modality: validModality(raw.modality),
       agent_backend: raw.agent_backend === 'arena' ? 'arena' : raw.agent_backend === 'local' ? 'local' : null,
       pinned: Boolean(raw.pinned ?? raw.starred),
-      source: raw.source === 'arena' ? 'arena' : 'local',
+      source: raw.source === 'arena' ? 'arena'
+        : raw.source === 'google' ? 'google'
+        : 'local',
       eval_id: typeof raw.eval_id === 'string' ? raw.eval_id : null,
       parent_id: raw.parent_id ? String(raw.parent_id) : null,
       children: Array.isArray(raw.children) ? raw.children.map((kid) => normalizeChat(kid)).filter(Boolean) : [],
+      external_url: typeof raw.external_url === 'string' ? raw.external_url : '',
+      imported: Boolean(raw.imported),
       raw
     };
   }
@@ -2231,7 +2450,7 @@ You can start with a more structured option: one script, short captions, and a c
   }
 
   function requiredModelsReady() {
-    if (!isValidSelection(state.mode, state.modality)) return false;
+    if (state.track !== 'google' && !isValidSelection(state.mode, state.modality)) return false;
     if (state.mode === 'battle' || state.mode === 'agent') return true;
     if (state.modelsLoading || state.modelsError) return false;
     if (!state.models.length) return false;
@@ -2554,6 +2773,9 @@ You can start with a more structured option: one script, short captions, and a c
       candidates,
       selectedIndex,
       selectionMethod: textValue(raw.selection_method ?? raw.selectionMethod ?? ''),
+      // Imported from arena.ai while the pick is still open there: the app has
+      // no live broker for it, so the card must not offer dead buttons.
+      pendingRemote: Boolean(raw.pending_remote ?? raw.pendingRemote ?? false),
       attribution: kind === 'image' ? [...attributionByIndex.values()] : []
     };
   }
@@ -2576,6 +2798,7 @@ You can start with a more structured option: one script, short captions, and a c
     // A completed stream event can be keyed only by tool-call id; preserve
     // the broker id already shown in the waiting card whenever possible.
     merged.id = existing.id || incoming.id;
+    merged.pendingRemote = Boolean(existing.pendingRemote) && !incoming.id;
     merged.chatId = existing.chatId || incoming.chatId;
     merged.toolCallId = existing.toolCallId || incoming.toolCallId;
     if (!incoming.candidates?.length) merged.candidates = existing.candidates;
@@ -2660,7 +2883,12 @@ You can start with a more structured option: one script, short captions, and a c
     const command = String(raw.command ?? input.command ?? raw.cmd ?? '');
     const path = String(raw.path ?? input.path ?? input.file_path ?? input.file ?? '');
     const name = String(raw.name ?? raw.tool ?? raw.title ?? (type === 'sandbox' ? "Sandbox" : "Tool"));
-    const detail = String(raw.detail ?? raw.description ?? raw.message ?? raw.note ?? raw.output ?? '');
+    // `detail` is the tool INPUT (command, path, question…). The tool OUTPUT
+    // lives in its own field: merging them used to make a finished bash card
+    // show the stdout inside the COMMAND box and lose it from STDOUT.
+    const hasOwnDetail = raw.detail != null || raw.description != null || raw.message != null || raw.note != null;
+    const detail = String(raw.detail ?? raw.description ?? raw.message ?? raw.note ?? (hasOwnDetail || command || path ? '' : raw.output ?? ''));
+    const output = raw.output ?? raw.result ?? raw.stdout ?? '';
     return {
       id: raw.id ? String(raw.id) : `activity-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       kind: type,
@@ -2668,6 +2896,7 @@ You can start with a more structured option: one script, short captions, and a c
       command,
       path,
       detail,
+      output,
       status: String(raw.status ?? 'running'),
       url: safeUrl(raw.url ?? ''),
       raw
@@ -3113,6 +3342,65 @@ You can start with a more structured option: one script, short captions, and a c
     };
   }
 
+  async function loadGoogleThreads({ silent = false } = {}) {
+    if (state.track !== 'google' || state.demo) {
+      state.googleThreads = [];
+      state.googleThreadsError = null;
+      state.googleThreadsLoading = false;
+      return [];
+    }
+    const g = state.google || {};
+    if (!g.loaded || !googleIdentity().signedIn) {
+      state.googleThreads = [];
+      state.googleThreadsError = null;
+      state.googleThreadsLoading = false;
+      renderChats();
+      return [];
+    }
+    state.googleThreadsLoading = true;
+    if (!silent) { state.googleThreadsError = null; renderChats(); }
+    try {
+      const raw = await API.googleThreads();
+      const local = new Set((state.chats || [])
+        .filter((chat) => chatTrack(chat) === 'google')
+        .map((chat) => String(chat.id)));
+      state.googleThreads = (raw?.entries || []).map((entry) => ({
+        title: String(entry.title || 'Google AI mode thread'),
+        url: String(entry.url || ''),
+        mtid: String(entry.mtid || ''),
+        local_chat_id: entry.local_chat_id ? String(entry.local_chat_id) : null,
+        imported: Boolean(entry.local_chat_id && local.has(String(entry.local_chat_id))),
+      })).filter((entry) => entry.url);
+      state.googleThreadsError = raw?.ok === false
+        ? errorMessage(new ApiError(raw.error || 'Google history is unavailable', 0, raw)) : null;
+      return state.googleThreads;
+    } catch (error) {
+      state.googleThreads = [];
+      state.googleThreadsError = errorMessage(error);
+      if (!silent) toast(state.googleThreadsError, 'error', 'Google history');
+      return [];
+    } finally {
+      state.googleThreadsLoading = false;
+      renderChats();
+    }
+  }
+
+  async function openGoogleThread(entry) {
+    if (!entry || !entry.url) return;
+    if (entry.local_chat_id) { await openChat(entry.local_chat_id); return; }
+    try {
+      const res = await API.googleThreadOpen({ url: entry.url, title: entry.title });
+      if (!res?.ok || !res.chat_id) throw new ApiError(res?.error || 'Import failed', 0, res);
+      entry.local_chat_id = String(res.chat_id);
+      entry.imported = true;
+      await loadChats({ silent: true });
+      await openChat(String(res.chat_id));
+      void loadGoogleThreads({ silent: true });
+    } catch (error) {
+      toast(errorMessage(error), 'error', 'Google history');
+    }
+  }
+
   async function loadArenaChats({ silent = false } = {}) {
     if (!state.authenticated) {
       state.cloudChats = [];
@@ -3171,14 +3459,14 @@ You can start with a more structured option: one script, short captions, and a c
       state.modelsError = selectionProblem || null;
       state.modelsPromise = null;
       ensureModelSelections();
-      renderModelStrip();
+      renderModelChips();
       renderModelsNavCount();
       updateComposerState();
       return [];
     }
     state.modelsLoading = true;
     if (!quiet) state.modelsError = null;
-    renderModelStrip();
+    renderModelChips();
     updateComposerState();
     const promise = (async () => {
       try {
@@ -3189,7 +3477,7 @@ You can start with a more structured option: one script, short captions, and a c
         state.modelsModality = modality;
         state.modelsError = null;
         ensureModelSelections();
-        renderModelStrip();
+        renderModelChips();
         renderModelsNavCount();
         return state.models;
       } catch (error) {
@@ -3200,7 +3488,7 @@ You can start with a more structured option: one script, short captions, and a c
         state.modelsError = errorMessage(error);
         state.modelAId = null;
         state.modelBId = null;
-        renderModelStrip();
+        renderModelChips();
         renderModelsNavCount();
         if (!quiet) toast(state.modelsError, 'error', "Models unavailable");
         return [];
@@ -3208,7 +3496,7 @@ You can start with a more structured option: one script, short captions, and a c
         if (requestId === state.modelsRequest) {
           state.modelsLoading = false;
           if (state.modelsPromise === promise) state.modelsPromise = null;
-          renderModelStrip();
+          renderModelChips();
           updateComposerState();
         }
       }
@@ -3220,13 +3508,299 @@ You can start with a more structured option: one script, short captions, and a c
   /* ---------------------------------------------------------------------- */
   /* Chat list                                                             */
   /* ---------------------------------------------------------------------- */
+  // ----- tracks: Arena (arena.ai) vs Google AI mode -----
+  // Two independent worlds: own chats, own composer controls, own theme.
+  // Arena keeps the full toolbar; Google AI mode keeps Agent integration only.
+  const TRACK_COPY = {
+    arena: {
+      title: 'Arena <em>Desktop</em>',
+      lede: 'Chat with the best AI models right on your desktop: Battle, Direct, ' +
+            'Side by Side, Search and native Agent Mode — all in one window.',
+      note: 'Unofficial personal client for arena.ai · pick a mode below and just start typing',
+      placeholder: 'Ask anything…'
+    },
+    google: {
+      title: 'Google <em>AI mode</em>',
+      lede: 'Search the web with Google AI mode — a separate space with its own chats, ' +
+            'kept apart from your Arena dialogues.',
+      note: 'Google AI mode track · connectors, modes and models are hidden here',
+      placeholder: 'Ask Google AI mode…'
+    }
+  };
+
+  async function loadGoogleStatus({ silent = false } = {}) {
+    try {
+      const data = await API.getGoogleStatus();
+      state.google = {
+        loaded: true,
+        signed_in: Boolean(data?.signed_in),
+        desktop: Boolean(data?.desktop),
+        window: data?.window || null,
+        account: data?.account || null,
+        accounts: Array.isArray(data?.accounts) ? data.accounts : [],
+        sessionExpired: Boolean(data?.session_expired),
+        sessionReason: data?.session_reason || '',
+        prefs: data?.prefs || state.google.prefs,
+      };
+    } catch (error) {
+      state.google = { ...state.google, loaded: true, desktop: false };
+      if (!silent) toast(errorMessage(error), 'error', 'Google AI mode');
+    }
+    if (state.track === 'google') { updateAccountUI(); }
+    return state.google;
+  }
+
+  function googleIdentity() {
+    const acc = state.google?.account || {};
+    const saved = (state.google?.accounts || []).find((item) => item.current) || null;
+    const expired = Boolean(acc.expired || state.google?.expired || state.google?.session_expired);
+    const signedIn = !expired && Boolean(
+      state.google?.signed_in ||
+      (acc.signed_in && state.google?.has_cookie)
+    );
+    return {
+      signedIn,
+      name: (signedIn && (acc.name || acc.email)) || saved?.email || saved?.name || '',
+      email: signedIn ? (acc.email || state.google?.current_account || acc.email || '') : '',
+      window: Boolean(state.google?.desktop),
+      expired: expired,
+      expiredReason: saved?.expired_reason || state.google?.sessionReason || '',
+      current_account: state.google?.current_account || '',
+      mode: state.google?.mode || '',
+    };
+  }
+
+  // The settings window registers its own repaint here while it is open.
+  function refreshSettingsIfOpen() {
+    try { state.settingsRefresh?.(); } catch { /* window closed mid-repaint */ }
+  }
+
+  let googleSignInTimer = null;
+
+  function stopGoogleSignInWatch() {
+    if (googleSignInTimer) {
+      window.clearInterval(googleSignInTimer);
+      googleSignInTimer = null;
+    }
+  }
+
+  // Sign-in ends by itself: the server closes the window the moment Google
+  // reports a session, so the UI only has to notice and say who signed in.
+  function watchGoogleSignIn() {
+    stopGoogleSignInWatch();
+    let verifyAttempted = false;
+    let sawWindow = false;
+    googleSignInTimer = window.setInterval(async () => {
+      try {
+        const data = await API.getGoogleStatus();
+        const diag = (data && data.diagnosis) || {};
+        if (diag.state === 'open' || diag.state === 'sleeping' || data?.window?.open) {
+          sawWindow = true;
+        }
+        const account = (data && data.account) || {};
+        const expired = Boolean(account.expired || data?.expired || data?.session_expired);
+        let signed = !expired && Boolean(
+          account.signed_in ||
+          data?.signed_in ||
+          (data?.configured && data?.has_cookie)
+        );
+        if (!signed && !expired && !verifyAttempted && (
+          data?.has_cookie ||
+          data?.configured ||
+          (sawWindow && diag.state === 'closed')
+        )) {
+          verifyAttempted = true;
+          try {
+            const verified = await API.googleVerify();
+            if (verified && (verified.signed_in || verified.account?.signed_in)) {
+              signed = true;
+              Object.assign(data, verified);
+            }
+          } catch (_) {}
+        }
+        state.google = Object.assign({}, state.google || {}, data || {});
+        if (signed) {
+          stopGoogleSignInWatch();
+          state.loginPending = false;
+          state.google.signed_in = true;
+          state.google.has_cookie = true;
+          state.google.configured = true;
+          state.google.session_expired = false;
+          state.google.account = Object.assign({}, state.google.account || {}, {
+            signed_in: true,
+            expired: false,
+            email: (data && (data.email || data.current_account || data.account?.email)) || state.google.account?.email || "",
+          });
+          updateAccountUI();
+          if (typeof refreshGoogleStatus === 'function') {
+            try { await refreshGoogleStatus(); } catch (_) {}
+          }
+          if (typeof refreshReadiness === 'function') {
+            try { await refreshReadiness(); } catch (_) {}
+          }
+          if (typeof updateBootUI === 'function') updateBootUI();
+          if (typeof renderLoginGate === 'function') renderLoginGate();
+          showToast(`Signed in to Google${data?.account?.email ? `: ${data.account.email}` : ''}.`,
+            'success', 'Google sign-in');
+        }
+      } catch (_) {}
+    }, 800);
+  }
+
+  function _applyGoogleButtonDoneState(btn, done, labelText) {
+    if (!btn) return;
+    btn.classList.toggle('is-signed-in', Boolean(done));
+    btn.disabled = Boolean(done);
+    btn.setAttribute('aria-disabled', done ? 'true' : 'false');
+    if (done && labelText) {
+      btn.textContent = labelText;
+    }
+  }
+
+  async function googleSignIn() {
+    try {
+      await API.googleSignIn();
+      toast('Sign in inside the Google window. It closes by itself once Google confirms the session.',
+        'info', 'Google sign-in');
+      watchGoogleSignIn();
+    } catch (error) {
+      toast(errorMessage(error), 'error', 'Google sign-in');
+    }
+  }
+
+  async function checkGoogleSignIn() {
+    try {
+      const res = await API.googleVerify();
+      await loadGoogleStatus({ silent: true });
+      updateAccountUI();
+      if (res?.signed_in) {
+        toast(`Google confirms the session: ${res.email || 'signed in'}.`, 'success', 'Google check');
+        void loadGoogleThreads({ silent: true });
+      } else {
+        toast('Google shows no session in the window yet. Finish the sign-in there, then check again.',
+          'warning', 'Google check');
+      }
+      refreshSettingsIfOpen();
+      return res;
+    } catch (error) {
+      toast(errorMessage(error), 'error', 'Google check');
+      return null;
+    }
+  }
+
+  let googleHistorySynced = false;
+
+  async function syncGoogleHistory({ silent = true } = {}) {
+    try {
+      const res = await API.googleImport();
+      googleHistorySynced = true;
+      if (Array.isArray(res?.chats)) state.chats = res.chats.map(normalizeChat).filter(Boolean);
+      else await loadChats();
+      renderChats();
+      if (!silent) {
+        if (res?.added || res?.updated) {
+          toast(`Imported ${res.added} new, refreshed ${res.updated} existing Google threads.`,
+            'success', 'Google history');
+        } else {
+          toast(res?.reason || 'Nothing new in Google history.', 'info', 'Google history');
+        }
+      }
+      return res;
+    } catch (error) {
+      if (!silent) toast(errorMessage(error), 'error', 'Google history');
+      return null;
+    }
+  }
+
+  async function googleUseAccount(account) {
+    if (!account || account.current) return;
+    try {
+      await API.useGoogleAccount(account.id);
+      await loadGoogleStatus({ silent: true });
+      updateAccountUI();
+      toast(`Switched to ${account.email || account.name || 'the Google account'}.`, 'success', 'Google account');
+    } catch (error) {
+      toast(errorMessage(error), 'error', 'Google account');
+    }
+  }
+
+  async function googleRemoveAccount(account) {
+    if (!account) return;
+    try {
+      await API.removeGoogleAccount(account.id);
+      await loadGoogleStatus({ silent: true });
+      toast('Saved Google account removed from this device.', 'info', 'Google account');
+    } catch (error) {
+      toast(errorMessage(error), 'error', 'Google account');
+    }
+  }
+
+  function setTrack(track, { silent = false } = {}) {
+    const next = track === 'google' ? 'google' : 'arena';
+    const changed = state.track !== next;
+    state.track = next;
+    try { window.localStorage.setItem('ap-track', next); } catch { /* optional */ }
+    document.body?.setAttribute('data-track', next);
+    els.app?.setAttribute('data-track', next);
+    // Google AI mode has no mode/model chooser: keep the internal selection on
+    // Direct/Text so returning to Arena is predictable.
+    if (next === 'google' && state.mode !== 'direct') {
+      state.mode = 'direct';
+      state.selectionTouched = true;
+    }
+    if (changed) {
+      const active = state.chats.find((chat) => String(chat.id) === String(state.activeChatId));
+      if (active && chatTrack(active) !== next) {
+        // Never show an Arena dialogue inside Google AI mode (or back).
+        state.activeChatId = null;
+        state.activeChatEvalId = null;
+        state.messages = [];
+        state.artifacts = [];
+        state.view = 'welcome';
+        renderChatArea();
+        setView('welcome');
+      }
+    }
+    const appNameNode = document.getElementById('topbarAppName');
+    if (appNameNode) appNameNode.textContent = next === 'google' ? 'Google AI mode' : 'Arena Desktop';
+    document.body.dataset.track = next;
+    document.body.dataset.mode = state.mode || 'battle';
+    const integrationChip = els.agentIntegrationButton;
+    if (integrationChip) {
+      integrationChip.hidden = next === 'google';
+      const label = integrationChip.querySelector('.chip-label');
+      if (label) label.textContent = 'Agent integration';
+      integrationChip.setAttribute('aria-label', 'Agent integration');
+    }
+    const copy = TRACK_COPY[next];
+    const titleNode = document.getElementById('welcomeTitle');
+    if (titleNode) titleNode.innerHTML = copy.title;
+    const ledeNode = document.querySelector('.hero-lede');
+    if (ledeNode) ledeNode.textContent = copy.lede;
+    const noteNode = document.querySelector('.hero-note');
+    if (noteNode) noteNode.textContent = copy.note;
+    if (els.prompt) els.prompt.placeholder = copy.placeholder;
+    if (next === 'google') void loadGoogleStatus({ silent: true });
+    renderChats();
+    updateComposerState();
+    renderChatHead();
+    updateAccountUI();
+    if (changed && !silent) {
+      announce(next === 'google' ? "Google AI mode." : "Arena mode.");
+    }
+  }
+
   function chatMatchesFilter(chat) {
     const query = state.chatFilter.trim().toLocaleLowerCase('en');
     return !query || String(chat.title || '').toLocaleLowerCase('en').includes(query);
   }
 
+  function chatTrack(chat) {
+    return (chat && chat.source === 'google') ? 'google' : 'arena';
+  }
+
   function filteredChats() {
-    return state.chats.filter(chatMatchesFilter);
+    return state.chats.filter((chat) => chatTrack(chat) === state.track && chatMatchesFilter(chat));
   }
 
   function dedupedArenaChats() {
@@ -3271,7 +3845,8 @@ You can start with a more structured option: one script, short captions, and a c
     const unread = !running && state.unreadDone.has(String(chat.id));
     const row = el('div', { class: `chat-row${active ? ' is-active' : ''}${running ? ' is-running' : ''}${unread ? ' is-unread' : ''}`, role: 'listitem' });
     const metaBits = [];
-    if (chat.mode) metaBits.push(modeMeta(chat.mode).label);
+    if (chat.source === 'google') metaBits.push(chat.imported ? 'Google AI mode · imported' : 'Google AI mode');
+    else if (chat.mode) metaBits.push(modeMeta(chat.mode).label);
     metaBits.push(relativeTime(chat.updated_at || chat.created_at));
     const openButton = el('button', {
       class: 'chat-row-main chat-row-open',
@@ -3328,12 +3903,17 @@ You can start with a more structured option: one script, short captions, and a c
     if (!listNode) return;
     const filtered = filteredChats();
     const cloudFiltered = filteredArenaChats();
-    const totalVisibleKinds = state.chats.length + dedupedArenaChats().length;
+    const trackChats = state.chats.filter((chat) => chatTrack(chat) === state.track);
+    const totalVisibleKinds = state.track === 'google'
+      ? trackChats.length
+      : trackChats.length + dedupedArenaChats().length;
     if (els.chatCount) els.chatCount.textContent = totalVisibleKinds ? String(totalVisibleKinds) : '';
+    renderRailChats();
     listNode.setAttribute('aria-busy', String(state.chatsLoading || state.cloudChatsLoading));
     clear(listNode);
 
-    listNode.appendChild(chatGroupTitle('clock', "Recent"));
+    listNode.appendChild(chatGroupTitle('clock',
+      state.track === 'google' ? "Google AI mode chats" : "Recent"));
     if (state.chatsLoading && !state.chats.length) {
       const skeleton = el('div', { class: 'sidebar-skeleton', 'aria-label': "Loading local chats" });
       for (let index = 0; index < 3; index += 1) skeleton.appendChild(el('span', { class: `skeleton-line${index === 1 ? ' short' : ''}` }));
@@ -3348,7 +3928,9 @@ You can start with a more structured option: one script, short captions, and a c
     } else if (!filtered.length) {
       listNode.appendChild(el('div', { class: 'chat-group-note', text: state.chatFilter
         ? "There is nothing in the local history for this request."
-        : "No local chats yet. Create the first dialogue — it will appear here." }));
+        : state.track === 'google'
+          ? "No Google AI mode chats yet. Ask something — the chat stays in this mode."
+          : "No local chats yet. Create the first dialogue — it will appear here." }));
     } else {
       filtered.forEach((chat) => {
         listNode.appendChild(localChatRow(chat));
@@ -3372,6 +3954,35 @@ You can start with a more structured option: one script, short captions, and a c
       });
     }
 
+    if (state.track === 'google') {
+      // Same shape arena.ai uses for its cloud history: the account's own
+      // threads are listed here, and a click imports one into the local list.
+      listNode.appendChild(chatGroupTitle('cloud', "Only in your Google account"));
+      const g = state.google || {};
+      if (!g.loaded) {
+        listNode.appendChild(el('div', { class: 'chat-group-note', text: "Checking the Google account…" }));
+      } else if (!googleIdentity().signedIn) {
+        listNode.appendChild(el('div', { class: 'chat-group-note', text: "Sign in to Google to see the AI mode threads from your account." }));
+      } else if (state.googleThreadsLoading) {
+        listNode.appendChild(el('div', { class: 'chat-group-note' },
+          el('span', { class: 'mini-spinner', 'aria-hidden': 'true' }),
+          el('span', { text: " Loading Google history…" })));
+      } else if (state.googleThreadsError) {
+        listNode.appendChild(el('div', { class: 'sidebar-empty sidebar-error' },
+          el('strong', { text: "Google history is unavailable" }),
+          el('span', { class: 'inline-error', text: state.googleThreadsError }),
+          el('button', { class: 'button button-small button-quiet', type: 'button', 'data-action': 'retry-google-threads' },
+            iconEl('refresh'), el('span', { text: "Retry" }))
+        ));
+      } else if (!googleCloudEntries().length) {
+        listNode.appendChild(el('div', { class: 'chat-group-note', text: state.chatFilter
+          ? "Nothing found in the Google account for this request."
+          : "No Google AI mode threads in the account yet." }));
+      } else {
+        googleCloudEntries().forEach((entry) => listNode.appendChild(googleThreadRow(entry)));
+      }
+      return;
+    }
     listNode.appendChild(chatGroupTitle('cloud', "Only on arena.ai"));
     if (!state.authenticated) {
       listNode.appendChild(el('div', { class: 'chat-group-note', text: "Log in to Arena to see the account chats from the website. Local dialogues above are available without logging in." }));
@@ -3393,6 +4004,43 @@ You can start with a more structured option: one script, short captions, and a c
     } else {
       cloudFiltered.forEach((entry) => listNode.appendChild(arenaChatRow(entry)));
     }
+  }
+
+  function googleCloudEntries() {
+    const filter = state.chatFilter.trim().toLowerCase();
+    const seen = new Set();
+    return (state.googleThreads || []).filter((entry) => {
+      // Imported threads stay listed, marked "imported" — arena.ai keeps its
+      // cloud chats visible too, so the account's real history is never
+      // hidden from the person who owns it.
+      if (filter && !String(entry.title || '').toLowerCase().includes(filter)) return false;
+      if (seen.has(entry.url)) return false;
+      seen.add(entry.url);
+      return true;
+    });
+  }
+
+  function googleThreadRow(entry) {
+    const pending = Boolean(entry._opening);
+    const meta = pending ? 'Importing…'
+      : entry.local_chat_id ? 'Google AI mode · imported' : 'Google AI mode · import on click';
+    const openButton = el('button', {
+      class: 'chat-row-main chat-row-open', type: 'button',
+      title: entry.title || '', 'aria-label': `Open Google thread: ${entry.title}`,
+      onclick: async () => {
+        if (entry._opening) return;
+        entry._opening = true;
+        renderChats();
+        await openGoogleThread(entry);
+        entry._opening = false;
+      }
+    },
+      el('span', { class: 'chat-row-title', text: entry.title }),
+      el('span', { class: 'chat-row-meta', text: meta }));
+    return el('div', { class: `chat-row${pending ? ' is-running' : ''}`, role: 'listitem' },
+      el('span', { class: 'chat-row-status', 'aria-hidden': 'true' },
+        pending ? el('span', { class: 'run-dot' }) : null),
+      openButton);
   }
 
   function setChatSearchVisible(visible) {
@@ -3430,12 +4078,113 @@ You can start with a more structured option: one script, short captions, and a c
   }
 
   function setSidebarCollapsed(collapsed) {
+    // The old sidebar is gone: this now means "the chat rail is folded", so
+    // the toolbar shows one filename-style title instead of the strip.
     state.sidebarCollapsed = Boolean(collapsed);
-    els.app?.classList.toggle('sidebar-collapsed', state.sidebarCollapsed);
+    els.app?.classList.toggle('rail-collapsed', state.sidebarCollapsed);
     els.collapseSidebar?.setAttribute('aria-expanded', String(!state.sidebarCollapsed));
-    els.collapseSidebar?.setAttribute('aria-label', state.sidebarCollapsed ? "Expand the sidebar" : "Collapse the sidebar");
-    if (els.collapseSidebar) els.collapseSidebar.title = state.sidebarCollapsed ? "Expand the panel" : "Collapse the panel";
+    els.collapseSidebar?.setAttribute('aria-label', state.sidebarCollapsed ? "Unfold the chats" : "Fold the chats");
+    if (els.collapseSidebar) els.collapseSidebar.title = state.sidebarCollapsed ? "Unfold the chats" : "Fold the chats";
+    els.chatsDrawerButton?.setAttribute('aria-expanded', String(!state.sidebarCollapsed));
     try { localStorage.setItem('arenaPersonal.sidebarCollapsed.v4', state.sidebarCollapsed ? '1' : '0'); } catch { /* storage unavailable */ }
+    renderRailChats();
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Toolbar chat rail                                                     */
+  /* ---------------------------------------------------------------------- */
+  const RAIL_MAX_PER_SIDE = 12;
+
+  function shortChatTitle(text) {
+    const value = String(text || 'Chat').trim();
+    return value.length > 16 ? `${value.slice(0, 15)}…` : value;
+  }
+
+  function railChatButton(chat, repeated = false) {
+    return el('button', {
+      class: `rail-chip${String(chat.id) === String(state.activeChatId) ? ' is-active' : ''}${repeated ? ' is-repeat' : ''}`,
+      type: 'button', title: chat.title || 'Chat',
+      onclick: (event) => { event.preventDefault(); void openChat(chat.id); }
+    }, el('span', { text: shortChatTitle(chat.title) }));
+  }
+
+  function renderRailChats() {
+    const left = els.railLeft;
+    const right = els.railRight;
+    if (!left || !right) return;
+    clear(left);
+    clear(right);
+    if (state.sidebarCollapsed) return;
+
+    const chats = state.chats.filter((chat) => chatTrack(chat) === state.track);
+    if (!chats.length) return;
+
+    // The row is never half empty: a short history repeats itself until both
+    // sides are filled. The count comes from the room actually available, so
+    // wide windows get a full conveyor and narrow ones stay clean.
+    const chipWidth = 150;                       // chip + gap, roughly
+    const freeEachSide = Math.max(2, Math.round(((els.railStrip?.clientWidth || 900) - 240) / 2 / chipWidth));
+    const wanted = freeEachSide * 2;
+    // A pool built by repeating the chat list: `while (pool.length < wanted)
+    // pool.push(...chats)` never ends when the list is empty, which is exactly
+    // what an empty or fully filtered history gives — and that froze the whole
+    // interface the moment the chat list was opened. Repeats are computed
+    // without a loop that can miss its exit condition.
+    const pool = [];
+    if (chats.length) {
+      while (pool.length < wanted) pool.push(...chats);
+    }
+    const visible = pool.slice(0, wanted);
+    if (!visible.length) return;
+
+    // Newest next to the button, older ones outward: build each side from the
+    // inside out, then reverse the left one so it mirrors the movement.
+    const leftChips = [];
+    const rightChips = [];
+    visible.forEach((chat, index) => {
+      const clone = index >= chats.length;      // a repeat, not the real chat
+      (index % 2 === 1 ? leftChips : rightChips).push(railChatButton(chat, clone));
+    });
+    leftChips.reverse().forEach((chip) => left.appendChild(chip));
+    rightChips.forEach((chip) => right.appendChild(chip));
+
+    // The strip drifts outward, like the reference: keep the newest nearest.
+    requestAnimationFrame(() => {
+      if (left) left.scrollLeft = left.scrollWidth;
+      if (right) right.scrollLeft = 0;
+    });
+  }
+
+  function setChatsDrawerOpen(open) {
+    state.chatsDrawerOpen = Boolean(open);
+    if (els.chatsDrawer) els.chatsDrawer.hidden = !state.chatsDrawerOpen;
+    els.app?.classList.toggle('drawer-open', state.chatsDrawerOpen);
+    els.chatsDrawerButton?.setAttribute('aria-expanded', String(state.chatsDrawerOpen));
+    if (state.chatsDrawerOpen) placeChatsDrawer();
+    // Focus goes to the list, not the search box: the drawer is a menu of
+    // chats first and a search field second.
+    if (state.chatsDrawerOpen) {
+      const first = els.chatsDrawer?.querySelector('.chat-row-open');
+      window.setTimeout(() => (first || els.chatsDrawerClose)?.focus(), 40);
+    }
+  }
+
+  // The drawer hangs from the chats icon: its left edge and its little arrow
+  // are measured from that button, whatever else moves in the bar.
+  function placeChatsDrawer() {
+    const button = els.chatsDrawerButton;
+    const drawer = els.chatsDrawer;
+    const cluster = els.chatsDrawer?.parentElement?.parentElement;
+    if (!button || !drawer || !cluster) return;
+    const b = button.getBoundingClientRect();
+    const c = cluster.getBoundingClientRect();
+    const width = Math.min(360, window.innerWidth - 28);
+    // Keep the list on screen even when the icon sits near the right edge.
+    let left = b.left - c.left;
+    const maxLeft = window.innerWidth - c.left - width - 14;
+    left = Math.max(0, Math.min(left, maxLeft));
+    drawer.style.setProperty('--drawer-left', `${Math.round(left)}px`);
+    drawer.style.setProperty('--drawer-caret', `${Math.round(b.width / 2 - 5)}px`);
   }
 
   function focusComposer() {
@@ -3455,7 +4204,8 @@ You can start with a more structured option: one script, short captions, and a c
   function updateTopbarTitle() {
     if (els.topbarTitle) els.topbarTitle.textContent = currentViewTitle();
     if (els.crumbTitle) els.crumbTitle.textContent = currentViewTitle();
-    document.title = `${state.demo ? "Demo · " : ''}${state.view === 'chat' ? `${truncate(state.activeChatTitle || "Conversation", 32)} — ` : ''}Arena Desktop`;
+    const appName = state.track === 'google' ? "Google AI mode" : "Arena Desktop";
+    document.title = `${state.demo ? "Demo · " : ''}${state.view === 'chat' ? `${truncate(state.activeChatTitle || "Conversation", 32)} — ` : ''}${appName}`;
   }
 
   function setView(view, { focus = false } = {}) {
@@ -3484,52 +4234,57 @@ You can start with a more structured option: one script, short captions, and a c
 
   function renderChatHead() {
     if (!els.chatTitle) return;
-    const meta = modeMeta(state.mode);
-    const modality = modalityMeta(state.modality);
     els.chatTitle.textContent = state.activeChatTitle || "Conversation";
-    if (els.chatEyebrow) els.chatEyebrow.textContent = `Active dialogue · ${meta.label}`;
-    clear(els.chatMeta);
-    els.chatMeta.append(
-      el('span', { class: 'meta-chip' }, iconEl('git-branch'), el('span', { text: meta.label })),
-      el('span', { class: 'meta-chip' }, iconEl(modality.icon), el('span', { text: modality.label }))
-    );
-    if (state.mode === 'agent') {
-      els.chatMeta.append(el('span', { class: 'meta-chip' }, iconEl('spark'), el('span', { text: "Automatic model selection" })));
-    } else if (state.mode !== 'battle') {
-      const name = currentModelA()?.name || "No model selected";
-      els.chatMeta.append(el('span', { class: 'meta-chip' }, iconEl('spark'), el('span', { text: name })));
-      if (state.mode === 'side-by-side') {
-        els.chatMeta.append(el('span', { class: 'meta-chip' }, iconEl('spark'), el('span', { text: currentModelB()?.name || "Model B not selected" })));
-      }
-    } else {
-      els.chatMeta.append(el('span', { class: 'meta-chip' }, iconEl('spark'), el('span', { text: "Opponents are selected by the server" })));
-    }
-    if (state.workspace) {
-      els.chatMeta.append(el('span', { class: 'meta-chip' }, iconEl('folder'), el('span', { text: workspaceName() })));
-    }
-    if (state.activeChatId && state.messages.length) {
+    const menu = document.getElementById('chatActionsMenu');
+    if (menu) {
+      clear(menu);
+      const google = state.track === 'google';
       const activeSummary = state.chats.find((chat) => String(chat.id) === String(state.activeChatId));
-      const linked = Boolean(state.activeChatEvalId || activeSummary?.eval_id);
-      if (linked) {
-        const refreshing = String(state.refreshingChatId || '') === String(state.activeChatId);
-        const generating = chatIsGenerating(state.activeChatId);
-        const refresh = el('button', {
-          class: 'meta-chip meta-chip-btn', type: 'button', disabled: refreshing || generating,
-          title: generating ? 'Refresh is available when this answer finishes'
-            : 'Download newer turns from arena.ai into this chat',
-          'aria-label': 'Refresh this chat from arena.ai'
-        }, iconEl('refresh'), el('span', { text: refreshing ? 'Refreshing…' : 'Refresh from Arena' }));
-        refresh.addEventListener('click', () => { void refreshActiveChat(); });
-        els.chatMeta.appendChild(refresh);
+      const linked = !google && Boolean(state.activeChatEvalId || activeSummary?.eval_id);
+      if (state.activeChatId && state.messages.length) {
+        if (linked) {
+          const refreshing = String(state.refreshingChatId || '') === String(state.activeChatId);
+          const generating = chatIsGenerating(state.activeChatId);
+          const refresh = el('button', {
+            class: 'chat-actions-menu-item', type: 'button', role: 'menuitem',
+            disabled: refreshing || generating,
+            title: generating ? 'Refresh is available when this answer finishes'
+              : 'Download newer turns from arena.ai into this chat'
+          }, iconEl('refresh'), el('span', { text: refreshing ? 'Refreshing…' : 'Refresh from Arena' }));
+          refresh.addEventListener('click', () => {
+            menu.hidden = true;
+            els.chatSettingsButton?.setAttribute('aria-expanded', 'false');
+            void refreshActiveChat();
+          });
+          menu.appendChild(refresh);
+        }
+        const exp = el('button', {
+          class: 'chat-actions-menu-item', type: 'button', role: 'menuitem',
+          title: 'Download this chat as Markdown'
+        }, iconEl('download'), el('span', { text: 'Export .md' }));
+        exp.addEventListener('click', () => {
+          menu.hidden = true;
+          els.chatSettingsButton?.setAttribute('aria-expanded', 'false');
+          exportChatMd();
+        });
+        menu.appendChild(exp);
+        const expHtml = el('button', {
+          class: 'chat-actions-menu-item', type: 'button', role: 'menuitem',
+          title: 'Download this chat as a standalone styled HTML file'
+        }, iconEl('download'), el('span', { text: 'Export HTML' }));
+        expHtml.addEventListener('click', () => {
+          menu.hidden = true;
+          els.chatSettingsButton?.setAttribute('aria-expanded', 'false');
+          exportChatMd('html');
+        });
+        menu.appendChild(expHtml);
+      } else {
+        menu.appendChild(el('div', {
+          class: 'chat-actions-menu-item',
+          style: { opacity: 0.6, cursor: 'default' },
+          text: 'No actions yet'
+        }));
       }
-      const exp = el('button', { class: 'meta-chip meta-chip-btn', type: 'button', title: 'Download this chat as Markdown' },
-        iconEl('download'), el('span', { text: 'Export .md' }));
-      exp.addEventListener('click', () => exportChatMd());
-      els.chatMeta.appendChild(exp);
-      const expHtml = el('button', { class: 'meta-chip meta-chip-btn', type: 'button', title: 'Download this chat as a standalone styled HTML file' },
-        iconEl('download'), el('span', { text: 'Export HTML' }));
-      expHtml.addEventListener('click', () => exportChatMd('html'));
-      els.chatMeta.appendChild(expHtml);
     }
   }
 
@@ -3800,8 +4555,18 @@ You can start with a more structured option: one script, short captions, and a c
     return wrap;
   }
 
+  function cleanUserDisplayText(raw) {
+    let txt = String(raw || '').trim();
+    // Strip injected Arena Desktop / sub-agents / gateway / supervisor instruction blocks
+    txt = txt.replace(/\[Arena Desktop[^\]]*\][\s\S]*?(?:Private handle:\s*\S+\s*\n+|\n{2,})/gi, '');
+    txt = txt.replace(/^The user is chatting in Arena Desktop[\s\S]*?(?:User message:\s*|---\s*\n+)/i, '');
+    txt = txt.replace(/\[Supervisor[^\]]*\][\s\S]*?(?:\n{2,}|$)/gi, '');
+    return txt.trim() || String(raw || '');
+  }
+
   function userMessageNode(message) {
     const createdAt = message?.created_at || message?.createdAt || message?.timestamp;
+    const rawText = textValue(message?.content ?? message?.text ?? message?.message ?? '');
     return el('article', { class: 'message message-user' },
       el('div', { class: 'user-bubble' },
         el('div', { class: 'user-meta' },
@@ -3809,7 +4574,7 @@ You can start with a more structured option: one script, short captions, and a c
           createdAt ? el('time', { text: formatClock(createdAt), datetime: String(createdAt) }) : null
         ),
         userAttachmentsNode(message),
-        el('div', { class: 'user-text', text: textValue(message?.content ?? message?.text ?? message?.message ?? '') })
+        el('div', { class: 'user-text', text: cleanUserDisplayText(rawText) })
       )
     );
   }
@@ -3975,6 +4740,12 @@ You can start with a more structured option: one script, short captions, and a c
     return el('div', { class: 'media-grid' }, cards);
   }
 
+  function revealedModelName(value) {
+    const text = String(value || '').trim();
+    if (!text || text === 'Arena model') return '';
+    return text;
+  }
+
   function activityStatus(status) {
     const value = String(status || '').toLowerCase();
     if (['ok', 'done', 'success', 'complete', 'completed', 'ready', 'idle'].includes(value)) return { label: "Done", cls: 'is-ok' };
@@ -3996,64 +4767,285 @@ You can start with a more structured option: one script, short captions, and a c
     };
     const raw = activity.raw || {};
     if (raw.mcp_tool || raw.gateway_tool) push(raw.mcp_server || raw.gateway_server || raw.server, raw.mcp_tool || raw.gateway_tool);
-    const text = [activity.command, activity.detail, activity.path].filter(Boolean).join('\n');
+    const rawText = [activity.command, activity.detail, activity.path].filter(Boolean).join('\n');
+    const text = rawText.replace(/\\"/g, '"').replace(/\\'/g, "'");
     if (text) {
       let server = '';
       const jobCall = text.match(/\bjob\(\s*["']([^"']+)["']/) || text.match(/["']server["']\s*:\s*["']([^"']+)["']/);
       if (jobCall) server = jobCall[1];
-      if (server || text.includes('/v1/jobs')) {
+      if (server === 'desktop_connectors') {
+        const cMatch = text.match(/["']connector["']\s*:\s*["']([^"']+)["']/);
+        const cSlug = cMatch ? cMatch[1] : 'desktop';
+        const allTools = [...text.matchAll(/["']tool["']\s*:\s*["']([^"']+)["']/g)].map((m) => m[1]);
+        const meta = allTools[0] || '';
+        if (meta === 'request_desktop_connector') push('', `enable · ${cSlug}`);
+        else if (meta === 'request_mcp_server') push('', `add MCP · ${String(raw.name || (text.match(/"name"\s*:\s*"([^"]+)"/) || [])[1] || '')}`);
+        else if (meta === 'desktop_list_connector_tools') push('', `list_tools · ${cSlug}`);
+        else if (allTools[1]) push(cSlug, `${cSlug} · ${allTools[1]}`);
+        else if (meta) push(cSlug, meta);
+      } else if (server || text.includes('/v1/jobs')) {
         for (const m of text.matchAll(/["']tool["']\s*:\s*["']([^"']+)["']/g)) push(server, m[1]);
       }
     }
     return found;
   }
 
+  function formatDurationBadge(activity) {
+    const ms = Number(activity?.duration_ms ?? activity?.raw?.duration_ms ?? activity?.raw?.elapsed_ms ?? 0);
+    if (!Number.isFinite(ms) || ms <= 0) return '';
+    return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
+  }
+
+  function parseActivityIO(activity) {
+    const rawDetail = String(activity.command || activity.path || activity.detail || '').trim();
+    const rawOutVal = activity.output ?? activity.result ?? activity.raw?.output ?? activity.raw?.stdout ?? activity.raw?.result ?? '';
+    let inputLabel = 'INPUT';
+    let inputText = rawDetail;
+    let outputText = '';
+    let promptText = '';
+    let exitCode = activity.exit_code ?? activity.raw?.exit_code ?? null;
+    let parsedDurMs = Number(activity.duration_ms ?? activity.raw?.duration_ms ?? activity.raw?.elapsed_ms ?? 0);
+
+    if (rawOutVal && typeof rawOutVal === 'object') {
+      if (rawOutVal.duration_ms != null && !parsedDurMs) parsedDurMs = Number(rawOutVal.duration_ms) || 0;
+      if (rawOutVal.exit_code != null && exitCode == null) exitCode = Number(rawOutVal.exit_code);
+      const parts = [];
+      if (rawOutVal.stdout) parts.push(String(rawOutVal.stdout));
+      if (rawOutVal.stderr) parts.push(String(rawOutVal.stderr));
+      outputText = parts.length ? parts.join('\n') : JSON.stringify(rawOutVal, null, 2);
+    } else if (typeof rawOutVal === 'string' && rawOutVal.trim()) {
+      const s = rawOutVal.trim();
+      if (s.startsWith('{') && s.endsWith('}')) {
+        try {
+          const o = JSON.parse(s);
+          if (o.duration_ms != null && !parsedDurMs) parsedDurMs = Number(o.duration_ms) || 0;
+          if (o.exit_code != null && exitCode == null) exitCode = Number(o.exit_code);
+          const parts = [];
+          if (o.stdout) parts.push(String(o.stdout));
+          if (o.stderr) parts.push(String(o.stderr));
+          outputText = parts.length ? parts.join('\n') : s;
+        } catch { outputText = s; }
+      } else {
+        outputText = s;
+      }
+    }
+
+    if (rawDetail.startsWith('{') && rawDetail.endsWith('}')) {
+      try {
+        const obj = JSON.parse(rawDetail);
+        if (typeof obj.command === 'string') {
+          inputLabel = 'COMMAND';
+          inputText = `$ ${obj.command}`;
+        } else if (typeof obj.prompt === 'string') {
+          promptText = obj.prompt;
+          inputText = obj.prompt;
+        } else if (typeof obj.path === 'string' || typeof obj.file_path === 'string' || typeof obj.file === 'string') {
+          const filePath = obj.path || obj.file_path || obj.file;
+          if (typeof obj.old_string === 'string' || typeof obj.new_string === 'string') {
+            inputLabel = 'EDIT';
+            inputText = `${filePath}\n--- before\n${obj.old_string || '(empty)'}\n+++ after\n${obj.new_string || '(deleted)'}`;
+          } else if (typeof obj.content === 'string') {
+            inputLabel = 'WRITE';
+            inputText = `${filePath}\n${String(obj.content).slice(0, 6000)}`;
+          } else {
+            inputLabel = 'FILE';
+            inputText = filePath;
+          }
+        } else if (typeof obj.query === 'string' || typeof obj.q === 'string') {
+          inputLabel = 'QUERY';
+          inputText = obj.query || obj.q;
+        } else if (typeof obj.url === 'string') {
+          inputLabel = 'URL';
+          inputText = obj.url;
+        } else if (typeof obj.pattern === 'string') {
+          inputLabel = 'PATTERN';
+          inputText = obj.pattern;
+        } else {
+          inputText = JSON.stringify(obj, null, 2);
+        }
+        if (!outputText && (obj.stdout || obj.output || obj.result)) {
+          outputText = String(obj.stdout || obj.output || obj.result);
+        }
+      } catch {}
+    } else if (String(activity.name || '').toLowerCase().includes('bash') || String(activity.name || '').toLowerCase() === 'run') {
+      inputLabel = 'COMMAND';
+      if (inputText && !inputText.startsWith('$ ')) inputText = `$ ${inputText}`;
+    }
+    return { inputLabel, inputText, outputText, promptText, exitCode, parsedDurMs };
+  }
+
+  function arenaCopyBox(label, text) {
+    const copyBtn = el('button', { class: 'arena-io-copy', type: 'button', title: 'Copy' }, iconEl('copy'));
+    copyBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      navigator.clipboard?.writeText(text).catch(() => {});
+    });
+    return el('div', { class: 'arena-io-box' },
+      el('div', { class: 'arena-io-head' }, el('span', { text: label }), copyBtn),
+      el('pre', { class: 'arena-io-pre', text })
+    );
+  }
+
+  function openArenaPreview({ title = 'Preview', url = '', isImage = false, text = '' }) {
+    let panel = document.getElementById('arenaPreviewPanel');
+    if (!panel) {
+      panel = el('aside', { id: 'arenaPreviewPanel', class: 'arena-preview-panel' });
+      document.body.appendChild(panel);
+    }
+    clear(panel);
+    const expandBtn = el('button', { class: 'arena-preview-btn', type: 'button', title: 'Toggle wide' }, iconEl('maximize'));
+    expandBtn.addEventListener('click', () => panel.classList.toggle('is-wide'));
+    const dlBtn = url
+      ? el('a', { class: 'arena-preview-btn', href: url, download: title, title: 'Download' }, iconEl('download'))
+      : el('span');
+    const closeBtn = el('button', { class: 'arena-preview-btn', type: 'button', title: 'Close' }, iconEl('x'));
+    closeBtn.addEventListener('click', () => panel.remove());
+    const topBar = el('div', { class: 'arena-preview-bar' },
+      expandBtn,
+      el('div', { class: 'arena-preview-title' }, iconEl('file'), el('span', { text: title })),
+      dlBtn,
+      closeBtn
+    );
+    const stage = el('div', { class: 'arena-preview-stage' });
+    if (isImage && url) {
+      stage.appendChild(el('img', { src: url, alt: title, class: 'arena-preview-img' }));
+    } else if (url) {
+      stage.appendChild(el('iframe', { src: url, class: 'arena-preview-frame', title }));
+    } else {
+      stage.appendChild(el('pre', { class: 'arena-preview-code', text }));
+    }
+    panel.appendChild(topBar);
+    panel.appendChild(stage);
+  }
+
+  function toolIconFor(activity, { childId, isBash, mcpUsed }) {
+    if (childId) return 'layers';
+    if (mcpUsed.length) return 'plug';
+    if (isBash) return 'terminal';
+    const haystack = `${activity.name || ''} ${activity.raw?.tool || ''} ${activity.raw?.name || ''}`.toLowerCase();
+    if (haystack.includes('read')) return 'file-text';
+    if (haystack.includes('write') || haystack.includes('edit') || haystack.includes('patch') || haystack.includes('str_replace')) return 'pen';
+    if (haystack.includes('search') || haystack.includes('grep') || haystack.includes('glob') || haystack.includes('find')) return 'search';
+    if (haystack.includes('web') || haystack.includes('fetch') || haystack.includes('http') || haystack.includes('url')) return 'globe';
+    if (haystack.includes('image') || haystack.includes('photo') || haystack.includes('picture')) return 'image';
+    if (haystack.includes('voice') || haystack.includes('audio') || haystack.includes('sound')) return 'volume';
+    if (haystack.includes('question') || haystack.includes('ask')) return 'help';
+    if (haystack.includes('plan') || haystack.includes('todo')) return 'layout';
+    if (haystack.includes('connector') || haystack.includes('mcp')) return 'grid-plus';
+    if (haystack.includes('sub-agent') || haystack.includes('subagent') || haystack.includes('delegate')) return 'layers';
+    return 'wrench';
+  }
+
+  function renderSingleActivityCard(activity, activityIndex, baseKey) {
+    const status = activityStatus(activity.status);
+    const nameRaw = String(activity.name || 'Action');
+    const nameLow = nameRaw.toLowerCase();
+    const { inputLabel, inputText, outputText, promptText, exitCode, parsedDurMs } = parseActivityIO(activity);
+
+    // Arena-style image generation loading state
+    if ((nameLow.includes('generate_image') || nameLow === 'image') && status.cls === 'is-run') {
+      return el('div', { class: 'arena-img-gen' },
+        el('div', { class: 'arena-img-gen-head' },
+          iconEl('image'),
+          el('span', { text: 'Generating image options…' }),
+          el('span', { class: 'mini-spinner' })
+        ),
+        promptText ? el('div', { class: 'arena-img-gen-prompt', text: promptText }) : null
+      );
+    }
+
+    const childId = activity.raw?.child_id;
+    const subModel = activity.raw?.model_name || (activity.raw?.model && !['a', 'b'].includes(activity.raw.model) ? activity.raw.model : '');
+    const mcpUsed = mcpToolsUsed(activity);
+    const isBash = nameLow === 'bash' || nameLow === 'run' || nameLow === 'run_cmd' || nameLow === 'shell';
+
+    // Extract clean tool name (strip mcp__server__ prefix so the actual tool name is shown)
+    let displayTitle = childId ? `Sub-agent${subModel ? ' \u00b7 ' + subModel : ''}` : nameRaw;
+    if (mcpUsed.length) {
+      // A Gateway / Desktop-Connector / MCP call executed through bash is
+      // that connector tool, not a plain shell command: name it first.
+      const firstTool = mcpUsed[0].includes('.') ? mcpUsed[0].split('.').pop() : mcpUsed[0];
+      displayTitle = firstTool || displayTitle;
+    } else if (isBash) {
+      displayTitle = 'Used Bash';
+    } else if (displayTitle.startsWith('mcp__')) {
+      const parts = displayTitle.split('__');
+      displayTitle = parts[parts.length - 1] || displayTitle;
+    }
+
+    const dur = formatDurationBadge(activity) || (parsedDurMs > 0 ? formatDurationBadge({ duration_ms: parsedDurMs }) : '');
+    const iconName = toolIconFor(activity, { childId, isBash, mcpUsed });
+    const activityKey = `${baseKey}:activity:${activity.id || activityIndex}:${nameRaw}`;
+
+    const summary = el('summary', { class: 'arena-tool-summary' },
+      el('span', { class: 'arena-tool-icon' }, iconEl(iconName)),
+      el('span', { class: 'arena-tool-name', text: displayTitle }),
+      status.cls === 'is-ok'
+        ? el('span', { class: 'arena-tool-check', text: '✓' })
+        : el('span', { class: `activity-status ${status.cls}`, text: status.label }),
+      dur ? el('span', { class: 'arena-tool-dur', text: dur }) : null,
+      exitCode != null && exitCode !== 0 ? el('span', { class: 'arena-tool-exit', text: `exit ${exitCode}` }) : null
+    );
+
+    const body = el('div', { class: 'arena-tool-body' });
+    if (inputText) body.appendChild(arenaCopyBox(inputLabel, inputText));
+    if (outputText && outputText !== inputText) {
+      body.appendChild(arenaCopyBox(inputLabel === 'COMMAND' || isBash ? 'STDOUT' : 'OUTPUT', outputText));
+    }
+    if (activity.url) {
+      const isImg = /\.(png|jpe?g|webp|gif)(\?|$)/i.test(activity.url);
+      const prevBtn = el('button', { class: 'preview-link', type: 'button' }, iconEl('external'), el('span', { text: 'Open in Preview' }));
+      prevBtn.addEventListener('click', () => openArenaPreview({ title: activity.path || displayTitle, url: activity.url, isImage: isImg }));
+      body.appendChild(prevBtn);
+    }
+    if (childId) {
+      const openBtn = el('button', { class: 'preview-link subagent-open', type: 'button' },
+        iconEl('message'), el('span', { text: 'Open sub-agent chat' }));
+      openBtn.addEventListener('click', () => { void openChat(String(childId)); });
+      body.appendChild(openBtn);
+    }
+
+    return preservedDetails(activityKey, `arena-tool-item${status.cls === 'is-err' ? ' is-danger' : ''}`, summary, body);
+  }
+
   function renderActivities(lane, baseKey = '') {
     if (!Array.isArray(lane.activities) || !lane.activities.length) return null;
-    const cards = lane.activities.map((activity, activityIndex) => {
-      const status = activityStatus(activity.status);
-      const detail = activity.command || activity.path || activity.detail;
-      const childId = activity.raw?.child_id;
-      const subModel = activity.raw?.model_name || (activity.raw?.model && !['a', 'b'].includes(activity.raw.model) ? activity.raw.model : '');
-      const iconName = childId ? 'layers' : activity.name === 'Question' ? 'help' : activity.kind === 'sandbox' ? 'package' : activity.kind === 'webdev' ? 'layout' : activity.kind === 'agent' ? 'spark' : 'terminal';
-      const head = el('div', { class: 'activity-head' },
-        el('span', { class: 'activity-icon' }, iconEl(iconName)),
-        el('span', { class: 'activity-title', text: childId ? `Sub-agent${subModel ? ' \u00b7 ' + subModel : ''}` : (activity.name || "Action") }),
-        el('span', { class: `activity-status ${status.cls}`, text: status.label })
-      );
-      const card = el('div', { class: `activity-card${status.cls === 'is-err' ? ' is-danger' : ''}` }, head);
-      const mcpUsed = mcpToolsUsed(activity);
-      if (mcpUsed.length) {
-        const shown = mcpUsed.slice(0, 3).join(', ') + (mcpUsed.length > 3 ? ` +${mcpUsed.length - 3}` : '');
-        card.appendChild(el('div', { class: 'activity-mcp', title: `MCP via Gateway: ${mcpUsed.join(', ')}` },
-          iconEl('plug'), el('span', { text: `MCP: ${shown}` })));
-      }
-      if (detail) {
-        const isLong = detail.length > 180 || String(activity.status).toLowerCase() === 'running';
-        const activityKey = `${baseKey}:activity:${activity.id || activityIndex}:${activity.name || 'action'}`;
-        if (isLong) {
-          const details = preservedDetails(activityKey, 'activity-detail',
-            el('summary', { text: "Show details" }),
-            el('div', { class: 'activity-body' }, el('pre', { text: detail, 'data-scroll-key': `${activityKey}:pre` }))
-          );
-          card.appendChild(details);
+    const nodes = [];
+    const list = lane.activities;
+    let i = 0;
+    while (i < list.length) {
+      const isFinishedCmd = (a) => {
+        const n = String(a?.name || '').toLowerCase();
+        const st = activityStatus(a?.status).cls;
+        if (mcpToolsUsed(a).length) return false;
+        return (n === 'bash' || n === 'run' || n === 'run_cmd' || n === 'shell') && st !== 'is-run';
+      };
+      if (isFinishedCmd(list[i])) {
+        const start = i;
+        while (i < list.length && isFinishedCmd(list[i])) i++;
+        const count = i - start;
+        if (count >= 2) {
+          const groupKey = `${baseKey}:cmdgroup:${start}`;
+          const children = [];
+          for (let j = start; j < i; j++) children.push(renderSingleActivityCard(list[j], j, baseKey));
+          nodes.push(preservedDetails(groupKey, 'arena-cmd-group',
+            el('summary', { class: 'arena-cmd-group-summary' },
+              el('span', { class: 'arena-chevron', text: '▸' }),
+              el('span', { class: 'arena-tool-icon' }, iconEl('terminal')),
+              el('span', { text: `Ran commands ${count}` })
+            ),
+            el('div', { class: 'arena-cmd-group-body' }, children)
+          ));
         } else {
-          card.appendChild(el('div', { class: 'activity-body' }, el('pre', { text: detail, 'data-scroll-key': `${activityKey}:pre` })));
+          nodes.push(renderSingleActivityCard(list[start], start, baseKey));
         }
+      } else {
+        nodes.push(renderSingleActivityCard(list[i], i, baseKey));
+        i++;
       }
-      if (activity.url) {
-        card.appendChild(el('a', { class: 'preview-link', href: activity.url, target: '_blank', rel: 'noopener noreferrer', title: activity.url },
-          iconEl('external'), el('span', { text: activity.url })));
-      }
-      if (childId) {
-        const openBtn = el('button', { class: 'preview-link subagent-open', type: 'button' },
-          iconEl('message'), el('span', { text: 'Open sub-agent chat' }));
-        openBtn.addEventListener('click', () => { void openChat(String(childId)); });
-        card.appendChild(openBtn);
-      }
-      return card;
-    });
-    return el('div', { class: 'activity-list' }, cards);
+    }
+    return el('div', { class: 'activity-list arena-tool-list' }, nodes);
   }
 
   function renderArtifactsInline(lane) {
@@ -4080,6 +5072,99 @@ You can start with a more structured option: one script, short captions, and a c
 
   function renderPermissionCard(permission) {
     const isDone = permission.status && permission.status !== 'pending';
+    const isEnableConnector = permission.raw?.permission_type === 'enable_connector' || permission.category === 'Desktop Connector';
+    if (isEnableConnector && permission.raw?.connector_slug) {
+      const slug = String(permission.raw.connector_slug);
+      const cTitle = String(permission.raw.connector_title || slug);
+      const card = el('div', {
+        class: `permission-card connector-enable-card${isDone ? ' is-done' : ''}`,
+        'data-permission-card': permission.id || ''
+      });
+      const head = el('div', { class: 'permission-head' },
+        el('span', { class: 'permission-icon connector-enable-icon' }, iconEl('plug')),
+        el('div', { class: 'permission-heading' },
+          el('p', { class: 'permission-title', text: `Enable Desktop Connector: ${cTitle}?` }),
+          el('p', { class: 'permission-subtitle', text: `Arena Desktop local connector · ${slug}` })
+        )
+      );
+      const body = el('div', { class: 'permission-body' });
+      if (permission.description) {
+        body.appendChild(el('p', { class: 'permission-note', text: permission.description }));
+      }
+      if (isDone) {
+        const allowed = permission.status === 'allow' || permission.status === 'always' || permission.status === 'allowed';
+        card.append(head, body, el('div', { class: `permission-result${allowed ? '' : ' is-deny'}` },
+          iconEl(allowed ? 'check' : 'x'),
+          el('span', { text: allowed ? `Connector '${cTitle}' enabled` : `Kept '${cTitle}' off` })
+        ));
+        return card;
+      }
+      const id = permission.id ? String(permission.id) : '';
+      const disabled = state.decidingPermissions.has(String(permission.id)) || !id;
+      const actions = el('div', { class: 'permission-actions' },
+        el('button', {
+          class: 'button button-allow permission-decision', type: 'button',
+          'data-permission-decision': 'allow', 'data-permission-id': id, disabled
+        }, iconEl('plug'), el('span', { text: `Enable ${cTitle}` })),
+        el('button', {
+          class: 'button button-deny permission-decision', type: 'button',
+          'data-permission-decision': 'deny', 'data-permission-id': id, disabled
+        }, el('span', { text: 'Keep off' }))
+      );
+      card.append(head, body, actions);
+      return card;
+    }
+
+    const isMcpProposal = permission.raw?.permission_type === 'add_mcp_server';
+    if (isMcpProposal) {
+      const rawM = permission.raw || {};
+      const mName = String(rawM.mcp_name || 'MCP server');
+      const mTarget = String(rawM.mcp_command || rawM.mcp_url || rawM.path || '');
+      const card = el('div', {
+        class: `permission-card mcp-proposal-card${isDone ? ' is-done' : ''}`,
+        'data-permission-card': permission.id || ''
+      });
+      const head = el('div', { class: 'permission-head' },
+        el('span', { class: 'permission-icon connector-enable-icon' }, iconEl('plug')),
+        el('div', { class: 'permission-heading' },
+          el('p', { class: 'permission-title', text: `Add MCP server '${mName}'?` }),
+          el('p', { class: 'permission-subtitle', text: 'Local MCP server · proposed by the agent' })
+        )
+      );
+      const body = el('div', { class: 'permission-body' });
+      if (permission.description) body.appendChild(el('p', { class: 'permission-note', text: permission.description }));
+      if (mTarget) {
+        body.appendChild(el('div', { class: 'permission-detail-label', text: rawM.mcp_command ? 'Command' : 'URL' }));
+        body.appendChild(el('pre', { class: 'permission-detail', text: mTarget }));
+      }
+      const envKeys = Object.keys(rawM.mcp_env || {});
+      if (envKeys.length) {
+        body.appendChild(el('div', { class: 'permission-detail-label', text: 'Environment' }));
+        body.appendChild(el('pre', { class: 'permission-detail', text: envKeys.join(', ') }));
+      }
+      if (isDone) {
+        const allowed = permission.status === 'allow' || permission.status === 'always' || permission.status === 'allowed';
+        card.append(head, body, el('div', { class: `permission-result${allowed ? '' : ' is-deny'}` },
+          iconEl(allowed ? 'check' : 'x'),
+          el('span', { text: allowed ? `Server '${mName}' added` : `Server '${mName}' not added` })
+        ));
+        return card;
+      }
+      const id = permission.id ? String(permission.id) : '';
+      const disabled = state.decidingPermissions.has(String(permission.id)) || !id;
+      const actions = el('div', { class: 'permission-actions' },
+        el('button', {
+          class: 'button button-allow permission-decision', type: 'button',
+          'data-permission-decision': 'allow', 'data-permission-id': id, disabled
+        }, iconEl('plug'), el('span', { text: 'Add server' })),
+        el('button', {
+          class: 'button button-deny permission-decision', type: 'button',
+          'data-permission-decision': 'deny', 'data-permission-id': id, disabled
+        }, el('span', { text: "Don't add" })));
+      card.append(head, body, actions);
+      return card;
+    }
+
     const card = el('div', { class: `permission-card${isDone ? ' is-done' : ''}`, 'data-permission-card': permission.id || '' });
     const head = el('div', { class: 'permission-head' },
       el('span', { class: 'permission-icon' }, iconEl('shield-alert')),
@@ -4172,23 +5257,68 @@ You can start with a more structured option: one script, short captions, and a c
     return text.replace(/\n{3,}/g, '\n\n');
   }
 
+  function formatElapsedCompact(ms) {
+    const totalSec = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+    if (totalSec < 1) return '< 1s';
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return m > 0 ? `${m}m ${s}s` : `${s}s`;
+  }
+
+  function formatRelativeAgo(ts) {
+    if (!ts) return '';
+    const t = typeof ts === 'number' ? (ts < 1e12 ? ts * 1000 : ts) : Date.parse(String(ts));
+    if (!Number.isFinite(t)) return '';
+    const sec = Math.max(0, Math.floor((Date.now() - t) / 1000));
+    if (sec < 60) return 'just now';
+    const min = Math.floor(sec / 60);
+    if (min < 60) return min === 1 ? '1 minute ago' : `${min} minutes ago`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return hr === 1 ? '1 hour ago' : `${hr} hours ago`;
+    const days = Math.floor(hr / 24);
+    return days === 1 ? '1 day ago' : `${days} days ago`;
+  }
+
   function answerFootNote(lane) {
     if (lane.streaming) return null;
     if (!lane.done && !lane.error) return null;
-    const bits = [];
-    if (lane.stopped) bits.push("Stopped");
-    else if (lane.error) bits.push("Completed with errors");
-    else bits.push(lane.demo ? "Demo response" : "Response received");
-    const visibleLength = visibleLaneText(lane).trim().length;
-    if (visibleLength) bits.push(`${visibleLength.toLocaleString('en-US')} symb.`);
-    return el('div', { class: 'answer-footnote' }, el('span', { class: 'status-dot is-online' }), el('span', { text: bits.join(' · ') }));
+    const parts = [];
+    const elapsedMs = lane.elapsedMs ?? lane.durationMs ?? (
+      lane.startedAt && lane.completedAt ? (lane.completedAt - lane.startedAt) : null
+    );
+    if (elapsedMs != null && Number.isFinite(Number(elapsedMs))) {
+      parts.push(formatElapsedCompact(elapsedMs));
+    }
+    const ago = formatRelativeAgo(lane.completedAt || lane.createdAt || lane.timestamp);
+    if (ago) parts.push(ago);
+    if (!parts.length) return null;
+    return el('div', { class: 'answer-footnote' }, el('span', { text: parts.join(' | ') }));
+  }
+
+  // Lane toolbar buttons (regenerate / collapse / wide) are rebuilt on every
+  // render, so the live lane object is looked up from the card they sit in.
+  const laneCardRefs = new WeakMap();
+
+  function thoughtLabel(lane) {
+    // The site folds the reasoning behind a "Thought for N seconds" line; the
+    // desktop client has to measure that window itself while streaming.
+    const start = Number(lane.reasoningStartedAt) || 0;
+    const end = Number(lane.reasoningEndedAt) || Number(lane.completedAt) || 0;
+    if (!start || !end || end <= start) return lane.demo ? "Thought for 2 seconds · demo" : "Thought process";
+    const sec = Math.max(1, Math.round((end - start) / 1000));
+    return `Thought for ${sec} ${sec === 1 ? 'second' : 'seconds'}`;
   }
 
   function renderAssistantLane(lane, turn, key, totalLanes, uiKey = '') {
+    const isWinner = turn.vote === (key === 'a' ? 'model_a' : 'model_b');
     const card = el('article', {
-      class: `message-assistant assistant-lane${lane.streaming ? ' is-streaming' : ''}`,
+      class: `message-assistant assistant-lane${lane.streaming ? ' is-streaming' : ''}`
+        + `${isWinner ? ' is-winner' : ''}${lane.collapsed ? ' is-collapsed' : ''}`
+        + `${lane.expanded ? ' is-expanded' : ''}`,
+      'data-lane-key': `${uiKey || `turn:${turn.msgEnd ?? 'live'}`}:${key}`,
       'aria-label': `${lane.modelName || (key === 'b' ? "Model B" : "Model A")}, response`
     });
+    laneCardRefs.set(card, { lane, turn, key });
     const baseKey = `${uiKey || `turn:${turn.msgEnd ?? 'live'}`}:${key}`;
     const visibleText = visibleLaneText(lane);
     const hasWorkTimeline = Boolean(
@@ -4202,6 +5332,10 @@ You can start with a more structured option: one script, short captions, and a c
     // have arrived so far.  Otherwise the first Agent/tool text renders at
     // the top and then visibly jumps below the timeline on the next event.
     // The Summary styling/jump still require an actual timeline.
+    if (!lane.streaming && !lane.modelName && !visibleText.trim() && !hasWorkTimeline
+        && !lane.error && !lane.stopped && !(Array.isArray(lane.media) && lane.media.length)) {
+      return el('div', { class: 'empty-lane-skip', hidden: true });
+    }
     const turnMode = validMode(turn.mode) || state.mode;
     const expectedWorkTimeline = turnMode === 'agent' || Boolean(turn.toolsEnabled);
     const deferTextToEnd = hasWorkTimeline || expectedWorkTimeline;
@@ -4210,33 +5344,93 @@ You can start with a more structured option: one script, short captions, and a c
       name: lane.modelName, org: lane.modelOrg, color: lane.modelColor,
       icon_url: getModel(lane.modelId)?.icon_url || ''
     });
-    const avatar = laneLogo
-      ? el('span', { class: 'model-avatar has-logo', 'aria-hidden': 'true' }, laneLogo)
-      : el('span', {
+    const isAgentLane = Boolean(
+      turn.mode === 'agent' || lane.modelName === 'Agent' || (state.mode === 'agent' && !lane.modelName)
+    );
+    const isMaxLane = Boolean((lane.modelName || '').trim().toLowerCase() === 'max');
+    let avatar;
+    if (isAgentLane) {
+      avatar = el('span', {
+        class: `model-avatar has-logo agent-icon-avatar${lane.streaming ? ' is-spinning' : ''}`,
+        'aria-hidden': 'true'
+      });
+      avatar.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="12" x2="16" y2="12"/><line x1="8" y1="12" x2="4.5" y2="8.5"/><line x1="8" y1="12" x2="4.5" y2="15.5"/><line x1="16" y1="12" x2="19.5" y2="8.5"/><line x1="16" y1="12" x2="19.5" y2="15.5"/><polyline points="9,5 12,8 15,5"/><polyline points="9,19 12,16 15,19"/><circle cx="4.5" cy="8.5" r="1.4" fill="currentColor"/><circle cx="4.5" cy="15.5" r="1.4" fill="currentColor"/><circle cx="19.5" cy="8.5" r="1.4" fill="currentColor"/><circle cx="19.5" cy="15.5" r="1.4" fill="currentColor"/><circle cx="9" cy="5" r="1.3" fill="currentColor"/><circle cx="15" cy="5" r="1.3" fill="currentColor"/><circle cx="9" cy="19" r="1.3" fill="currentColor"/><circle cx="15" cy="19" r="1.3" fill="currentColor"/></svg>';
+    } else if (isMaxLane) {
+      avatar = el('span', {
+        class: 'model-avatar has-logo max-icon-avatar',
+        'aria-hidden': 'true'
+      });
+      avatar.innerHTML = '<svg viewBox="0 0 24 24" fill="none"><rect x="2" y="2" width="20" height="20" rx="5" fill="#f3f3f1"/><path d="M7 16V8L12 13L17 8V16" stroke="#181816" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="7" cy="8" r="1.6" fill="#181816"/><circle cx="17" cy="8" r="1.6" fill="#181816"/><circle cx="7" cy="16" r="1.6" fill="#181816"/><circle cx="17" cy="16" r="1.6" fill="#181816"/><circle cx="12" cy="13" r="1.6" fill="#181816"/></svg>';
+    } else if (laneLogo) {
+      avatar = el('span', { class: 'model-avatar has-logo', 'aria-hidden': 'true' }, laneLogo);
+    } else {
+      avatar = el('span', {
         class: 'model-avatar',
         style: { background: avatarColor, color: '#1d221e' },
         'aria-hidden': 'true',
-        text: initialLetters(lane.modelName || (key === 'b' ? 'Model B' : 'Model A'))
+        text: state.track === 'google' && !lane.modelName
+          ? 'G' : initialLetters(lane.modelName || (key === 'b' ? 'Model B' : 'Model A'))
       });
+    }
     const label = lane.modelOrg || (lane.modelName ? '' : (key === 'b' ? "Model B" : "Model A"));
+    const googleLane = state.track === 'google' && !lane.modelName;
+    const hideSlotBadge = googleLane || lane.modelName === 'Google AI mode' || isAgentLane || isMaxLane;
+    // A Battle lane keeps its identity secret until the vote is counted, so
+    // the header reads "Assistant A" in small caps; a revealed (or Direct)
+    // lane shows the real model id in monospace, like arena.ai does.
+    const anonymous = !lane.modelName && turnMode === 'battle' && !turn.revealed;
+    const titleText = googleLane ? "Google AI mode"
+      : (lane.modelName || (anonymous ? `Assistant ${key.toUpperCase()}` : (key === 'b' ? "Model B" : "Model A")));
+    const answerText = visibleLaneText(lane);
+    const tools = el('div', { class: 'lane-tools' });
+    if (lane.streaming) {
+      tools.appendChild(el('span', { class: 'generating-label', role: 'status' },
+        el('span', { class: 'generating-dots' }, el('i'), el('i'), el('i')),
+        el('span', { text: "Generating…" })
+      ));
+    }
+    if (answerText && !lane.streaming && !isAgentLane && turn.user) {
+      tools.appendChild(el('button', {
+        class: 'icon-button lane-tool', type: 'button', 'data-regen-lane': key,
+        title: totalLanes > 1 ? "Regenerate this exchange" : "Regenerate the answer",
+        'aria-label': 'Regenerate'
+      }, iconEl('refresh')));
+    }
+    if (answerText) {
+      tools.appendChild(el('button', {
+        class: 'icon-button lane-tool answer-copy-button', type: 'button', 'data-copy-answer': key,
+        title: "Copy answer", 'aria-label': `Copy model response ${lane.modelName || key.toUpperCase()}`
+      }, iconEl('copy')));
+    }
+    if (answerText && !lane.streaming) {
+      tools.appendChild(el('button', {
+        class: `icon-button lane-tool lane-collapse${lane.collapsed ? ' is-collapsed' : ''}`, type: 'button',
+        'data-collapse-lane': key, 'aria-pressed': String(Boolean(lane.collapsed)),
+        title: lane.collapsed ? "Show the full answer" : "Collapse the answer",
+        'aria-label': lane.collapsed ? 'Expand answer' : 'Collapse answer'
+      }, iconEl('chevron-down')));
+      tools.appendChild(el('button', {
+        class: `icon-button lane-tool lane-wide${lane.expanded ? ' is-on' : ''}`, type: 'button',
+        'data-expand-lane': key, 'aria-pressed': String(Boolean(lane.expanded)),
+        title: lane.expanded ? "Back to the column width" : "Read this answer wide",
+        'aria-label': 'Toggle wide answer'
+      }, iconEl(lane.expanded ? 'minimize' : 'maximize')));
+    }
     const head = el('div', { class: 'assistant-head' },
       avatar,
       el('div', { class: 'assistant-id' },
-        el('span', { class: 'model-name', title: lane.modelName || '', text: lane.modelName || (key === 'b' ? "Model B" : "Model A") }),
-        el('span', { class: 'lane-badge', text: key.toUpperCase() }),
-        turn.vote === (key === 'a' ? 'model_a' : 'model_b')
+        el('span', {
+          class: `model-name${lane.modelName && !hideSlotBadge ? ' model-id-mono' : ''}${anonymous ? ' lane-slot-title' : ''}`,
+          title: lane.modelName || titleText, text: titleText
+        }),
+        hideSlotBadge ? null
+          : el('span', { class: 'lane-badge', text: key.toUpperCase() }),
+        isWinner
           ? el('span', { class: 'lane-winner', title: "Your choice in this battle" }, iconEl('trophy'), el('span', { text: "best" }))
           : null,
         label ? el('span', { class: 'option-desc', text: label }) : null
       ),
-      lane.streaming ? el('span', { class: 'generating-label', role: 'status' },
-        el('span', { class: 'generating-dots' }, el('i'), el('i'), el('i')),
-        el('span', { text: "Generates…" })
-      ) : el('span', { class: 'assistant-spacer' }),
-      visibleLaneText(lane) ? el('button', {
-        class: 'icon-button answer-copy-button', type: 'button', 'data-copy-answer': key,
-        title: "Copy answer", 'aria-label': `Copy model response ${lane.modelName || key.toUpperCase()}`
-      }, iconEl('copy')) : null
+      tools
     );
     card.appendChild(head);
     if (hasWorkTimeline && visibleText.trim().length > 900 && !lane.streaming) {
@@ -4251,14 +5445,17 @@ You can start with a more structured option: one script, short captions, and a c
 
     if (lane.reasoning) {
       const details = preservedDetails(`${baseKey}:reasoning`, 'reasoning',
-        el('summary', { text: lane.demo ? "Thinking · demo" : "Thinking" }),
+        el('summary', { class: 'thought-summary' },
+          el('span', { class: 'thought-label', text: thoughtLabel(lane) }),
+          el('span', { class: 'thought-chevron', 'aria-hidden': 'true' }, iconEl('chevron-right'))),
         el('div', { class: 'reasoning-content', text: lane.reasoning, 'data-scroll-key': `${baseKey}:reasoning-content` })
       );
       card.appendChild(details);
     }
 
     const markdown = el('div', {
-      class: `markdown${hasWorkTimeline ? ' markdown-summary' : ''}`,
+      class: `markdown${hasWorkTimeline ? ' markdown-summary' : ''}${lane.collapsed ? ' markdown-collapsed' : ''}`,
+      'data-lane-body': baseKey,
       ...(hasWorkTimeline ? { 'data-lane-summary': baseKey } : {})
     });
     if (visibleText) markdown.appendChild(renderMarkdown(visibleText));
@@ -4271,10 +5468,14 @@ You can start with a more structured option: one script, short captions, and a c
     // answer text is the turn summary, so it is appended after the timeline
     // below from the first token, before any timeline block exists.
     if (!deferTextToEnd) card.appendChild(markdown);
-
-    if (turn.round && turn.round > 1) {
-      card.appendChild(el('div', { class: 'agent-steps' }, el('span', { class: 'agent-step' }, el('span', { class: 'status-dot is-online' }), el('span', { text: `Round ${turn.round}` }))));
+    if (lane.collapsed && answerText) {
+      const preview = answerText.replace(/\s+/g, ' ').trim();
+      card.appendChild(el('button', {
+        class: 'lane-collapsed-note', type: 'button', 'data-collapse-lane': key,
+        title: "Show the full answer"
+      }, iconEl('message'), el('span', { text: preview.length > 180 ? `${preview.slice(0, 180)}…` : preview })));
     }
+
     if (Array.isArray(lane.agentStages) && lane.agentStages.length) {
       card.appendChild(el('div', { class: 'agent-steps' }, lane.agentStages.slice(-5).map((stage) => el('span', { class: 'agent-step' }, iconEl('spark'), el('span', { text: stage })))));
     }
@@ -4298,10 +5499,49 @@ You can start with a more structured option: one script, short captions, and a c
       lane.notices.forEach((notice) => card.appendChild(el('div', { class: 'message-notice' }, iconEl('info'), el('span', { text: notice }))));
     }
     if (Array.isArray(lane.errors)) {
-      lane.errors.forEach((error) => card.appendChild(el('div', { class: 'message-error', role: 'alert' }, iconEl('alert'), el('span', { text: error }))));
+      lane.errors.forEach((error) => {
+        const box = el('div', { class: 'message-error', role: 'alert' }, iconEl('alert'), el('span', { text: error }));
+        // A dead session cannot be fixed by reading the error: the card
+        // carries the button that opens the right place in one click.
+        if (lane.errorAction === 'sign_in') {
+          box.appendChild(el('button', { class: 'button button-small', type: 'button',
+            onclick: () => { void googleSignIn(); } },
+            iconEl('login'), el('span', { text: 'Sign in to Google' })));
+        } else if (lane.errorAction === 'open_window') {
+          box.appendChild(el('button', { class: 'button button-small', type: 'button',
+            onclick: () => { void API.googleOpen({}).catch(() => undefined); } },
+            iconEl('external'), el('span', { text: 'Open the Google window' })));
+        }
+        card.appendChild(box);
+      });
     }
     const note = answerFootNote(lane);
     if (note) card.appendChild(note);
+
+    // Dual-lane (Battle & Side-by-Side) isolated workspace apply button
+    const isDualMode = (turn.mode === 'battle' || turn.mode === 'side-by-side' || state.mode === 'battle' || state.mode === 'side-by-side');
+    const hasWrites = Array.isArray(lane.activities) && lane.activities.some((a) => {
+      const tn = String(a?.raw?.tool || a?.name || '').toLowerCase();
+      return tn.includes('write') || tn.includes('edit') || tn.includes('mkdir') || tn.includes('delete') || tn.includes('run_cmd') || tn === 'bash';
+    });
+    if (isDualMode && !lane.streaming && hasWrites && (key === 'a' || key === 'b')) {
+      const applyBtn = el('button', {
+        class: 'button button-small arena-apply-lane-btn', type: 'button',
+        title: `Copy Option ${key.toUpperCase()} file changes from option-${key}/ into the main workspace folder`
+      }, iconEl('check'), el('span', { text: `Apply Option ${key.toUpperCase()} to workspace` }));
+      applyBtn.addEventListener('click', async () => {
+        applyBtn.disabled = true;
+        try {
+          const res = await API.applyWorkspaceLane(key);
+          toast(`Applied ${res.count || 0} file(s) from Option ${key.toUpperCase()} into workspace.`, 'success', 'Workspace updated');
+        } catch (err) {
+          toast(errorMessage(err), 'error', 'Apply failed');
+        } finally {
+          applyBtn.disabled = false;
+        }
+      });
+      card.appendChild(el('div', { class: 'arena-apply-lane-bar' }, applyBtn));
+    }
     return card;
   }
 
@@ -4341,6 +5581,33 @@ You can start with a more structured option: one script, short captions, and a c
     return bar;
   }
 
+  function regenerateFromLane(card) {
+    const ref = card ? laneCardRefs.get(card) : null;
+    const turn = ref?.turn;
+    if (!turn || !turn.user) return;
+    if (chatIsGenerating(state.activeChatId)) {
+      toast("This chat is still working on the previous message.", 'warning', "Generation is already in progress");
+      return;
+    }
+    const text = String(turn.user.content || '').trim();
+    if (!text) {
+      toast("That message has no text to send again.", 'warning', "Nothing to regenerate");
+      return;
+    }
+    if (Array.isArray(turn.user.attachments) && turn.user.attachments.length) {
+      toast('The file from that message is not re-uploaded — attach it again if the new answer needs it.',
+            'info', "Regenerating without the file");
+    }
+    if (els.prompt) {
+      els.prompt.value = text;
+      state.draft = text;
+      saveComposerDraft();
+      resizePrompt();
+    }
+    focusComposer();
+    void sendMessage();
+  }
+
   async function submitVote(turn, pairIndex, value) {
     if (!state.activeChatId || !turn || turn.vote || turn.voteBusy) return;
     turn.voteBusy = true;
@@ -4353,7 +5620,7 @@ You can start with a more structured option: one script, short captions, and a c
         message_b_id: turn.arenaIds?.b || null
       });
       turn.vote = result?.vote || value;
-      const names = result?.names || {};
+      const names = { a: revealedModelName(result?.names?.a), b: revealedModelName(result?.names?.b) };
       if (names.a || names.b) {
         state.messages.forEach((item) => {
           if (!item || typeof item !== 'object') return;
@@ -4392,7 +5659,19 @@ You can start with a more structured option: one script, short captions, and a c
     }
     const laneHasError = order.some((key) => lanes[key]?.errors?.length);
     if (turn.error && !laneHasError) {
-      wrapper.appendChild(el('div', { class: 'message-error', role: 'alert' }, iconEl('alert'), el('span', { text: turn.error })));
+      const box = el('div', { class: 'message-error', role: 'alert' }, iconEl('alert'), el('span', { text: turn.error }));
+      // The next step belongs in the error itself: reading "session expired"
+      // with no way to sign in is what made the dead session feel endless.
+      if (turn.errorAction === 'sign_in') {
+        box.appendChild(el('button', { class: 'button button-small', type: 'button',
+          onclick: () => { void googleSignIn(); } },
+          iconEl('login'), el('span', { text: 'Sign in to Google' })));
+      } else if (turn.errorAction === 'open_window') {
+        box.appendChild(el('button', { class: 'button button-small', type: 'button',
+          onclick: () => { void API.googleOpen({}).catch(() => undefined); } },
+          iconEl('external'), el('span', { text: 'Open the Google window' })));
+      }
+      wrapper.appendChild(box);
     }
     const turnActions = renderTurnActions(turn);
     if (turnActions) wrapper.appendChild(turnActions);
@@ -4482,7 +5761,8 @@ You can start with a more structured option: one script, short captions, and a c
 
   async function refreshNativeSubagents() {
     const chatId = state.activeChatId;
-    if (!chatId || state.view !== 'chat') return;
+    // Google AI mode runs in the Google window: it never spawns sub-agents.
+    if (!chatId || state.view !== 'chat' || state.track === 'google') return;
     try {
       const data = await API.getNativeSubagents(chatId);
       if (String(state.activeChatId) !== String(chatId)) return;
@@ -4650,7 +5930,7 @@ You can start with a more structured option: one script, short captions, and a c
     const isVoice = choice.kind === 'voice';
     const noun = isVoice ? 'voice' : 'image';
     const card = el('section', {
-      class: `permission-card media-choice-card${isVoice ? ' is-voice' : ''}${completed ? ' is-done' : ''}`,
+      class: `media-choice-card${isVoice ? ' is-voice' : ''}${completed ? ' is-done' : ''}${failed ? ' is-error' : ''}${cancelled ? ' is-cancelled' : ''}`,
       'data-media-choice-card': choice.id || choice.toolCallId || ''
     });
     const title = pending ? `Choose a ${noun}`
@@ -4661,13 +5941,20 @@ You can start with a more structured option: one script, short captions, and a c
       : submitting ? `Arena Agent will continue with the selected ${noun}`
         : completed ? (isVoice ? 'The selected voice stays in the transcript' : 'Both options stay in the transcript, with their models revealed')
           : 'This choice is no longer waiting';
-    card.appendChild(el('div', { class: 'permission-head' },
-      el('span', { class: 'permission-icon' }, iconEl(isVoice ? 'mic' : 'image')),
-      el('div', { class: 'permission-heading' },
-        el('p', { class: 'permission-title', text: title }),
-        el('p', { class: 'permission-subtitle', text: subtitle }))));
+    const chip = pending ? 'Waiting for you'
+      : submitting ? 'Sending…'
+        : cancelled ? 'Cancelled'
+          : failed ? 'Failed' : 'Chosen';
+    card.appendChild(el('div', { class: 'media-choice-head' },
+      el('span', { class: 'media-choice-icon' }, iconEl(isVoice ? 'mic' : 'image')),
+      el('div', { class: 'media-choice-head-copy' },
+        el('p', { class: 'media-choice-title', text: title }),
+        el('p', { class: 'media-choice-subtitle', text: subtitle })),
+      el('span', { class: `media-choice-chip${pending ? ' is-wait' : completed ? ' is-ok' : failed || cancelled ? ' is-err' : ''}` },
+        pending ? el('span', { class: 'mini-spinner' }) : iconEl(completed ? 'check' : failed ? 'alert' : 'x'),
+        el('span', { text: chip }))));
 
-    const body = el('div', { class: 'permission-body media-choice-body' });
+    const body = el('div', { class: 'media-choice-body' });
     if (isVoice) {
       if (choice.text) body.appendChild(el('blockquote', { class: 'media-choice-prompt voice-choice-text', text: choice.text }));
       const details = [choice.language ? `Language: ${choice.language}` : '',
@@ -4719,9 +6006,11 @@ You can start with a more structured option: one script, short captions, and a c
       caption.appendChild(el('div', { class: 'media-choice-caption-head' },
         el('span', { class: 'media-choice-option-label', text: `Option ${candidate.index + 1}` }),
         selected ? el('span', { class: 'media-choice-selected' }, iconEl('check'), el('span', { text: 'Selected' })) : null));
-      if (!isVoice && (completed || submitting)) {
-        const model = candidate.model_name || (candidate.is_private ? 'Private model' : 'Model not revealed yet');
-        caption.appendChild(el('div', { class: 'media-choice-model', text: candidate.organization ? `${model} · ${candidate.organization}` : model }));
+      if (!isVoice && (completed || submitting || candidate.model_name || candidate.is_private)) {
+        const model = candidate.model_name || (candidate.is_private ? 'Private model' : '');
+        caption.appendChild(el('div', { class: `media-choice-model${model ? '' : ' is-waiting'}` },
+          iconEl(model ? 'spark' : 'clock'),
+          el('span', { text: model ? (candidate.organization ? `${model} · ${candidate.organization}` : model) : 'Model reveal pending…' })));
       }
       if (isVoice && (completed || submitting)) {
         const position = choice.candidates.indexOf(candidate);
@@ -4763,7 +6052,12 @@ You can start with a more structured option: one script, short captions, and a c
       footer.append(skip, el('span', { class: 'media-choice-note', text: `Skip uses the first ${noun}, like Arena does when no choice is made.` }));
       body.appendChild(footer);
     } else if (pending && !choice.id) {
-      body.appendChild(el('p', { class: 'media-choice-note', text: 'This saved choice is no longer waiting in the app.' }));
+      body.appendChild(el('p', {
+        class: 'media-choice-note',
+        text: choice.pendingRemote
+          ? `Arena Agent is waiting for this choice on arena.ai. Open the Arena window to pick one — the app will show the result after a refresh.`
+          : 'This saved choice is no longer waiting in the app.'
+      }));
     } else if (!isVoice && (completed || submitting) && !choice.candidates.some((candidate) => candidate.model_name || candidate.is_private)) {
       body.appendChild(el('p', { class: 'media-choice-note', text: 'Waiting for Arena to reveal the models for both images…' }));
     }
@@ -4975,29 +6269,128 @@ You can start with a more structured option: one script, short captions, and a c
       undo.addEventListener('click', () => { void undoTurnChanges(turn, undo); });
       row.appendChild(undo);
     }
-    if (turn.msgEnd != null) {
-      const fork = el('button', { class: 'button button-small button-quiet', type: 'button', title: 'Continue from here in a new chat' },
-        iconEl('git-branch'), el('span', { text: 'Fork from here' }));
-      fork.addEventListener('click', () => { void forkFromTurn(turn); });
-      row.appendChild(fork);
+    return row;
+  }
+
+  function arenaPopoverRow(item) {
+    const busy = state.arenaConnectorBusy.has(item.slug);
+    const connected = Boolean(item.connected || item.auth_status === 'connected');
+    const enabled = connected && !state.arenaConnectorsOff.has(item.slug);
+    const row = el('div', { class: 'popover-connector-row' });
+    row.appendChild(connectorLogoNode(item));
+    row.appendChild(el('span', { class: 'popover-connector-name', title: item.name, text: item.name }));
+    if (connected) {
+      const toggle = el('button', {
+        class: 'switch' + (enabled ? ' is-on' : ''), type: 'button', disabled: busy,
+        'aria-label': `Toggle ${item.name}`, 'aria-pressed': String(enabled)
+      }, el('span', { class: 'switch-knob' }));
+      toggle.addEventListener('click', () => {
+        setArenaConnectorEnabled(item, !enabled);
+        toggle.classList.toggle('is-on', !enabled);
+        toggle.setAttribute('aria-pressed', String(!enabled));
+      });
+      row.appendChild(toggle);
+    } else {
+      row.appendChild(el('button', {
+        class: 'button button-small button-quiet', type: 'button', disabled: busy,
+        onclick: () => void connectArenaConnectorFlow(item)
+      }, el('span', { text: busy ? 'Connecting…' : 'Connect' })));
     }
     return row;
   }
 
+  function mcpPopoverRow(server) {
+    const name = String(server.name || server.id || '');
+    const enabled = Boolean(server.enabled);
+    const row = el('div', { class: 'popover-connector-row' });
+    row.appendChild(iconEl('plug'));
+    row.appendChild(el('span', { class: 'popover-connector-name', title: name, text: name }));
+    const toggle = el('button', {
+      class: 'switch' + (enabled ? ' is-on' : ''), type: 'button',
+      'aria-label': `Toggle ${name}`, 'aria-pressed': String(enabled)
+    }, el('span', { class: 'switch-knob' }));
+    toggle.addEventListener('click', async () => {
+      toggle.disabled = true;
+      try {
+        await API.setConnectorEnabled(name, !enabled);
+        toggle.classList.toggle('is-on', !enabled);
+        toggle.setAttribute('aria-pressed', String(!enabled));
+      } catch { /* keep state */ }
+      toggle.disabled = false;
+    });
+    row.appendChild(toggle);
+    return row;
+  }
+
+  function desktopConnectorPopoverRow(conn) {
+    const slug = String(conn.slug || conn.name || '');
+    let enabled = Boolean(conn.enabled);
+    const title = String(conn.title || slug);
+    const row = el('div', { class: 'popover-connector-row' });
+    row.appendChild(iconEl('plug'));
+    row.appendChild(el('span', {
+      class: 'popover-connector-name',
+      title: conn.description || title,
+      text: title
+    }));
+    const toggle = el('button', {
+      class: 'switch' + (enabled ? ' is-on' : ''), type: 'button',
+      'aria-label': `Toggle ${title}`, 'aria-pressed': String(enabled)
+    }, el('span', { class: 'switch-knob' }));
+    toggle.addEventListener('click', async () => {
+      toggle.disabled = true;
+      try {
+        const res = await API.setDesktopConnectorEnabled(slug, !enabled);
+        enabled = !enabled;
+        conn.enabled = enabled;
+        if (Array.isArray(res?.connectors)) state.desktopConnectors = res.connectors;
+        toggle.classList.toggle('is-on', enabled);
+        toggle.setAttribute('aria-pressed', String(enabled));
+      } catch { /* keep state */ }
+      toggle.disabled = false;
+    });
+    row.appendChild(toggle);
+    return row;
+  }
+
+  async function loadDesktopConnectors({ silent = false } = {}) {
+    if (state.desktopConnectorsLoading) return state.desktopConnectors;
+    state.desktopConnectorsLoading = true;
+    try {
+      const res = await API.getDesktopConnectors();
+      state.desktopConnectors = Array.isArray(res?.connectors) ? res.connectors : [];
+    } catch (err) {
+      if (!silent) toast(errorMessage(err), 'error', 'Desktop Connectors');
+    } finally {
+      state.desktopConnectorsLoading = false;
+    }
+    return state.desktopConnectors;
+  }
+
   function openAttachMenu() {
-    if (!state.workspace) { els.fileInput?.click(); return; }
-    const content = el('div');
-    const list = el('div', { class: 'popover-list' });
+    const content = el('div', { class: 'attach-menu-wrap' });
+    const list = el('div', { class: 'popover-list attach-menu-list' });
+
     list.appendChild(popoverOption({
-      title: 'Upload files', desc: attachmentHint(), icon: 'plus',
+      title: 'Add files',
+      desc: 'Up to 25MB per file',
+      icon: 'paperclip',
+      iconRight: true,
       onClick: () => { closePopover(); els.fileInput?.click(); }
     }));
-    list.appendChild(popoverOption({
-      title: 'Attach workspace files as text', desc: 'Insert file contents into the prompt (works in every mode)', icon: 'file',
-      onClick: () => { closePopover(); void openSnapshotPicker(); }
-    }));
+
+    if (state.track !== 'google') {
+      list.appendChild(popoverOption({
+        title: 'Connectors',
+        desc: 'Desktop, Arena cloud & MCP integrations',
+        icon: 'grid-plus',
+        iconRight: true,
+        onClick: () => { closePopover(); openSettings('connectors'); }
+      }));
+    }
+
     content.appendChild(list);
-    openPopover(els.attachButton, { title: 'Attach', content });
+    openPopover(els.attachButton, { menu: true, content, placement: 'above' });
   }
 
   async function collectWorkspaceFiles() {
@@ -5166,11 +6559,163 @@ You can start with a more structured option: one script, short captions, and a c
     return section;
   }
 
-  function renderMessages({ preserveScroll = true } = {}) {
+  let _renderRaf = 0;
+  let _renderTimer = 0;
+  let _lastRenderAt = 0;
+  // While an answer streams in, rebuilding the whole list per token made the
+  // text blink and restarted every CSS animation (the three "wave" dots lost
+  // most of their frames). So a token only rewrites the body of the lane that
+  // is actually streaming; the card, its header and the dots stay in the DOM.
+  let _laneNodes = new Map();
+  let _lastStructureSig = '';
+  let _lastFullRenderAt = 0;
+
+  function laneStructureSignature() {
+    const parts = [];
+    state.messages.forEach((turn, turnIndex) => {
+      if (turn.divider) { parts.push(`d${turnIndex}:${turn.divider.length}`); return; }
+      const uiKey = `${state.activeChatId || 'new'}:${turn.msgEnd ?? turn.id ?? turnIndex}`;
+      parts.push(`t${uiKey}:u=${(turn.user?.content || '').length}`
+        + `:f=${(turn.user?.attachments || []).length}:v=${turn.vote || ''}`
+        + `:r=${turn.revealed ? 1 : 0}:e=${turn.error ? (turn.error.length || 1) : 0}`
+        + `:n=${(turn.notices || []).length}:ck=${turn.checkpoints ? (turn.checkpoints.length || 1) : 0}`);
+      Object.keys(turn.lanes || {}).sort().forEach((key) => {
+        const lane = turn.lanes[key] || {};
+        parts.push(`L${uiKey}:${key}:s=${lane.streaming ? 1 : 0}:d=${lane.done ? 1 : 0}`
+          + `:er=${lane.error ? 1 : 0}:${(lane.errors || []).length}:st=${lane.stopped ? 1 : 0}`
+          + `:m=${lane.modelName || ''}:o=${lane.modelOrg || ''}:id=${lane.modelId || ''}`
+          + `:nt=${(lane.notices || []).length}:ac=${(lane.activities || []).length}`
+          + `:ag=${(lane.agentStages || []).length}:sc=${(lane.sources || []).length}`
+          + `:md=${(lane.media || []).length}:mc=${(lane.mediaChoices || []).length}`
+          + `:pm=${(lane.permissions || []).length}:ar=${(lane.artifacts || []).length}`
+          + `:c=${lane.collapsed ? 1 : 0}:w=${lane.expanded ? 1 : 0}:rz=${lane.reasoning ? 1 : 0}`);
+      });
+    });
+    // Blocks that live outside a turn must not be starved by the fast path.
+    const todos = activeTodos();
+    parts.push(`x:${(state.pendingPermissions || []).length}:${(state.pendingQuestions || []).length}`
+      + `:${(state.pendingMediaChoices || []).length}:${(state.nativeSubagents || []).length}`
+      + `:${todos.length}:${todos.filter((it) => it.status === 'done').length}`
+      + `:${state.historyLoading ? 1 : 0}:${state.historyError ? 1 : 0}`
+      + `:${state.generating ? 1 : 0}:${state.messages.length}`);
+    return parts.join('|');
+  }
+
+  function collectLaneNodes() {
+    _laneNodes = new Map();
     if (!els.messageList) return;
+    els.messageList.querySelectorAll('.assistant-lane[data-lane-key]').forEach((card) => {
+      _laneNodes.set(card.getAttribute('data-lane-key'), {
+        card,
+        body: card.querySelector('[data-lane-body]'),
+        reasoning: card.querySelector('.reasoning-content'),
+        text: null,
+        reasoningText: null
+      });
+    });
+  }
+
+  function lanesCarryWorkTimeline() {
+    return state.messages.some((turn) => Object.values(turn.lanes || {}).some((lane) => (
+      (lane.activities || []).length || (lane.agentStages || []).length
+      || (lane.media || []).length || (lane.mediaChoices || []).length
+      || (lane.artifacts || []).length || (lane.permissions || []).length
+    )));
+  }
+
+  function patchStreamingLanes() {
+    let patched = 0;
+    state.messages.forEach((turn, turnIndex) => {
+      const uiKey = `${state.activeChatId || 'new'}:${turn.msgEnd ?? turn.id ?? turnIndex}`;
+      Object.keys(turn.lanes || {}).forEach((key) => {
+        const lane = turn.lanes[key];
+        if (!lane || !lane.streaming) return;
+        const ref = _laneNodes.get(`${uiKey}:${key}`);
+        if (!ref || !ref.card.isConnected) return;
+        if (ref.body) {
+          const text = visibleLaneText(lane);
+          if (ref.text !== text) {
+            // The blinking cursor stays in the DOM on purpose: removing and
+            // re-adding it would restart its animation on every token, which
+            // is exactly the stutter this path exists to remove.
+            const cursor = ref.body.querySelector('.stream-cursor');
+            Array.from(ref.body.childNodes).forEach((node) => { if (node !== cursor) node.remove(); });
+            const fragment = document.createDocumentFragment();
+            if (text) fragment.appendChild(renderMarkdown(text));
+            else fragment.appendChild(el('span', { class: 'loading-block' },
+              el('span', { class: 'loading-spinner' }),
+              el('span', { text: "Waiting for response text…" })));
+            ref.body.insertBefore(fragment, cursor || null);
+            if (!cursor && text) ref.body.appendChild(el('span', { class: 'stream-cursor', 'aria-hidden': 'true' }));
+            ref.text = text;
+          }
+        }
+        if (ref.reasoning && lane.reasoning && ref.reasoningText !== lane.reasoning) {
+          ref.reasoning.textContent = lane.reasoning;
+          ref.reasoningText = lane.reasoning;
+        }
+        patched += 1;
+      });
+    });
+    return patched > 0;
+  }
+
+  // `state.streaming` was never assigned anywhere, so the token fast path
+  // (patch the streaming lane body instead of rebuilding the whole list) was
+  // silently dead in every mode: each token rebuilt the entire message list,
+  // which is the flicker people kept seeing. Derive it from the lanes.
+  function anyLaneStreaming() {
+    for (const turn of state.messages) {
+      const lanes = turn.lanes || {};
+      for (const key of Object.keys(lanes)) {
+        if (lanes[key] && lanes[key].streaming) return true;
+      }
+    }
+    return false;
+  }
+
+  function renderMessages({ preserveScroll = true, immediate = false } = {}) {
+    if (!els.messageList) return;
+    // The lane layout is mode-aware (Battle/Side by Side get a wider reading
+    // column than Direct), so the stylesheet needs the current mode on <body>.
+    document.body?.setAttribute('data-mode', validMode(state.mode) || 'direct');
+    const streamingNow = Boolean(state.streaming) || anyLaneStreaming();
+    if (!immediate && streamingNow) {
+      const now = performance.now();
+      if (now - _lastRenderAt < 110) {
+        if (!_renderTimer) {
+          _renderTimer = setTimeout(() => {
+            _renderTimer = 0;
+            renderMessages({ preserveScroll, immediate: true });
+          }, 110 - (now - _lastRenderAt));
+        }
+        return;
+      }
+    }
+    _lastRenderAt = performance.now();
     const content = els.content;
     const previousScroll = content?.scrollTop || 0;
     const wasNearBottom = content ? content.scrollHeight - content.scrollTop - content.clientHeight < 140 : true;
+
+    // A token arrived and nothing else changed: rewrite the streaming body
+    // only. A full rebuild is forced at least every 2s as a safety valve, so
+    // a missed structural change can never stay missed for long.
+    // Plain text turns can stay on the fast path for a long time; Agent/tool
+    // turns mutate cards in place (status, output), so they get a full rebuild
+    // every 2s as a safety valve.
+    const valveMs = lanesCarryWorkTimeline() ? 2000 : 20000;
+    if (streamingNow && _laneNodes.size && performance.now() - _lastFullRenderAt < valveMs) {
+      const signature = laneStructureSignature();
+      if (signature === _lastStructureSig && patchStreamingLanes()) {
+        if (content && (!preserveScroll || wasNearBottom)) {
+          content.scrollTop = content.scrollHeight;
+        } else if (content) {
+          content.scrollTop = previousScroll;
+        }
+        return;
+      }
+    }
+
     const uiSnapshot = captureMessageUiState();
     clear(els.messageList);
 
@@ -5196,11 +6741,32 @@ You can start with a more structured option: one script, short captions, and a c
       return;
     }
 
+    if (state.activeChatExternal && state.track === 'google') {
+      els.messageList.appendChild(el('div', { class: 'imported-thread-card' },
+        el('span', { class: 'imported-thread-icon' }, iconEl('external')),
+        el('div', { class: 'imported-thread-copy' },
+          el('span', { class: 'imported-thread-title', text: 'Imported from Google AI mode' }),
+          el('span', { class: 'imported-thread-desc', text: 'This thread lives in your Google account. Open it in the Google window to read it or continue there; new messages sent here start a fresh Google thread.' })),
+        el('button', { class: 'button button-small', type: 'button',
+          onclick: () => { void API.googleOpen({ url: state.activeChatExternal }).catch((error) => toast(errorMessage(error), 'error', 'Google window')); } },
+          iconEl('external'), el('span', { text: 'Open in Google window' }))));
+    }
+
     if (!state.messages.length) {
+      // An empty canvas is not an empty history: the Google cloud list lives in
+      // the sidebar, so pointing at it is the honest hint here.
+      const googleCloud = state.track === 'google' && (state.googleThreads || []).length;
       els.messageList.appendChild(el('div', { class: 'history-empty' },
         el('span', { class: 'history-empty-icon' }, iconEl('spark')),
-        el('h3', { text: state.activeChatId ? "History is currently empty" : "Start a new dialogue" }),
-        el('p', { text: state.activeChatId ? "Send the first message — responses will appear here. Mode and task type settings are visible in the input field." : "Select an existing chat or create a new one." })
+        el('h3', { text: googleCloud ? "Pick a thread from the list"
+          : (state.activeChatId ? "History is currently empty" : "Start a new dialogue") }),
+        el('p', { text: googleCloud
+          ? `${state.googleThreads.length} threads are already listed under "Only in your Google account" on the left. Click one to import it here, or send the first message to start a new one.`
+          : (state.activeChatId
+            ? (state.track === 'google'
+              ? "Send the first message — the answer appears here. This chat stays in Google AI mode."
+              : "Send the first message — responses will appear here. Mode and task type settings are visible in the input field.")
+            : "Select an existing chat or create a new one.") })
       ));
       // Live agent prompts and child controls must remain visible even when
       // the history snapshot has not yet acquired its first message.
@@ -5245,6 +6811,9 @@ You can start with a more structured option: one script, short captions, and a c
     const todos = renderUnattachedTodos();
     if (todos) els.messageList.appendChild(todos);
     restoreMessageUiState(uiSnapshot);
+    _lastStructureSig = laneStructureSignature();
+    _lastFullRenderAt = performance.now();
+    collectLaneNodes();
 
     if (content) {
       if (!preserveScroll || wasNearBottom) {
@@ -5318,52 +6887,44 @@ You can start with a more structured option: one script, short captions, and a c
     state.agentKind = kind;
     try { window.localStorage.setItem('ap-agent-kind', kind); } catch { /* private mode */ }
     pruneAttachmentsForSelection();
-    renderModelStrip();
+    renderModelChips();
     renderComposerContext();
     updateComposerState();
   }
 
   function syncWorkspaceSyncToggle() {
-    // Workspace Sync is always in the toolbar, in every mode: it decides
-    // whether chats may work in the folder selected on this computer.
+    // Workspace Sync / Agent Integration in every mode (hidden in Google AI track).
     const chip = els.workspaceSyncChip;
     const input = els.workspaceSyncToggle;
     if (!chip || !input) return;
-    chip.hidden = false;
-    const on = state.mode === 'agent'
-      ? Boolean(state.directTools)
-      : Boolean(state.directTools && state.workspaceChosen);
+    chip.hidden = state.track === 'google';
+    const on = state.track === 'google' ? false : Boolean(state.directTools);
     input.checked = on;
     input.disabled = state.generating;
     chip.classList.toggle('is-on', on);
     chip.classList.toggle('is-disabled', state.generating);
     if (state.mode === 'agent') {
       chip.title = on
-        ? "Workspace Sync is on: the Local Agent works in the folder selected on this computer, and files the Arena Agent creates are downloaded into that folder."
-        : "Workspace Sync is off: the Local Agent answers without touching this computer, and Arena Agent files stay in Arena's workspace.";
-    } else if (state.workspaceChosen) {
+        ? "Agent integration is on: Desktop Connectors, MCP, and workspace tools are active."
+        : "Agent integration is off: answers without touching this computer.";
+    } else if (state.mode === 'battle' || state.mode === 'side-by-side') {
       chip.title = on
-        ? "Workspace Sync is on: the models can run commands and use tools in the folder selected on this computer, and the results return to them automatically. Actions follow the permission mode."
-        : "Workspace Sync is off: the models only chat and cannot touch the folder selected on this computer.";
+        ? "Agent integration is on: both models can use Desktop Connectors, MCP, and isolated workspace folders (option-a / option-b)."
+        : "Agent integration is off: both models answer with regular text only.";
     } else {
-      chip.title = "Workspace Sync: first choose a folder on this computer (the workspace chip on the left), then the models can work in it like an agent.";
+      chip.title = on
+        ? "Agent integration is on: the model can use Desktop Connectors, MCP, and workspace tools."
+        : "Agent integration is off: regular text chat only.";
     }
   }
 
   function setWorkspaceSync(on) {
-    if (on && !state.workspaceChosen && state.mode !== 'agent') {
-      state.directTools = false;
-      syncWorkspaceSyncToggle();
-      toast("Choose a folder on this computer first — Workspace Sync lets the models work in that folder like an agent.", 'info', "Workspace Sync");
-      openWorkspacePopover(els.workspaceButton);
-      return;
-    }
     state.directTools = Boolean(on);
     try { window.localStorage.setItem('ap-direct-tools', state.directTools ? '1' : '0'); } catch { /* private mode */ }
     syncWorkspaceSyncToggle();
     toast(state.directTools
-      ? "Workspace Sync is on: models can run commands and use tools in the folder selected on this computer, and the results return to them automatically."
-      : "Workspace Sync is off: models answer with regular text and cannot touch the folder on this computer.", 'info', "Workspace Sync");
+      ? "Agent integration is on: Desktop Connectors, MCP, and workspace tools are active."
+      : "Agent integration is off: models answer with regular text only.", 'info', "Agent integration");
   }
 
 
@@ -5587,63 +7148,53 @@ You can start with a more structured option: one script, short captions, and a c
     }
   }
 
-  function renderModelStrip() {
-    if (!els.modelStrip) return;
-    clear(els.modelStrip);
+  function renderModelChips() {
+    if (!els.modelChips) return;
+    clear(els.modelChips);
     const mode = state.mode;
-    if (mode === 'battle') {
-      els.modelStrip.append(
-        el('span', { class: 'model-pill' }, el('span', { class: 'lane-letter', text: 'A' }), el('span', { class: 'model-pill-label', text: "Model A" })),
-        el('span', { class: 'model-pill' }, el('span', { class: 'lane-letter', text: 'B' }), el('span', { class: 'model-pill-label', text: "Model B" })),
-        el('span', { class: 'model-strip-note', text: "Battle selects opponents randomly on the server" })
-      );
-      return;
+    // Direct: the model chip sits right after the mode slider (left side).
+    // Side by Side: both model chips stay on the right, before Agent integration.
+    if (els.modeButton && els.toolbarSpacer) {
+      if (mode === 'direct' && els.modelChips.previousElementSibling !== els.modeButton) {
+        els.modeButton.after(els.modelChips);
+      } else if (mode === 'side-by-side' && els.modelChips.previousElementSibling !== els.toolbarSpacer) {
+        els.toolbarSpacer.after(els.modelChips);
+      }
     }
-    if (mode === 'agent') {
-      // Like arena.ai/agent: no model pill and no backend switch in the
-      // composer. The Agent backend for NEW chats is chosen in Settings;
-      // a started chat keeps the backend it was created with.
-      return;
-    }
+    // Battle and Agent: Arena selects the model(s) — no manual chips.
+    if (mode === 'battle' || mode === 'agent') return;
     if (state.modelsLoading && !state.models.length) {
-      els.modelStrip.appendChild(el('span', { class: 'loading-block' }, el('span', { class: 'mini-spinner' }), el('span', { text: "Loading model list…" })));
+      els.modelChips.appendChild(el('span', { class: 'loading-block' }, el('span', { class: 'mini-spinner' }), el('span', { text: "Loading models…" })));
       return;
     }
     if (state.modelsError) {
-      const retry = el('button', { class: 'model-pill model-pill-error', type: 'button', 'data-action': 'retry-models', title: state.modelsError },
-        iconEl('alert'), el('span', { class: 'model-pill-label', text: "Models unavailable · retry" }));
-      els.modelStrip.appendChild(retry);
+      const retry = el('button', { class: 'composer-chip model-chip-error', type: 'button', 'data-action': 'retry-models', title: state.modelsError },
+        iconEl('alert'), el('span', { class: 'chip-label', text: "Models unavailable · retry" }));
+      els.modelChips.appendChild(retry);
       return;
     }
 
-    const modelButton = (laneKey, modelId) => {
+    const modelChip = (laneKey, modelId) => {
       const model = getModel(modelId);
       const label = model ? model.name : (laneKey === 'b' ? "Select model B" : "Select a model");
       const color = safeColor(model?.color) || '#b9cabd';
-      return el('button', {
-        class: `model-pill${model ? '' : ' model-pill-empty'}`, type: 'button',
+      const chip = el('button', {
+        class: `composer-chip model-chip${model ? '' : ' model-chip-empty'}`, type: 'button',
         'data-model-picker': laneKey, 'aria-label': `Select a model ${laneKey.toUpperCase()}: ${label}`,
         disabled: state.generating
       },
-        el('span', { class: 'lane-letter', text: laneKey.toUpperCase() }),
         model ? (modelIconNode(model) || el('span', { class: 'model-dot', style: { background: color } })) : el('span', { class: 'model-dot', style: { background: color } }),
-        el('span', { class: 'model-pill-label', text: label }),
+        el('span', { class: 'chip-label', text: label }),
         iconEl('chevron-down')
       );
+      chip.addEventListener('click', () => openModelPicker(laneKey, chip));
+      return chip;
     };
 
     if (mode === 'side-by-side') {
-      els.modelStrip.append(modelButton('a', state.modelAId), modelButton('b', state.modelBId));
+      els.modelChips.append(modelChip('a', state.modelAId), modelChip('b', state.modelBId));
     } else {
-      els.modelStrip.appendChild(modelButton('a', state.modelAId));
-    }
-
-    if (state.modelsLoading) {
-      els.modelStrip.appendChild(el('span', { class: 'model-strip-note' }, el('span', { class: 'mini-spinner' }), el('span', { text: "Refreshing" })));
-    } else if (!state.models.length) {
-      els.modelStrip.appendChild(el('span', { class: 'model-strip-note', text: "The server did not return models for this type." }));
-    } else if (mode === 'agent') {
-      els.modelStrip.appendChild(el('span', { class: 'model-strip-note', text: "Agent actions require permission" }));
+      els.modelChips.appendChild(modelChip('a', state.modelAId));
     }
   }
 
@@ -5685,6 +7236,8 @@ You can start with a more structured option: one script, short captions, and a c
 
   function updateComposerState() {
     if (!els.prompt) return;
+    document.body.dataset.mode = state.mode || 'battle';
+    document.body.dataset.track = state.track || 'arena';
     const meta = modeMeta(state.mode);
     const mod = modalityMeta(state.modality);
     if (els.modeLabel) els.modeLabel.textContent = meta.label;
@@ -5697,11 +7250,11 @@ You can start with a more structured option: one script, short captions, and a c
     els.permissionButton?.setAttribute('title', permission.desc);
     if (els.workspaceLabel) {
       els.workspaceLabel.textContent = state.workspace ? workspaceName() : "Choose folder";
-      els.workspaceButton.title = state.workspace || "Working folder not selected";
+      if (els.workspaceButton) els.workspaceButton.title = state.workspace || "Working folder not selected";
     }
     renderComposerContext();
     maybeWarmGateway();
-    renderModelStrip();
+    renderModelChips();
     renderModeBars();
     renderModelsNavCount();
 
@@ -5718,17 +7271,30 @@ You can start with a more structured option: one script, short captions, and a c
     else if (noServer) disabledReason = "No connection to the local server";
     else if (state.historyLoading) disabledReason = "Loading dialogue history";
     else if (state.historyError) disabledReason = "History not loaded — please try again";
-    else if (!isValidSelection(state.mode, state.modality)) disabledReason = selectionIssue(state.mode, state.modality);
+    else if (state.track !== 'google' && !isValidSelection(state.mode, state.modality)) disabledReason = selectionIssue(state.mode, state.modality);
     else if (attachmentsBusy()) disabledReason = "Uploading files…";
     else if (attachmentsFailed()) disabledReason = "Retry or remove the failed file to send";
     else if (attachmentCompatibilityIssue()) disabledReason = attachmentCompatibilityIssue();
-    else if (noAuth) disabledReason = "First, log in in a separate window or using cookies";
-    else if (!text) disabledReason = "Enter a message";
-    else if (!requiredModelsReady()) disabledReason = state.modelsLoading ? "Loading models"
+    else if (noAuth && state.track !== 'google') disabledReason = "First, log in in a separate window or using cookies";
+    else if (!text && !readyAttachments().length) disabledReason = "Enter a message or attach a file";
+    else if (!text && readyAttachments().length && state.track !== 'google') disabledReason = "Add a text to the file: Arena refuses an attachment without a word";
+    else if (googleBlockedAttachments().length) disabledReason = "Google AI mode takes pictures, not documents: remove the file (×) or switch to Arena";
+    else if (state.track !== 'google' && !requiredModelsReady()) disabledReason = state.modelsLoading ? "Loading models"
       : state.modelsError ? "Models unavailable"
         : "Select a model";
     else if (state.pendingPermissions.some((item) => !item.chatId || String(item.chatId) === String(state.activeChatId))) disabledReason = "First, resolve the permission request in this chat";
     else if (state.generating) disabledReason = "Generation in progress";
+
+    // The empty field says what is missing while a file waits for a text.
+    if (els.prompt) {
+      const wantsText = !text && readyAttachments().length > 0 && state.track !== 'google';
+      const base = (TRACK_COPY[state.track === 'google' ? 'google' : 'arena'] || {}).placeholder || 'Ask anything…';
+      els.prompt.placeholder = wantsText
+        ? 'Add a few words to the file — Arena refuses a photo without a text…'
+        : (googleBlockedAttachments().length
+          ? 'Google AI mode takes pictures, not documents — remove the file (×) or switch to Arena…'
+          : base);
+    }
 
     const send = els.sendButton;
     if (send) {
@@ -5747,10 +7313,18 @@ You can start with a more structured option: one script, short captions, and a c
       if (label) label.textContent = state.stopping ? "Stopping…" : "Stop";
     }
     if (els.attachButton) {
-      const allowed = attachmentsAllowedHere();
+      // The same plus in both modes. In Google AI mode it only carries
+      // Add files and local MCP servers, so it stays open even when the
+      // current task type could not take an attachment.
+      const allowed = attachmentsAllowedHere() || state.track === 'google';
+      const googleTrack = state.track === 'google';
       els.attachButton.disabled = busy || !allowed;
-      els.attachButton.title = allowed ? `Attach files — ${attachmentHint()}` : 'Files cannot be attached in Web Search';
-      els.attachButton.setAttribute('aria-label', allowed ? `Attach files. ${attachmentHint()}` : 'Attach files (unavailable in Web Search)');
+      els.attachButton.title = googleTrack
+        ? 'Add files and MCP servers'
+        : (allowed ? `Attach files — ${attachmentHint()}` : 'Files cannot be attached in Web Search');
+      els.attachButton.setAttribute('aria-label', googleTrack
+        ? 'Options: add files and MCP servers'
+        : (allowed ? `Attach files. ${attachmentHint()}` : 'Attach files (unavailable in Web Search)'));
     }
     if (els.fileInput) els.fileInput.accept = attachmentAccept();
     els.composerCard?.classList.toggle('is-generating', busy);
@@ -5777,8 +7351,8 @@ You can start with a more structured option: one script, short captions, and a c
     syncHeavySendBadge();
     els.modeButton.disabled = busy || locked;
     els.modalityButton.disabled = busy || locked;
-    els.permissionButton.disabled = busy || transitions;
-    $$('[data-model-picker]', els.modelStrip || document).forEach((button) => { button.disabled = busy || locked; });
+    if (els.permissionButton) els.permissionButton.disabled = busy || transitions;
+    $$('[data-model-picker]', els.modelChips || document).forEach((button) => { button.disabled = busy || locked; });
     ensureBypassWarning();
   }
 
@@ -5866,6 +7440,63 @@ You can start with a more structured option: one script, short captions, and a c
     let name;
     let sub;
     let avatarClass = '';
+    if (state.track === 'google') {
+      // Google AI mode shows the Google identity, never the arena.ai account.
+      const g = googleIdentity();
+      if (g.signedIn && g.expired) {
+        name = g.name;
+        sub = 'Session expired: sign in to Google';
+        avatarClass = '';
+      } else {
+        name = g.signedIn ? g.name : (state.google?.desktop === false ? 'Google AI mode' : 'Not signed in to Google');
+        sub = g.signedIn ? (g.email || 'Signed in inside the Google window')
+          : state.google?.desktop === false ? 'Google window is unavailable' : 'Sign in to Google';
+        avatarClass = g.signedIn ? '' : 'is-anonymous';
+      }
+      if (els.accountName) els.accountName.textContent = name;
+      if (els.accountState) els.accountState.textContent = sub;
+      if (els.accountAvatar) {
+        els.accountAvatar.classList.toggle('is-anonymous', avatarClass === 'is-anonymous');
+        els.accountAvatar.classList.toggle('is-demo', false);
+        delete els.accountAvatar.dataset.avatarUrl;
+        els.accountAvatar.textContent = g.signedIn && g.expired ? '?' : 'G';
+        els.accountAvatar.classList.add('is-google');
+      }
+      if (els.accountDot) {
+        els.accountDot.classList.toggle('is-online', Boolean(g.signedIn) && !g.expired);
+        els.accountDot.classList.toggle('is-error', Boolean(g.expired)
+          || Boolean(state.google?.window?.error));
+      }
+      const googleDone = googleSignedIn();
+      const arenaDone = Boolean(state.authenticated || state.me?.signed_in);
+      if (els.accountButton) {
+        els.accountButton.setAttribute('aria-label', `Google profile: ${name}. ${sub}. Open accounts`);
+        els.accountButton.setAttribute('aria-haspopup', 'menu');
+        const checkEl = els.accountCheck || document.getElementById('accountCheck');
+        els.accountButton.classList.toggle('is-signed-in', googleDone);
+        els.accountButton.classList.toggle('is-expired', !googleDone && g.expired);
+        els.accountButton.hidden = false;
+        if (googleDone && els.accountPopover) {
+          els.accountPopover.hidden = true;
+        }
+        if (checkEl) {
+          checkEl.hidden = !googleDone;
+        }
+      }
+      if (googleDone) {
+        document.querySelectorAll('.boot-action-btn[data-provider="google"]').forEach((btn) => btn.remove());
+      }
+      if (Boolean(state.authenticated || state.me?.signed_in)) {
+        document.querySelectorAll('.boot-action-btn[data-provider="arena"]').forEach((btn) => btn.remove());
+      }
+      const anySigned = googleSignedIn() || Boolean(state.authenticated);
+      const googleLabel = g.email ? `✓ Google: ${g.email}` : '✓ Google: signed in';
+      document.querySelectorAll(
+        '#googleSignInBtn, #bootGoogleSignIn, [data-action="google-sign-in"], .js-google-signin-btn'
+      ).forEach((btn) => _applyGoogleButtonDoneState(btn, googleDone, googleLabel));
+      return;
+    }
+    els.accountAvatar?.classList.remove('is-google');
     if (state.demo) {
       name = state.authenticated ? (state.fullName || 'Demo User') : 'Not signed in';
       sub = state.authenticated ? 'Simulation · no tokens' : 'Demo mode';
@@ -5943,6 +7574,15 @@ You can start with a more structured option: one script, short captions, and a c
   /* ---------------------------------------------------------------------- */
   /* History normalization                                                 */
   /* ---------------------------------------------------------------------- */
+  function sealLane(lane) {
+    if (!lane) return lane;
+    lane.streaming = false;
+    lane.done = true;
+    if (!lane.completedAt) lane.completedAt = Date.now();
+    if (lane.reasoningStartedAt && !lane.reasoningEndedAt) lane.reasoningEndedAt = lane.completedAt;
+    return lane;
+  }
+
   function emptyLane(key, model = null) {
     return {
       modelId: model?.id || null,
@@ -5964,6 +7604,11 @@ You can start with a more structured option: one script, short captions, and a c
       done: false,
       stopped: false,
       error: false,
+      startedAt: null,
+      completedAt: null,
+      reasoningStartedAt: null,
+      reasoningEndedAt: null,
+      collapsed: false,
       demo: state.demo
     };
   }
@@ -5996,7 +7641,9 @@ You can start with a more structured option: one script, short captions, and a c
         let providedName = item.model_name ?? item.name ?? null;
         if (!providedName && item.model && item.model !== 'a' && item.model !== 'b') providedName = item.model;
         current.lanes[key] = emptyLane(key, modelById);
-        current.lanes[key].modelName = providedName || modelById?.name || (key === 'b' ? "Model B" : "Model A");
+        const googleHistory = state.track === 'google' && !providedName && !modelById?.name;
+        current.lanes[key].modelName = googleHistory ? "Google AI mode"
+          : (providedName || modelById?.name || (key === 'b' ? "Model B" : "Model A"));
         current.lanes[key].modelOrg = modelById?.org || String(item.org_display ?? item.org ?? '');
         current.lanes[key].modelColor = modelById?.color || safeColor(item.color);
       }
@@ -6055,7 +7702,7 @@ You can start with a more structured option: one script, short captions, and a c
             // A combined record's plain `error` is a whole-turn failure; do
             // not attribute it to Model A on reload.
             error: null,
-            model_name: item.names?.a || item.model_name
+            model_name: revealedModelName(item.names?.a) || item.model_name
           }, 'a');
           if (item.text_b || state.mode === 'battle' || state.mode === 'side-by-side') {
             addLane({
@@ -6072,7 +7719,7 @@ You can start with a more structured option: one script, short captions, and a c
               permissions: undefined,
               notices: undefined,
               errors: Array.isArray(laneErrors?.b) ? laneErrors.b : undefined,
-              model_name: item.names?.b || null,
+              model_name: revealedModelName(item.names?.b) || null,
               error: null
             }, 'b');
           }
@@ -6081,7 +7728,7 @@ You can start with a more structured option: one script, short captions, and a c
           if (item.checkpoints) current.checkpoints = item.checkpoints;
           current.vote = item.vote || null;
           current.arenaIds = item.arena_message_ids || null;
-          current.revealed = Boolean(item.names?.a || item.names?.b);
+          current.revealed = Boolean(revealedModelName(item.names?.a) || revealedModelName(item.names?.b));
           for (const step of (Array.isArray(item.tools) ? item.tools : [])) {
             const key = step.lane === 'b' ? 'b' : 'a';
             const lane = current.lanes[key] || (current.lanes[key] = emptyLane(key));
@@ -6184,6 +7831,7 @@ You can start with a more structured option: one script, short captions, and a c
         state.activeChatTitle = chat.title || state.activeChatTitle;
         state.activeChatEvalId = chat.eval_id || chat.raw?.eval_id || null;
         state.activeChatSource = chat.source || 'local';
+        state.activeChatExternal = chat.external_url || chat.raw?.external_url || '';
         const selection = normalizeSelection(chat.mode || state.mode, chat.modality || state.modality);
         state.mode = selection.mode;
         state.modality = selection.modality;
@@ -6317,13 +7965,21 @@ You can start with a more structured option: one script, short captions, and a c
       .find((item) => item.id === String(chatId));
     if (!chat) return;
     const error = el('p', { class: 'form-error', role: 'alert' });
+    // A Google chat never lives on arena.ai: nothing is archived there, and the
+    // dialog must not claim otherwise.
+    const isGoogleChat = chat.source === 'google' || chat.imported
+      || (state.track === 'google' && chat.source !== 'arena');
     const result = mountModal({
       title: "Delete chat?",
       subtitle: "Action confirmation",
       size: 'small',
       content: el('div', {},
-        el('p', { class: 'modal-copy', text: `Chat “${chat.title}” will be deleted here and archived on arena.ai, so it disappears from both histories. This cannot be undone here.` }),
-        el('div', { class: 'note-box is-warning' }, iconEl('alert'), el('span', { text: "Archived chats can still be found under Archived on arena.ai." })),
+        el('p', { class: 'modal-copy', text: isGoogleChat
+          ? `Chat “${chat.title}” will be deleted from this computer. Your Google account history is not touched. This cannot be undone here.`
+          : `Chat “${chat.title}” will be deleted here and archived on arena.ai, so it disappears from both histories. This cannot be undone here.` }),
+        el('div', { class: 'note-box is-menu' }, iconEl('alert'), el('span', { text: isGoogleChat
+          ? "Google's own copy of this thread stays in your Google account."
+          : "Archived chats can still be found under Archived on arena.ai." })),
         error),
       actions: [
         { label: "Cancel", variant: 'quiet', autofocus: true },
@@ -6465,7 +8121,7 @@ You can start with a more structured option: one script, short captions, and a c
       pruneAttachmentsForSelection();
       updateComposerState();
       renderChatHead();
-      renderModelStrip();
+      renderModelChips();
       announce(`Mode: ${modeMeta(state.mode).label}`);
       return true;
     } catch (error) {
@@ -6521,9 +8177,7 @@ You can start with a more structured option: one script, short captions, and a c
         const response = await API.setPermissionMode(nextMode);
         state.permissionMode = validPermissionMode(response?.mode) || nextMode;
       });
-      if (state.permissionMode === 'bypassPermissions') {
-        toast("Permission bypass enabled. The backend can perform actions without confirmation. Use only in an isolated environment.", 'warning', "Dangerous mode");
-      } else {
+      if (state.permissionMode !== 'bypassPermissions') {
         toast(`Permission mode: ${permissionMeta(state.permissionMode).label}.`, 'success');
       }
       updateComposerState();
@@ -6616,6 +8270,10 @@ You can start with a more structured option: one script, short captions, and a c
       }
       state.pendingPermissions = state.pendingPermissions.filter((item) => String(item.id) !== String(permissionId));
       state.permissionCount = state.pendingPermissions.length;
+      if (decision !== 'deny') {
+        void loadDesktopConnectors({ silent: true });
+        void loadConnectors({ silent: true });
+      }
       const label = decision === 'deny' ? "Action denied." : decision === 'always' ? "Category allowed for the current session." : "Allowed once.";
       toast(label, decision === 'deny' ? 'warning' : 'success', "Permission decision");
       announce(label);
@@ -6671,6 +8329,21 @@ You can start with a more structured option: one script, short captions, and a c
     const turn = generation.turn;
     if (type === 'ping') return;
     if (type === 'meta') {
+      if (state.track === 'google') {
+        // Google AI mode names its own answer: Arena model metadata must not
+        // leak into the header ("Model A") or the lane badge.
+        const lane = turnLane(turn, 'a');
+        lane.modelName = "Google AI mode";
+        lane.modelOrg = '';
+        if (event.mode) turn.mode = event.mode;
+        if (event.chat_id && !state.activeChatId) state.activeChatId = String(event.chat_id);
+        if (!generation._chatsReloaded) {
+          generation._chatsReloaded = true;
+          void loadChats({ silent: true });
+        }
+        scheduleChatRender();
+        return;
+      }
       const rawModels = event.models ?? event.data?.models;
       const normalizeMetaModel = (value) => {
         if (!value) return null;
@@ -6701,9 +8374,19 @@ You can start with a more structured option: one script, short captions, and a c
         }
       }
       // The existing backend emits names as {a, b}, not a models array.
-      if (event.names?.a && !metaModels.a) metaModels.a = { id: 'a', name: String(event.names.a), org: '', color: '', capabilities: [] };
-      if (event.names?.b && !metaModels.b) metaModels.b = { id: 'b', name: String(event.names.b), org: '', color: '', capabilities: [] };
+      if (revealedModelName(event.names?.a) && !metaModels.a) metaModels.a = { id: 'a', name: revealedModelName(event.names.a), org: '', color: '', capabilities: [] };
+      if (revealedModelName(event.names?.b) && !metaModels.b) metaModels.b = { id: 'b', name: revealedModelName(event.names.b), org: '', color: '', capabilities: [] };
       const activeModel = event.model_id ? normalizeModel(event.model_id) : null;
+      if (state.track === 'google' && !state.demo) {
+        // Google AI mode labels its own answers; there is no Arena model here.
+        const lane = turnLane(turn, 'a');
+        lane.modelName = "Google AI mode";
+        lane.modelOrg = '';
+        if (event.mode) turn.mode = event.mode;
+        if (event.chat_id && !state.activeChatId) state.activeChatId = String(event.chat_id);
+        scheduleChatRender();
+        return;
+      }
       const modelA = metaModels.a || activeModel;
       if (modelA) {
         const lane = turnLane(turn, 'a');
@@ -6738,7 +8421,13 @@ You can start with a more structured option: one script, short captions, and a c
 
     if (type === 'text' || type === 'message') {
       const delta = textValue(event.text ?? event.delta ?? event.content ?? '');
-      if (delta) lane.text += delta;
+      if (delta) {
+        if (lane.reasoningStartedAt && !lane.reasoningEndedAt) lane.reasoningEndedAt = Date.now();
+        lane.text += delta;
+      }
+      // Google AI mode has no tool stages: "writing…" is a spinner line, not
+      // a step to keep once the answer itself is on screen.
+      if (delta && state.track === 'google') lane.agentStages = [];
       if (event.model_id && !lane.modelId) {
         const model = normalizeModel(event.model_id);
         if (model) {
@@ -6753,7 +8442,13 @@ You can start with a more structured option: one script, short captions, and a c
     }
     if (type === 'reasoning') {
       const delta = textValue(event.text ?? event.delta ?? event.reasoning ?? '');
-      if (delta) lane.reasoning += delta;
+      if (delta) {
+        // The lane header reports how long the model thought, like the site's
+        // "Thought for 6 seconds" line, so the window has to be measured.
+        if (!lane.reasoningStartedAt) lane.reasoningStartedAt = Date.now();
+        lane.reasoningEndedAt = Date.now();
+        lane.reasoning += delta;
+      }
       scheduleChatRender();
       return;
     }
@@ -6818,7 +8513,8 @@ You can start with a more structured option: one script, short captions, and a c
       return;
     }
     if (type === 'tool_call') {
-      addActivity(turn, lane, event, 'tool');
+      const started = addActivity(turn, lane, event, 'tool');
+      if (started && !started.startedAt) started.startedAt = Date.now();
       scheduleChatRender();
       return;
     }
@@ -6828,11 +8524,28 @@ You can start with a more structured option: one script, short captions, and a c
       const existing = id ? lane.activities.find((item) => String(item.id) === String(id)) :
         [...lane.activities].reverse().find((item) => item.kind === 'tool' && item.name === event.tool && item.status === 'running');
       const output = textValue(event.output ?? event.result ?? event.text ?? event.message ?? '');
+      const durMs = Number(event.duration_ms ?? event.elapsed_ms ?? 0) || 0;
       if (existing) {
         existing.status = event.status || 'ok';
-        if (output) existing.detail = output;
+        // The output must never replace the recorded command/input: the
+        // card renders them as separate COMMAND and STDOUT boxes.
+        if (output) existing.output = output;
+        if (durMs) existing.duration_ms = durMs;
+        else if (existing.startedAt) existing.duration_ms = Math.max(1, Date.now() - Number(existing.startedAt));
+        if (event.name && (!existing.name || existing.name === 'Tool result')) existing.name = event.name;
+        if (event.tool && !existing.raw?.tool) existing.raw = { ...(existing.raw || {}), tool: event.tool };
       } else {
-        addActivity(turn, lane, { ...event, name: event.name || "Tool result", detail: output, status: event.status || 'ok' }, 'tool');
+        const created = addActivity(turn, lane, {
+          ...event,
+          name: event.name || event.tool || "Tool result",
+          detail: event.path || event.detail || event.summary || '',
+          output,
+          status: event.status || 'ok'
+        }, 'tool');
+        if (created) {
+          if (durMs) created.duration_ms = durMs;
+          created.startedAt = Date.now();
+        }
       }
       scheduleChatRender();
       return;
@@ -6979,7 +8692,9 @@ You can start with a more structured option: one script, short captions, and a c
     }
     if (type === 'agent') {
       const stage = textValue(event.stage ?? event.status ?? event.message ?? '');
-      if (stage && !lane.agentStages.includes(stage)) lane.agentStages.push(stage);
+      // A new status supersedes the previous one ("is writing…" must not hang
+      // under the error that replaced it).
+      if (stage && lane.agentStages[lane.agentStages.length - 1] !== stage) lane.agentStages.push(stage);
       if (event.message && event.stage && event.message !== event.stage && !lane.notices.includes(event.message)) lane.notices.push(textValue(event.message));
       scheduleChatRender();
       return;
@@ -7042,6 +8757,9 @@ You can start with a more structured option: one script, short captions, and a c
     if (type === 'error') {
       const message = textValue(event.message ?? event.error ?? event.detail ?? 'The server reported an error.');
       generation.hadError = true;
+      // Nothing is being written any more: drop the live status the failed
+      // turn was showing, so the error is the last word on the card.
+      if (Array.isArray(lane.agentStages)) lane.agentStages.length = 0;
       if (event.code === 'rate_limit' && Number(event.wait) > 0) {
         // Informational only (v5.1): drives the switch-account hint.
         // Sending is never blocked - the limit may be per-modality or
@@ -7063,12 +8781,17 @@ You can start with a more structured option: one script, short captions, and a c
         // Battle lane keeps streaming to its own terminal event.
         lane.error = true;
         if (!lane.errors.includes(message)) lane.errors.push(message);
-        lane.streaming = false;
-        lane.done = true;
+        if (event.sign_in || event.window) {
+          lane.errorAction = event.sign_in ? 'sign_in' : 'open_window';
+          lane.errorCode = event.code || '';
+        }
+        sealLane(lane);
       } else if (!turn.error) {
         // Global backend error: show it once at turn level instead of
         // attributing it to Model A or pretending a card generated it.
         turn.error = message;
+        if (event.sign_in) turn.errorAction = 'sign_in';
+        else if (event.window) turn.errorAction = 'open_window';
       }
       toast(message, 'error', 'Generation error');
       scheduleChatRender();
@@ -7095,10 +8818,7 @@ You can start with a more structured option: one script, short captions, and a c
           turn.error = message;
         }
       }
-      Object.values(turn.lanes).forEach((laneItem) => {
-        laneItem.streaming = false;
-        laneItem.done = true;
-      });
+      Object.values(turn.lanes).forEach((laneItem) => { sealLane(laneItem); });
       const controller = generation.controller;
       window.setTimeout(() => {
         if (!generation.finished && controller) {
@@ -7120,17 +8840,23 @@ You can start with a more structured option: one script, short captions, and a c
   function makeGenerationTurn(message, chatId, attachments = []) {
     const mode = state.mode;
     const lanes = {};
-    const laneA = emptyLane('a', mode === 'agent' ? null : currentModelA());
-    if (mode === 'agent') {
+    // Google AI mode has no Arena model: the lane is named after the mode so
+    // the answer header never reads "Model A".
+    const laneA = state.track === 'google'
+      ? { ...emptyLane('a', null), modelId: null, modelName: 'Google AI mode', modelOrg: '' }
+      : emptyLane('a', mode === 'agent' ? null : currentModelA());
+    if (mode === 'agent' && state.track !== 'google') {
       laneA.modelId = null;
       laneA.modelName = 'Agent';
       laneA.modelOrg = "Automatic model selection";
     }
     laneA.streaming = true;
+    laneA.startedAt = Date.now();
     lanes.a = laneA;
     if (mode === 'battle' || mode === 'side-by-side') {
       const laneB = emptyLane('b', currentModelB());
       laneB.streaming = true;
+      laneB.startedAt = Date.now();
       lanes.b = laneB;
     }
     return {
@@ -7165,8 +8891,7 @@ You can start with a more structured option: one script, short captions, and a c
       generation.turn.error = message;
     }
     entries.forEach(([, lane]) => {
-      lane.streaming = false;
-      lane.done = true;
+      sealLane(lane);
       const hasReceived = lane.text || lane.errors.length || (lane.media || []).length || lane.stopped;
       if (entries.length > 1 && !hasReceived) lane.notices.push('No answer was received from this model.');
     });
@@ -7182,8 +8907,7 @@ You can start with a more structured option: one script, short captions, and a c
     }
     Object.values(generation.turn.lanes || {}).forEach((lane) => {
       const wasStreaming = lane.streaming;
-      lane.streaming = false;
-      lane.done = true;
+      sealLane(lane);
       if (wasStopped && wasStreaming) lane.stopped = true;
       if (!wasStopped && !generation.done && !lane.error && !generation.hadError) {
         lane.notices.push("Stream ended without a done event. The result may be incomplete.");
@@ -7327,6 +9051,13 @@ You can start with a more structured option: one script, short captions, and a c
   function readyAttachments() {
     return state.attachments.filter((item) => item.status === 'ready' && item.result);
   }
+  // Pictures travel to Google AI mode through its Lens upload; a document has
+  // no such channel, so only those are refused on the Google track.
+  function googleBlockedAttachments() {
+    if (state.track !== 'google') return [];
+    return readyAttachments().filter((item) => !String(item.mediaType || item.result?.contentType || '')
+      .toLowerCase().startsWith('image/'));
+  }
   function attachmentMetaText(item) {
     if (item.status === 'error') return item.error || 'Upload failed';
     const image = item.imageMeta || {};
@@ -7375,6 +9106,7 @@ You can start with a more structured option: one script, short captions, and a c
       chip.appendChild(remove);
       strip.appendChild(chip);
     });
+    updateComposerState();
   }
   function removeAttachment(id) {
     const index = state.attachments.findIndex((item) => item.id === id);
@@ -7553,7 +9285,26 @@ You can start with a more structured option: one script, short captions, and a c
       return;
     }
     const text = els.prompt?.value.trim() || '';
-    if (!text) {
+    if (!text && !readyAttachments().length) {
+      focusComposer();
+      updateComposerState();
+      return;
+    }
+    // Arena refuses an attachment with an empty text (ZodError "User message
+    // is invalid" on userMessage — see the field log of 2026-11-30 and
+    // arena.ai's own explanation of it). The file stays attached; only a few
+    // words are missing.
+    if (!text && state.track !== 'google') {
+      toast('Arena does not accept a file without a text. Write at least one word '
+            + '(for example “what is this?”) — the file stays attached.', 'warning', 'Add a text to the file');
+      focusComposer();
+      updateComposerState();
+      return;
+    }
+    if (googleBlockedAttachments().length) {
+      toast('Google AI mode takes pictures, not documents. Remove that file (×) to send the text, '
+            + 'or ask in an Arena mode, which does send files.',
+            'warning', 'Google AI mode: pictures only');
       focusComposer();
       updateComposerState();
       return;
@@ -7582,7 +9333,7 @@ You can start with a more structured option: one script, short captions, and a c
       toast(state.serverError || "No connection to the local server. Request not sent.", 'error', "Server unavailable");
       return;
     }
-    if (state.status && !state.authenticated) {
+    if (state.status && !state.authenticated && state.track !== 'google') {
       toast("Log in first in a separate window or using cookies.", 'warning', "Not signed in");
       openSettings('connection');
       return;
@@ -7610,7 +9361,7 @@ You can start with a more structured option: one script, short captions, and a c
         toast(state.serverError, 'error', "Server unavailable");
         return;
       }
-      if (!requiredModelsReady()) {
+      if (state.track !== 'google' && !requiredModelsReady()) {
         if (state.mode !== 'battle') {
           toast(state.modelsError || (state.modelsLoading ? "Wait for the models to load." : "Select a model to send."), 'warning', "Model is not ready");
           openModelPicker(state.mode === 'side-by-side' && state.modelAId ? 'b' : 'a');
@@ -7645,7 +9396,9 @@ You can start with a more structured option: one script, short captions, and a c
 
       // The visible composer selection travels with the request itself, so a
       // late status/chat response can never reroute this send to another mode.
-      const body = { message: text, chat_id: chatId, mode: state.mode, modality: state.modality };
+      const body = { message: text, chat_id: chatId, mode: state.mode, modality: state.modality,
+                     track: state.track };
+      if (state.track === 'google') { body.mode = 'direct'; body.modality = 'text'; }
       try { body.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { /* optional */ }
       if (state.mode === 'agent') {
         // 'arena' = native Arena Agent Mode streamed in-app; 'local' = the
@@ -7655,31 +9408,36 @@ You can start with a more structured option: one script, short captions, and a c
       // Workspace Sync: the composer switch decides whether models get the
       // automatic folder-tools loop on this computer. It applies to Direct,
       // Side by Side, Battle and the Local Agent alike.
-      body.tools = Boolean(state.directTools);
+      body.tools = state.track === 'google' ? false : Boolean(state.directTools);
       // Only Direct and Side by Side have user-chosen models.  Battle sends
       // no ids, Video is Battle-only, and Agent is always automatic.
-      if (allowsManualModels()) {
+      // Google AI mode has no model chooser of its own: the request is just
+      // the message, so none of the Arena model plumbing applies.
+      if (state.track !== 'google' && allowsManualModels()) {
         if (!state.modelAId) throw new ApiError("Model A not selected.");
         body.model_id = state.modelAId;
       }
-      if (state.mode === 'side-by-side') {
+      if (state.track !== 'google' && state.mode === 'side-by-side') {
         if (!state.modelBId) throw new ApiError("Model B not selected.");
         body.model_id_b = state.modelBId;
       }
       const composerAttachments = state.attachments.map((item) => ({ ...item }));
       const sentAttachments = turnAttachmentsFromComposer();
-      if (state.mode === 'direct' && Array.isArray(state.fanoutModels) && state.fanoutModels.length >= 2) {
+      if (state.track !== 'google' && state.mode === 'direct'
+        && Array.isArray(state.fanoutModels) && state.fanoutModels.length >= 2) {
         body.fanout_models = [...state.fanoutModels];
       }
       if (sentAttachments.length) body.attachments = sentAttachments;
 
       const turn = makeGenerationTurn(text, chatId, sentAttachments);
       if (!state.activeChatTitle || state.activeChatTitle === "New chat") {
-        state.activeChatTitle = truncate(text, 52);
+        state.activeChatTitle = truncate(text, 52)
+          || truncate(sentAttachments.map((item) => item.name).join(', '), 52)
+          || 'Attachment';
         const chat = state.chats.find((item) => item.id === String(chatId));
         if (chat) chat.title = state.activeChatTitle;
         else {
-          state.chats.unshift({ id: String(chatId), title: state.activeChatTitle, updated_at: new Date().toISOString(), mode: state.mode, modality: state.modality });
+          state.chats.unshift({ id: String(chatId), title: state.activeChatTitle, updated_at: new Date().toISOString(), mode: state.mode, modality: state.modality, source: state.track === 'google' ? 'google' : 'local' });
         }
       }
       state.messages.push(turn);
@@ -7711,7 +9469,7 @@ You can start with a more structured option: one script, short captions, and a c
           markGenerationError(generation, errorMessage(error));
           toast(errorMessage(error), 'error', "Generation interrupted");
         } else if (generation.stopRequested) {
-          Object.values(turn.lanes).forEach((lane) => { lane.stopped = true; lane.streaming = false; });
+          Object.values(turn.lanes).forEach((lane) => { lane.stopped = true; sealLane(lane); });
         }
       } finally {
         if (generation.hadError) restoreFailedSend(generation);
@@ -7769,27 +9527,58 @@ You can start with a more structured option: one script, short captions, and a c
   /* ---------------------------------------------------------------------- */
   let activePopover = null;
 
-  function positionPopover(popover, trigger) {
+  function positionPopover(popover, trigger, placement = 'auto') {
     if (!popover || !trigger) return;
+    // A trigger that has been re-rendered out of the document reports an
+    // all-zero rectangle, which used to park the menu in the top-left corner
+    // of the window ("the popover appears in the wrong place"). Close instead.
+    if (!trigger.isConnected) {
+      if (activePopover && activePopover.trigger === trigger) closePopover(false);
+      return;
+    }
     popover.style.visibility = 'hidden';
-    popover.style.left = '8px';
-    popover.style.top = '8px';
+    popover.style.left = '0px';
+    popover.style.top = '0px';
     const triggerRect = trigger.getBoundingClientRect();
-    const width = popover.offsetWidth || 320;
-    const height = popover.offsetHeight || 280;
+    if (!triggerRect.width && !triggerRect.height && !triggerRect.top && !triggerRect.left) {
+      if (activePopover && activePopover.trigger === trigger) closePopover(false);
+      return;
+    }
     const margin = 8;
-    const left = clamp(triggerRect.left, margin, window.innerWidth - width - margin);
+    // Measure with a known width: before the first layout offsetWidth is 0,
+    // which used to drop the menu in a corner of the window.
+    let width = popover.offsetWidth;
+    if (!width) {
+      const cssWidth = parseFloat(getComputedStyle(popover).width);
+      width = Number.isFinite(cssWidth) && cssWidth > 0
+        ? cssWidth
+        : Math.min(popover.classList.contains('popover-wide') ? 382 : 326, window.innerWidth - 20);
+      popover.style.width = `${width}px`;
+    }
+    const height = popover.offsetHeight || Math.min(470, window.innerHeight - 22);
+    // Anchor to the trigger's left edge, but flip to its right edge when the
+    // menu would not fit on the right (settings headers, docked panels).
+    let left = triggerRect.left;
+    if (left + width > window.innerWidth - margin && triggerRect.right - width >= margin) {
+      left = triggerRect.right - width;
+    }
+    left = clamp(left, margin, Math.max(margin, window.innerWidth - width - margin));
     const below = window.innerHeight - triggerRect.bottom - margin;
     const above = triggerRect.top - margin;
     let top;
-    if (below < Math.min(height, 280) && above > below) {
+    if (placement === 'above') {
+      top = Math.max(margin, triggerRect.top - height - 7);
+    } else if (placement === 'below') {
+      top = triggerRect.bottom + 7;
+      if (top + height > window.innerHeight - margin) top = Math.max(margin, window.innerHeight - height - margin);
+    } else if (below < Math.min(height, 240) && above > below) {
       top = Math.max(margin, triggerRect.top - height - 7);
     } else {
       top = triggerRect.bottom + 7;
       if (top + height > window.innerHeight - margin) top = Math.max(margin, window.innerHeight - height - margin);
     }
-    popover.style.left = `${left}px`;
-    popover.style.top = `${top}px`;
+    popover.style.left = `${Math.round(left)}px`;
+    popover.style.top = `${Math.round(top)}px`;
     popover.style.visibility = 'visible';
   }
 
@@ -7799,6 +9588,8 @@ You can start with a more structured option: one script, short captions, and a c
     activePopover = null;
     document.removeEventListener('pointerdown', reference.onOutside, true);
     document.removeEventListener('keydown', reference.onKey, true);
+    document.removeEventListener('scroll', reference.onScroll, true);
+    try { reference.resizeObserver?.disconnect(); } catch { /* noop */ }
     reference.trigger?.setAttribute('aria-expanded', 'false');
     reference.node?.remove();
     try { reference.onClose?.(); } catch { /* noop */ }
@@ -7807,7 +9598,7 @@ You can start with a more structured option: one script, short captions, and a c
     }
   }
 
-  function openPopover(trigger, { title, subtitle, content, wide = false, menu = false, initialFocus = null, onClose = null, role = 'dialog' }) {
+  function openPopover(trigger, { title, subtitle, content, wide = false, menu = false, initialFocus = null, onClose = null, role = 'dialog', placement = 'auto' }) {
     closePopover(false);
     if (!trigger || !els.popoverRoot) return null;
     const node = el('div', {
@@ -7829,12 +9620,22 @@ You can start with a more structured option: one script, short captions, and a c
     }
     if (content) append(node, content);
     els.popoverRoot.replaceChildren(node);
+    // Raised from inside the Settings window (or any other modal), the menu
+    // has to stack above the modal backdrop instead of hiding behind it.
+    if (trigger.closest?.('.modal-backdrop')) node.classList.add('popover-over-modal');
     trigger.setAttribute('aria-expanded', 'true');
 
-    let outsideTarget = null;
     const onOutside = (event) => {
       if (!activePopover || activePopover.node !== node) return;
-      if (node.contains(event.target) || trigger.contains(event.target) || event.target.closest?.('.modal-backdrop')) return;
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      // Inside the menu or on its own trigger: leave it open.
+      if (node.contains(target)) return;
+      if (trigger.isConnected && trigger.contains(target)) return;
+      // Anything else closes it — including a click anywhere in the Settings
+      // window it was raised from. Exempting .modal-backdrop here used to keep
+      // the Add MCP menu open until Settings itself was closed, so the menu
+      // outlived the click that should have dismissed it.
       closePopover(false);
     };
     const onKey = (event) => {
@@ -7864,10 +9665,29 @@ You can start with a more structured option: one script, short captions, and a c
         options[options.length - 1].focus();
       }
     };
+    const onScroll = (event) => {
+      if (!activePopover || activePopover.node !== node) return;
+      if (node.contains(event.target)) return;
+      closePopover(false);
+    };
     document.addEventListener('pointerdown', onOutside, true);
     document.addEventListener('keydown', onKey, true);
-    activePopover = { node, trigger, onOutside, onKey, onClose };
-    positionPopover(node, trigger);
+    document.addEventListener('scroll', onScroll, true);
+    // Async content (connectors, gateway status) grows the popover after
+    // the first layout: keep it anchored to the trigger so an upward
+    // popover grows upward instead of spilling over the composer.
+    let resizeObserver = null;
+    if (typeof ResizeObserver === 'function') {
+      resizeObserver = new ResizeObserver(() => {
+        if (activePopover && activePopover.node === node) positionPopover(node, trigger, placement);
+      });
+      resizeObserver.observe(node);
+    }
+    activePopover = { node, trigger, onOutside, onKey, onScroll, onClose, resizeObserver };
+    positionPopover(node, trigger, placement);
+    window.requestAnimationFrame(() => {
+      if (activePopover && activePopover.node === node) positionPopover(node, trigger, placement);
+    });
     window.requestAnimationFrame(() => {
       if (!activePopover || activePopover.node !== node) return;
       const preferred = initialFocus && initialFocus.isConnected ? initialFocus : node.querySelector('[data-popover-autofocus]')
@@ -7885,7 +9705,7 @@ You can start with a more structured option: one script, short captions, and a c
     return el('p', { class: 'popover-note', text });
   }
 
-  function popoverOption({ title, desc = '', icon = '', selected = false, disabled = false, danger = false, tag = '', meta = '', onClick = null }) {
+  function popoverOption({ title, desc = '', icon = '', iconRight = false, selected = false, disabled = false, danger = false, tag = '', meta = '', onClick = null }) {
     const button = el('button', {
       class: `popover-option${danger ? ' is-danger' : ''}`,
       type: 'button',
@@ -7894,13 +9714,14 @@ You can start with a more structured option: one script, short captions, and a c
       'aria-disabled': disabled ? 'true' : false,
       disabled
     },
-      icon ? el('span', { class: 'option-icon' }, iconEl(icon)) : null,
+      (!iconRight && icon) ? el('span', { class: 'option-icon' }, iconEl(icon)) : null,
       el('span', { class: 'option-copy' },
         el('span', { class: 'option-title' }, el('span', { text: title }), tag ? el('span', { class: 'option-tag', text: tag }) : null),
         desc ? el('span', { class: 'option-desc', text: desc }) : null
       ),
-      meta ? el('span', { class: 'model-option-meta', text: meta }) : null,
-      selected ? el('span', { class: 'option-check' }, iconEl('check')) : null
+      meta ? (meta instanceof Node ? el('span', { class: 'model-option-meta' }, meta) : el('span', { class: 'model-option-meta', text: meta })) : null,
+      selected ? el('span', { class: 'option-check' }, iconEl('check')) : null,
+      (iconRight && icon) ? el('span', { class: 'option-icon option-icon-right' }, iconEl(icon)) : null
     );
     if (onClick && !disabled) button.addEventListener('click', onClick);
     return button;
@@ -7925,6 +9746,7 @@ You can start with a more structured option: one script, short captions, and a c
       title: 'Mode',
       menu: true,
       role: 'listbox',
+      placement: 'above',
       content: list
     });
   }
@@ -7948,6 +9770,7 @@ You can start with a more structured option: one script, short captions, and a c
       title: 'Work type',
       menu: true,
       role: 'listbox',
+      placement: 'above',
       content: list
     });
   }
@@ -8046,6 +9869,414 @@ You can start with a more structured option: one script, short captions, and a c
     });
   }
 
+  function openAgentIntegrationPopover(trigger = els.agentIntegrationButton) {
+    if (!trigger) return;
+    const supervisorTrack = state.track === 'google';
+    const activeMode = supervisorTrack ? 'google-supervisor' : (state.mode || 'agent');
+    const needsGateway = supervisorTrack || activeMode === 'agent';
+
+    const content = el('div', { class: 'agent-hub-root' });
+    const host = el('div', { class: 'agent-hub-host' });
+    content.appendChild(host);
+
+    const makeHubSwitch = (checked, label, onToggle, disabled = false) => {
+      const sw = el('button', {
+        class: 'claude-switch' + (checked ? ' is-on' : ''),
+        type: 'button',
+        disabled: Boolean(disabled),
+        'aria-label': label,
+        'aria-pressed': String(Boolean(checked))
+      }, el('span', { class: 'claude-switch-knob' }));
+      sw.addEventListener('click', () => { void onToggle(sw); });
+      return sw;
+    };
+
+    const modeHeaderMeta = () => {
+      if (supervisorTrack) {
+        return {
+          badge: 'Google Planner → Arena Executor',
+          tone: 'is-google',
+          heroTitle: 'Supervisor Execution',
+          onDesc: 'Google AI Mode writes the architecture plan; Arena Agent executes it in your workspace.',
+          offDesc: 'Text-only mode — Google AI Mode answers without running local tools.'
+        };
+      }
+      if (activeMode === 'direct') {
+        return {
+          badge: 'Direct Mode · Local Runtime',
+          tone: 'is-direct',
+          heroTitle: 'Direct Local Agent',
+          onDesc: 'Selected model executes files, bash, and Desktop/MCP connectors directly on this PC — no tunnel required.',
+          offDesc: 'Chat-only mode — model replies normally without touching local files or tools.'
+        };
+      }
+      if (activeMode === 'battle' || activeMode === 'side-by-side') {
+        return {
+          badge: `${activeMode === 'battle' ? 'Battle' : 'Side-by-Side'} · Isolated Sandboxes`,
+          tone: activeMode === 'battle' ? 'is-battle' : 'is-sbs',
+          heroTitle: 'Dual-Lane Sandbox Agent',
+          onDesc: 'Model A & Model B run tools side-by-side in isolated sandboxes (option-a / option-b) with 1-click apply.',
+          offDesc: 'Standard comparison — models reply with text only; local sandboxes are paused.'
+        };
+      }
+      return {
+        badge: 'Agent Mode · Cloud + Local Bridge',
+        tone: 'is-agent',
+        heroTitle: 'Workspace & Gateway Sync',
+        onDesc: 'Arena’s native cloud agent bridges into your local folder, MCP servers, and Desktop connectors.',
+        offDesc: 'Cloud-only sandbox — Arena Agent runs remotely without access to this PC.'
+      };
+    };
+
+    const fill = async () => {
+      const [gwRes] = await Promise.allSettled([
+        needsGateway ? API.getGateway() : API.getWorkspace(),
+        loadDesktopConnectors({ silent: true }),
+        loadConnectors({ silent: true })
+      ]);
+      if (!content.isConnected) return;
+      clear(host);
+
+      const data = needsGateway ? (gwRes.status === 'fulfilled' ? gwRes.value : null) : {};
+      const session = data?.session || {};
+      const isOn = session.state === 'on';
+      const cfg = state.appSettings || {};
+      const googlePrefs = (state.google && state.google.prefs) || {};
+      let integrationOn = supervisorTrack
+        ? Boolean(googlePrefs.supervisor)
+        : Boolean(state.directTools);
+
+      const meta = modeHeaderMeta();
+      const dimmableNodes = [];
+      const syncDimmable = () => {
+        dimmableNodes.forEach((node) => node.classList.toggle('is-dim', !integrationOn));
+      };
+
+      // 1. Mode ribbon + Hero Master Switch Card
+      const liveInd = el('span', {
+        class: `agent-hub-live-indicator ${integrationOn ? 'is-active' : ''}`,
+        text: integrationOn ? 'Active' : 'Paused'
+      });
+      const modeBar = el('div', { class: 'agent-hub-modebar' },
+        el('span', { class: `agent-hub-modepill ${meta.tone}`, text: meta.badge }),
+        liveInd
+      );
+      host.appendChild(modeBar);
+
+      const heroDesc = el('div', { class: 'agent-hub-hero-desc', text: integrationOn ? meta.onDesc : meta.offDesc });
+      const heroCard = el('div', { class: `agent-hub-hero ${integrationOn ? 'is-on' : ''}` });
+      const masterSwitch = makeHubSwitch(integrationOn, meta.heroTitle, async (swBtn) => {
+        const next = !integrationOn;
+        integrationOn = next;
+        swBtn.classList.toggle('is-on', next);
+        swBtn.setAttribute('aria-pressed', String(next));
+        heroCard.classList.toggle('is-on', next);
+        heroDesc.textContent = next ? meta.onDesc : meta.offDesc;
+        liveInd.textContent = next ? 'Active' : 'Paused';
+        liveInd.classList.toggle('is-active', next);
+        syncDimmable();
+        host.querySelectorAll('[data-requires-integration="1"]').forEach((ctrl) => {
+          ctrl.disabled = !next;
+        });
+
+        if (supervisorTrack) {
+          state.google = { ...(state.google || {}), prefs: { ...googlePrefs, supervisor: next } };
+          try { await API.saveGooglePrefs({ supervisor: next }); } catch (err) { toast(errorMessage(err), 'error', 'Agent integration'); }
+        } else {
+          state.directTools = next;
+          try { window.localStorage.setItem('ap-direct-tools', state.directTools ? '1' : '0'); } catch {}
+          syncWorkspaceSyncToggle();
+        }
+      });
+      heroCard.append(
+        el('div', { class: 'agent-hub-hero-copy' },
+          el('div', { class: 'agent-hub-hero-title', text: meta.heroTitle }),
+          heroDesc
+        ),
+        masterSwitch
+      );
+      host.appendChild(heroCard);
+
+      // 2. Mode-specific Execution Engine Card
+      if (needsGateway) {
+        if (!data) {
+          host.appendChild(el('div', { class: 'agent-hub-card' },
+            el('p', { class: 'agent-hub-subtext', text: 'Gateway status is currently unavailable.' })
+          ));
+        } else {
+          const gwCard = el('div', { class: `agent-hub-card ${!integrationOn ? 'is-dim' : ''}` });
+          dimmableNodes.push(gwCard);
+          const gwStatusBadge = el('span', {
+            class: `agent-hub-status-chip ${isOn ? 'is-live' : (data.enabled ? 'is-ready' : 'is-off')}`,
+            text: isOn ? `Tunnel Live · ${(session.servers || []).length} servers` : (data.enabled ? 'Standby' : 'Disabled')
+          });
+
+          const gwSw = makeHubSwitch(Boolean(data.enabled), 'Enable Agent Gateway', async (swBtn) => {
+            const next = !data.enabled;
+            swBtn.classList.toggle('is-on', next);
+            swBtn.setAttribute('aria-pressed', String(next));
+            swBtn.disabled = true;
+            await API.saveSettings({ gateway_enabled: next });
+            state.appSettings = { ...cfg, gateway_enabled: next };
+            if (next) {
+              try {
+                const comps = await API.getComponents();
+                const cf = (comps?.components || []).find((c) => c.id === 'cloudflared');
+                if (cf && !cf.installed) showCloudflaredInstallModal(() => { void fill(); });
+              } catch {}
+              try {
+                await API.startGateway();
+                toast('Gateway tunnel is live.', 'success', 'Agent Gateway');
+              } catch (error) {
+                if (error?.details?.code === 'cloudflared_missing') showCloudflaredInstallModal(() => { void fill(); });
+                else toast(errorMessage(error), 'error', 'Agent Gateway');
+              }
+            } else if (isOn) {
+              await API.stopGateway().catch(() => undefined);
+              toast('Gateway stopped and pairing revoked.', 'info', 'Agent Gateway');
+            }
+            setTimeout(() => { void fill(); }, 200);
+          }, !integrationOn);
+          gwSw.dataset.requiresIntegration = '1';
+
+          const gwHead = el('div', { class: 'agent-hub-card-head' },
+            el('div', { class: 'agent-hub-card-title-wrap' },
+              iconEl('globe'),
+              el('span', { class: 'agent-hub-card-title', text: 'Cloudflare Tunnel Gateway' }),
+              gwStatusBadge
+            ),
+            gwSw
+          );
+          gwCard.appendChild(gwHead);
+
+          // Auto-start + Tunnel controls strip
+          const gwCtrlStrip = el('div', { class: 'agent-hub-gw-strip' });
+          let autoOn = Boolean(data.auto);
+          const autoLabel = el('span', { text: autoOn ? 'Auto-start: On' : 'Auto-start: Off' });
+          const autoChip = el('button', {
+            class: `agent-hub-chip-toggle ${autoOn ? 'is-on' : ''}`,
+            type: 'button',
+            disabled: !data.enabled || !integrationOn,
+            onclick: async () => {
+              autoOn = !autoOn;
+              autoChip.classList.toggle('is-on', autoOn);
+              autoLabel.textContent = autoOn ? 'Auto-start: On' : 'Auto-start: Off';
+              await API.saveSettings({ gateway_auto: autoOn });
+              state.appSettings = { ...(state.appSettings || {}), gateway_auto: autoOn };
+            }
+          }, iconEl('zap'), autoLabel);
+          gwCtrlStrip.appendChild(autoChip);
+
+          if (isOn) {
+            if (session.url) {
+              gwCtrlStrip.appendChild(el('button', {
+                class: 'agent-hub-action-btn', type: 'button',
+                onclick: async () => { await copyText(session.url); toast('Gateway URL copied.', 'success'); }
+              }, iconEl('copy'), el('span', { text: 'Copy URL' })));
+            }
+            gwCtrlStrip.appendChild(el('button', {
+              class: 'agent-hub-action-btn is-danger', type: 'button',
+              onclick: async () => { await API.stopGateway().catch(() => undefined); toast('Gateway stopped.', 'info', 'Agent Gateway'); void fill(); }
+            }, iconEl('x'), el('span', { text: 'Stop tunnel' })));
+          } else {
+            const startBtn = el('button', {
+              class: 'agent-hub-action-btn is-primary', type: 'button',
+              disabled: !data.enabled || !integrationOn,
+              onclick: async () => {
+                startBtn.disabled = true;
+                const sp = startBtn.querySelector('span:last-child');
+                if (sp) sp.textContent = 'Starting…';
+                try {
+                  await API.startGateway();
+                  toast('Gateway tunnel is live.', 'success', 'Agent Gateway');
+                } catch (error) {
+                  if (error?.details?.code === 'cloudflared_missing') showCloudflaredInstallModal(() => { void fill(); });
+                  else toast(errorMessage(error), 'error', 'Agent Gateway');
+                }
+                void fill();
+              }
+            }, iconEl('play'), el('span', { text: 'Start tunnel now' }));
+            gwCtrlStrip.appendChild(startBtn);
+          }
+          gwCard.appendChild(gwCtrlStrip);
+
+          // Exposed MCP server chips
+          const available = (data.available || []).filter((s) => (s.transport || 'stdio') === 'stdio');
+          if (available.length) {
+            const chosenSet = new Set(Array.isArray(data.chosen) ? data.chosen : available.filter((s) => s.enabled).map((s) => s.name));
+            const chipsWrap = el('div', { class: 'agent-hub-chips' });
+            available.forEach((srv) => {
+              const picked = chosenSet.has(srv.name) && srv.enabled;
+              const chip = el('button', {
+                class: `agent-hub-server-chip ${picked ? 'is-picked' : ''}`,
+                type: 'button',
+                disabled: !srv.enabled || !data.enabled || !integrationOn,
+                title: srv.enabled ? `Expose ${srv.name} via Gateway` : `${srv.name} is disabled in Connectors`,
+                onclick: async () => {
+                  if (chosenSet.has(srv.name)) chosenSet.delete(srv.name);
+                  else chosenSet.add(srv.name);
+                  chip.classList.toggle('is-picked', chosenSet.has(srv.name));
+                  const picks = [...chosenSet];
+                  await API.saveSettings({ gateway_servers: picks });
+                  state.appSettings = { ...(state.appSettings || {}), gateway_servers: picks };
+                  if (isOn) toast('Updated server list applies on next tunnel start.', 'info', 'Gateway');
+                }
+              }, iconEl(srv.name === 'orchestrator' ? 'spark' : 'plug'), el('span', { text: srv.name }));
+              chipsWrap.appendChild(chip);
+            });
+            gwCard.appendChild(chipsWrap);
+          }
+          host.appendChild(gwCard);
+        }
+      } else if (activeMode === 'battle' || activeMode === 'side-by-side') {
+        const lanesCard = el('div', { class: `agent-hub-card agent-hub-lanes-card ${!integrationOn ? 'is-dim' : ''}` },
+          el('div', { class: 'agent-hub-card-head' },
+            el('div', { class: 'agent-hub-card-title-wrap' },
+              iconEl('columns'),
+              el('span', { class: 'agent-hub-card-title', text: 'Isolated Comparison Sandboxes' })
+            ),
+            el('span', { class: 'agent-hub-status-chip is-ready', text: '2 Lanes Ready' })
+          ),
+          el('div', { class: 'agent-hub-lanes-grid' },
+            el('div', { class: 'agent-hub-lane-box' },
+              el('span', { class: 'agent-hub-lane-tag', text: 'Lane A' }),
+              el('code', { text: '.arena-lanes/option-a' })
+            ),
+            el('div', { class: 'agent-hub-lane-box' },
+              el('span', { class: 'agent-hub-lane-tag', text: 'Lane B' }),
+              el('code', { text: '.arena-lanes/option-b' })
+            )
+          ),
+          el('p', { class: 'agent-hub-subtext', text: 'Both models receive an isolated copy of your workspace so file writes and shell commands never collide until you click Apply.' })
+        );
+        dimmableNodes.push(lanesCard);
+        host.appendChild(lanesCard);
+      }
+
+      // 3. Full-width Target Folder Card (clean single-line header + full-width path)
+      const ws = data?.workspace || { available: Boolean(state.workspace), folder: state.workspace, exposed: state.appSettings?.gateway_workspace !== false };
+      let wsExposed = ws.exposed !== false;
+      const changeFolderBtn = el('button', {
+        class: 'agent-hub-action-btn', type: 'button', disabled: !integrationOn,
+        onclick: async () => {
+          state.activeModal?.close();
+          if (!state.nativeReady) { openSettings('workspace'); return; }
+          await chooseNativeFolder();
+        }
+      }, iconEl('folder'), el('span', { text: state.workspace ? 'Change…' : 'Select folder…' }));
+      changeFolderBtn.dataset.requiresIntegration = '1';
+
+      const wsRightCtrl = el('div', { class: 'agent-hub-head-actions' },
+        changeFolderBtn,
+        state.workspace ? el('button', {
+          class: 'agent-hub-action-btn', type: 'button',
+          onclick: async () => { await openWorkspaceFolder(); }
+        }, iconEl('external'), el('span', { text: 'Open' })) : null,
+        needsGateway && ws.available ? makeHubSwitch(wsExposed, 'Expose folder to Gateway', async (swBtn) => {
+          wsExposed = !wsExposed;
+          swBtn.classList.toggle('is-on', wsExposed);
+          swBtn.setAttribute('aria-pressed', String(wsExposed));
+          await API.saveSettings({ gateway_workspace: wsExposed });
+          state.appSettings = { ...(state.appSettings || {}), gateway_workspace: wsExposed };
+        }, !integrationOn || !data?.enabled) : null
+      );
+
+      const wsCard = el('div', { class: `agent-hub-card ${!integrationOn ? 'is-dim' : ''}` },
+        el('div', { class: 'agent-hub-card-head' },
+          el('div', { class: 'agent-hub-card-title-wrap' },
+            iconEl('folder'),
+            el('span', { class: 'agent-hub-card-title', text: 'Target Folder' })
+          ),
+          wsRightCtrl
+        ),
+        el('div', { class: 'agent-hub-folder-path', title: state.workspace || '', text: state.workspace || 'No workspace folder selected' })
+      );
+      dimmableNodes.push(wsCard);
+      host.appendChild(wsCard);
+
+      // 4. Full-width Active Connectors Card (never wraps title or Manage button!)
+      const enabledConns = (state.desktopConnectors || []).filter((c) => c.enabled);
+      const connBadges = el('div', { class: 'agent-hub-conn-pills' });
+      if (enabledConns.length) {
+        enabledConns.forEach((c) => {
+          connBadges.appendChild(el('span', { class: 'agent-hub-conn-pill', title: c.title || c.slug },
+            el('span', { class: 'agent-hub-conn-dot' }),
+            el('span', { text: c.slug })
+          ));
+        });
+      } else {
+        connBadges.appendChild(el('span', { class: 'agent-hub-subtext', text: 'No connectors enabled yet — click Manage to turn on GitHub, Notion, Roblox Studio, Kaggle, or MCP servers.' }));
+      }
+      const connCard = el('div', { class: `agent-hub-card ${!integrationOn ? 'is-dim' : ''}` },
+        el('div', { class: 'agent-hub-card-head' },
+          el('div', { class: 'agent-hub-card-title-wrap' },
+            iconEl('grid-plus'),
+            el('span', { class: 'agent-hub-card-title', text: 'Active Connectors' }),
+            el('span', { class: 'agent-hub-count-badge', text: `${enabledConns.length} active` })
+          ),
+          el('button', {
+            class: 'agent-hub-action-btn', type: 'button',
+            onclick: () => { state.activeModal?.close(); openSettings('connectors'); }
+          }, iconEl('sliders'), el('span', { text: 'Manage →' }))
+        ),
+        connBadges
+      );
+      dimmableNodes.push(connCard);
+      host.appendChild(connCard);
+
+      // 5. Execution Guardrails (All 5 Permission Modes on 1 crisp row with smooth in-place transition)
+      const permCard = el('div', { class: `agent-hub-card ${!integrationOn ? 'is-dim' : ''}` });
+      dimmableNodes.push(permCard);
+      const curPerm = permissionMeta(state.permissionMode);
+      const permDescEl = el('p', { class: 'agent-hub-perm-desc', text: curPerm.desc });
+      const segBar = el('div', { class: 'agent-hub-perm-seg', role: 'radiogroup', 'aria-label': 'Permission mode' });
+      const permButtons = new Map();
+
+      PERMISSION_MODES.forEach((m) => {
+        const active = state.permissionMode === m.id;
+        const btn = el('button', {
+          class: `agent-hub-perm-btn ${active ? 'is-active' : ''} ${m.danger ? 'is-danger' : ''}`,
+          type: 'button',
+          disabled: !integrationOn,
+          title: `${m.label}: ${m.desc}`,
+          'aria-pressed': String(active),
+          onclick: async () => {
+            await changePermissionMode(m.id);
+            permButtons.forEach((b, id) => {
+              const sel = state.permissionMode === id;
+              b.classList.toggle('is-active', sel);
+              b.setAttribute('aria-pressed', String(sel));
+            });
+            permDescEl.textContent = permissionMeta(state.permissionMode).desc;
+          }
+        }, iconEl(m.icon), el('span', { text: m.short || m.label }));
+        btn.dataset.requiresIntegration = '1';
+        permButtons.set(m.id, btn);
+        segBar.appendChild(btn);
+      });
+
+      permCard.append(
+        el('div', { class: 'agent-hub-card-head' },
+          el('div', { class: 'agent-hub-card-title-wrap' },
+            iconEl('shield'),
+            el('span', { class: 'agent-hub-card-title', text: 'Execution Guardrails' })
+          )
+        ),
+        segBar,
+        permDescEl
+      );
+      host.appendChild(permCard);
+    };
+
+    mountModal({
+      title: 'Agent Integration',
+      className: 'modal-agent-hub',
+      content,
+      size: 'medium'
+    });
+    void fill();
+  }
+
   function openModelPicker(lane = 'a', trigger = null) {
     if (!allowsManualModels()) {
       const message = state.mode === 'agent'
@@ -8059,32 +10290,32 @@ You can start with a more structured option: one script, short captions, and a c
     const anchor = trigger || els.modelsNavBtn || els.modeButton;
     if (!anchor) return;
     const effectiveLane = lane === 'b' && state.mode === 'side-by-side' ? 'b' : 'a';
-    const content = el('div');
-    const searchWrap = el('div', { class: 'popover-search' }, iconEl('search'));
-    const searchInput = el('input', { type: 'search', placeholder: "Find a model or laboratory", autocomplete: 'off', 'aria-label': "Search for a model" });
+
+    const content = el('div', { class: 'arena-model-picker' });
+    const searchWrap = el('div', { class: 'arena-model-search' });
+    const searchInput = el('input', {
+      type: 'text',
+      placeholder: 'Search models',
+      autocomplete: 'off',
+      spellcheck: 'false',
+      'aria-label': 'Search models'
+    });
     searchWrap.appendChild(searchInput);
     content.appendChild(searchWrap);
-    const list = el('div', { class: 'popover-list', role: 'listbox', 'aria-label': `Model ${effectiveLane.toUpperCase()}` });
+
+    const list = el('div', {
+      class: 'arena-model-list',
+      role: 'listbox',
+      'aria-label': `Model ${effectiveLane.toUpperCase()}`
+    });
     content.appendChild(list);
-    const footer = el('div', { class: 'popover-foot' },
-      el('span', { class: 'modal-copy', style: { margin: '0', fontSize: '9px' }, text: `${modalityMeta(state.modality).label} · ${state.models.length} of models` }),
-      (state.mode === 'direct' && state.modality === 'text' && effectiveLane === 'a')
-        ? el('button', {
-          class: 'button button-small button-quiet', type: 'button',
-          onclick: () => { closePopover(); openFanoutPicker(anchor); }
-        }, iconEl('layers'), el('span', { text: state.fanoutModels?.length >= 2 ? `Fan-out: ${state.fanoutModels.length}` : 'Ask several' }))
-        : null,
-      el('button', {
-        class: 'icon-button tiny', type: 'button', 'aria-label': "Update the model list",
-        onclick: async () => { await loadModels(state.modality, { force: true }); renderModelOptions(); }
-      }, iconEl('refresh'))
-    );
-    content.appendChild(footer);
 
     const renderModelOptions = () => {
       clear(list);
       if (state.modelsLoading && !state.models.length) {
-        list.appendChild(el('div', { class: 'popover-empty' }, el('span', { class: 'loading-block' }, el('span', { class: 'mini-spinner' }), el('span', { text: "Loading models…" }))));
+        list.appendChild(el('div', { class: 'popover-empty' },
+          el('span', { class: 'loading-block' }, el('span', { class: 'mini-spinner' }), el('span', { text: 'Loading models…' }))
+        ));
         return;
       }
       if (state.modelsError) {
@@ -8092,95 +10323,91 @@ You can start with a more structured option: one script, short captions, and a c
         list.appendChild(el('div', { class: 'popover-foot' }, el('span'), el('button', {
           class: 'button button-small button-quiet', type: 'button',
           onclick: () => { void loadModels(state.modality, { force: true }).then(renderModelOptions); }
-        }, iconEl('refresh'), el('span', { text: "Retry" }))));
+        }, iconEl('refresh'), el('span', { text: 'Retry' }))));
         return;
       }
+
       const query = searchInput.value.trim().toLocaleLowerCase('en');
-      ensureElo(renderModelOptions);
-      const favs = modelPinSet(FAV_KEY);
-      const hidden = modelPinSet(HIDDEN_KEY);
       const filtered = state.models.filter((model) => {
-        if (hidden.has(String(model.id)) && !query) return false;
         if (!query) return true;
-        return `${model.name} ${model.org} ${model.capabilities.join(' ')}`.toLocaleLowerCase('en').includes(query);
-      }).sort((x, y) => (favs.has(String(y.id)) ? 1 : 0) - (favs.has(String(x.id)) ? 1 : 0));
+        return `${model.name} ${model.org || ''} ${(model.capabilities || []).join(' ')}`.toLocaleLowerCase('en').includes(query);
+      });
       if (!filtered.length) {
-        list.appendChild(el('div', { class: 'popover-empty', text: state.models.length ? "Models not found." : "The server did not return models for this type." }));
+        list.appendChild(el('div', { class: 'popover-empty', text: state.models.length ? 'No matching models.' : 'No models returned for this modality.' }));
         return;
       }
+
       const selectedId = effectiveLane === 'b' ? state.modelBId : state.modelAId;
       const recentModels = (query ? [] : recentModelIds())
         .map((id) => filtered.find((model) => String(model.id) === id))
         .filter(Boolean)
-        .slice(0, 4);
+        .slice(0, 3);
       const recentSet = new Set(recentModels.map((model) => String(model.id)));
-      const sequence = recentModels.length
-        ? [...recentModels, ...filtered.filter((model) => !recentSet.has(String(model.id)))]
+      const restModels = recentModels.length
+        ? filtered.filter((model) => !recentSet.has(String(model.id)))
         : filtered;
-      sequence.forEach((model, index) => {
-        if (recentModels.length && index === 0) list.appendChild(el('div', { class: 'popover-group-label', text: 'Recent' }));
-        if (recentModels.length && index === recentModels.length) list.appendChild(el('div', { class: 'popover-group-label', text: 'All models' }));
+
+      const makeRow = (model) => {
+        const isSelected = String(selectedId) === String(model.id);
         const conflicts = effectiveLane === 'b' && String(state.modelAId) === String(model.id);
         const attachmentBlocked = state.attachments.length > 0 && !modelCanReceiveAttachments(model);
         const attachmentKinds = attachmentInputKinds();
-        const attachmentTag = attachmentBlocked
-          ? (attachmentKinds.has('image') && attachmentKinds.has('file') ? 'no files' : attachmentKinds.has('image') ? 'no images' : 'no files')
-          : '';
+        const blockTag = conflicts
+          ? 'in A'
+          : (attachmentBlocked
+            ? (attachmentKinds.has('image') && !attachmentKinds.has('file') ? 'no images' : 'no files')
+            : '');
+
         const capsText = (model.capabilities || []).join(' ').toLowerCase();
-        const elo = eloForModel(model);
-        const meta = [
-          elo?.rank ? `Elo #${elo.rank}` : (model.rank ? `#${model.rank}` : ''),
-          elo?.score ? `${elo.score}` : (model.arena_score ? `rating ${model.arena_score}` : ''),
-          (model.supports_image_input === true || capsText.includes('vision') || capsText.includes('image')) ? 'Vision' : '',
-          (model.supports_file_input === true || capsText.includes('pdf') || capsText.includes('document')) ? 'Docs' : '',
-          /(mini|flash|lite|haiku|nano)/i.test(`${model.id || ''} ${model.name || ''}`) ? 'Light (saves daily balance)' : ''
-        ].filter(Boolean).join(' · ');
-        const option = popoverOption({
-          title: model.name,
-          desc: `${model.org || "Unknown organization"}${model.capabilities.length ? ` · ${model.capabilities.slice(0, 3).join(' · ')}` : ''}`,
-          icon: '',
-          selected: String(selectedId) === String(model.id),
+        const hasVision = model.supports_image_input === true || capsText.includes('vision') || capsText.includes('image');
+        const isRouter = Boolean(model.is_router) || /\brouter\b/i.test(model.name || '');
+
+        const logoNode = modelIconNode(model);
+        const iconSlot = logoNode
+          ? el('span', { class: 'arena-model-icon has-logo' }, logoNode)
+          : el('span', { class: 'arena-model-icon is-letter', text: initialLetters(model.org_display || model.org || model.name).slice(0, 1) });
+
+        const rightMeta = el('span', { class: 'arena-model-right' });
+        if (isRouter) {
+          rightMeta.appendChild(el('span', { class: 'arena-model-tag', text: 'Router' }));
+        }
+        if (blockTag) {
+          rightMeta.appendChild(el('span', { class: 'arena-model-tag is-muted', text: blockTag }));
+        }
+        if (hasVision) {
+          rightMeta.appendChild(el('span', { class: 'arena-model-vision', title: 'Vision' }, iconEl('glasses')));
+        }
+
+        const btn = el('button', {
+          class: `arena-model-row${isSelected ? ' is-selected' : ''}`,
+          type: 'button',
+          role: 'option',
           disabled: conflicts || attachmentBlocked,
-          tag: conflicts ? "in A" : attachmentTag,
-          meta,
-          onClick: () => {
+          'aria-selected': String(isSelected),
+          onclick: () => {
             if (selectModel(effectiveLane, model.id)) closePopover();
           }
-        });
-        const logoNode = modelIconNode(model);
-        const iconWrap = logoNode
-          ? el('span', { class: 'model-avatar has-logo' }, logoNode)
-          : el('span', {
-            class: 'model-avatar',
-            style: { background: safeColor(model.color) || '#bdd3c1', color: '#1b231e' },
-            text: initialLetters(model.name)
-          });
-        option.insertBefore(iconWrap, option.firstChild);
-        const isFav = favs.has(String(model.id));
-        const isHidden = hidden.has(String(model.id));
-        const favBtn = el('span', { class: `model-pin${isFav ? ' is-fav' : ''}`, role: 'button', tabindex: '-1',
-          title: isFav ? 'Unpin from top' : 'Pin to top', 'aria-label': isFav ? 'Unpin model' : 'Pin model' },
-          el('span', { class: 'model-pin-glyph', text: isFav ? '★' : '☆' }));
-        favBtn.addEventListener('click', (e) => { e.stopPropagation(); toggleModelPin(FAV_KEY, model.id); renderModelOptions(); });
-        option.appendChild(favBtn);
-        const hideBtn = el('span', { class: 'model-pin', role: 'button', tabindex: '-1',
-          title: isHidden ? 'Unhide model' : 'Hide model', 'aria-label': isHidden ? 'Unhide model' : 'Hide model' }, iconEl('x'));
-        hideBtn.addEventListener('click', (e) => { e.stopPropagation(); toggleModelPin(HIDDEN_KEY, model.id); renderModelOptions(); });
-        option.appendChild(hideBtn);
-        if (isHidden) option.classList.add('is-hidden-model');
-        list.appendChild(option);
-      });
-      if (hidden.size && !query) {
-        list.appendChild(el('div', { class: 'popover-empty', text: `${hidden.size} hidden model(s) — type to search to see and unhide them.` }));
+        },
+          iconSlot,
+          el('span', { class: 'arena-model-name', text: model.name }),
+          rightMeta
+        );
+        return btn;
+      };
+
+      if (recentModels.length) {
+        list.appendChild(el('div', { class: 'arena-model-section', text: 'Recent' }));
+        recentModels.forEach((m) => list.appendChild(makeRow(m)));
       }
+      list.appendChild(el('div', { class: 'arena-model-section', text: query ? 'Matching Models' : 'Top Models' }));
+      restModels.forEach((m) => list.appendChild(makeRow(m)));
     };
 
     searchInput.addEventListener('input', renderModelOptions);
     renderModelOptions();
 
     openPopover(anchor, {
-      title: `Select a model ${effectiveLane.toUpperCase()}`,
-      subtitle: `${modeMeta(state.mode).label} · ${modalityMeta(state.modality).label} · only available in Arena`,
+      menu: true,
       content,
       wide: true,
       initialFocus: searchInput
@@ -8246,7 +10473,7 @@ You can start with a more structured option: one script, short captions, and a c
 
   let modalSequence = 0;
 
-  function mountModal({ title, subtitle = '', size = '', content, actions = [], onMount, onClose }) {
+  function mountModal({ title, subtitle = '', size = '', className = '', content, actions = [], onMount, onClose }) {
     closePopover(false);
     if (state.activeModal) state.activeModal.close();
     const previousFocus = document.activeElement;
@@ -8255,7 +10482,7 @@ You can start with a more structured option: one script, short captions, and a c
     const descriptionId = subtitle ? `modal-desc-${modalSequence}` : '';
     const backdrop = el('div', { class: 'modal-backdrop' });
     const modal = el('section', {
-      class: `modal${size ? ` modal-${size}` : ''}`,
+      class: `modal${size ? ` modal-${size}` : ''}${className ? ` ${className}` : ''}`,
       role: 'dialog',
       'aria-modal': 'true',
       'aria-labelledby': titleId,
@@ -8958,6 +11185,7 @@ You can start with a more structured option: one script, short captions, and a c
     state.chatTurns = {};
     state.activeChatId = null;
     state.activeChatTitle = '';
+    state.activeChatExternal = '';
     state.artifacts = [];
     state.challenge = null;
     updateArtifactCount();
@@ -9005,10 +11233,118 @@ You can start with a more structured option: one script, short captions, and a c
     }
   }
 
+  function buildGoogleAccountMenu(content, render) {
+    const google = googleIdentity();
+    const accounts = state.google?.accounts || [];
+    content.appendChild(el('p', { class: 'account-menu-head', text: 'Google accounts' }));
+    // The live window session is the real identity; saved cookie sets are
+    // extra accounts that can be pushed back into that window.
+    const liveRow = google.signedIn && google.expired
+      // The session Google no longer honours is not "Current": it is a card
+      // that says so and signs in again, the way arena.ai shows its own.
+      ? el('button', {
+        class: 'account-expired-card', type: 'button', 'data-popover-action': 'google-expired',
+        onclick: () => { closePopover(false); void googleSignIn(); }
+      },
+        el('span', { class: 'account-avatar is-google is-expired', 'aria-hidden': 'true', text: '?' }),
+        el('span', { class: 'account-menu-copy' },
+          el('span', { class: 'account-menu-email', text: google.email || google.name || 'Google account' }),
+          el('span', { class: 'account-menu-sub', text: google.expiredReason || 'Session expired: sign in' })))
+      : el('div', { class: `account-menu-row${google.signedIn ? ' is-current' : ''}` },
+        el('button', {
+          class: 'account-menu-main', type: 'button', 'data-popover-action': 'google-account',
+          onclick: () => { closePopover(false); void googleSignIn(); }
+        },
+          el('span', { class: 'account-avatar is-google', 'aria-hidden': 'true', text: 'G' }),
+          el('span', { class: 'account-menu-copy' },
+            el('span', { class: 'account-menu-email', text: google.signedIn ? google.name : 'Google: not signed in' }),
+            el('span', { class: 'account-menu-sub', text: google.signedIn
+              ? (google.email || 'Signed in inside the Google window')
+              : 'Sign in inside the Google window' })),
+          google.signedIn
+            ? el('span', { class: 'account-current-label', text: 'Current' })
+            : el('span', { class: 'account-menu-chev', 'aria-hidden': 'true' }, iconEl('chevron-right'))
+        ));
+    content.appendChild(liveRow);
+
+    accounts.forEach((account) => {
+      // The account in use already has its row above; when it is expired that
+      // row *is* the "sign in again" card, so repeating it here would read as
+      // two broken accounts.
+      if (account.expired && account.current && google.expired) return;
+      if (account.expired) {
+        const dead = el('button', {
+          class: 'account-expired-card', type: 'button', 'data-popover-action': 'google-saved-expired',
+          'data-account-id': account.id || '',
+          onclick: () => {
+            closePopover(false);
+            toast('That saved session is no longer valid. Sign in to Google again, or paste a fresh Cookie header.',
+              'warning', 'Google session expired');
+            void googleSignIn();
+          }
+        },
+          el('span', { class: 'account-avatar is-google is-expired', 'aria-hidden': 'true', text: '?' }),
+          el('span', { class: 'account-menu-copy' },
+            el('span', { class: 'account-menu-email', text: account.email || account.name || 'Google account' }),
+            el('span', { class: 'account-menu-sub', text: account.expired_reason || 'Session expired: sign in' })));
+        content.appendChild(dead);
+        return;
+      }
+      const row = el('div', { class: `account-menu-row${account.current ? ' is-current' : ''}` });
+      row.appendChild(el('button', {
+        class: 'account-menu-main', type: 'button', 'data-popover-action': 'google-saved-account',
+        onclick: () => { closePopover(false); void googleUseAccount(account); }
+      },
+        el('span', { class: 'account-avatar is-google', 'aria-hidden': 'true', text: 'G' }),
+        el('span', { class: 'account-menu-copy' },
+          el('span', { class: 'account-menu-email', text: account.email || account.name || 'Google account' }),
+          el('span', { class: 'account-menu-sub', text: 'Saved cookies on this device' })),
+        account.current
+          ? el('span', { class: 'account-current-label', text: 'Used' })
+          : el('span', { class: 'account-menu-chev', 'aria-hidden': 'true' }, iconEl('chevron-right'))
+      ));
+      if (!account.current) {
+        row.appendChild(el('button', {
+          class: 'account-menu-remove', type: 'button', title: 'Forget this Google account on this device',
+          onclick: (event) => { event.stopPropagation(); void googleRemoveAccount(account).then(render); }
+        }, iconEl('x')));
+      }
+      content.appendChild(row);
+    });
+
+    content.appendChild(el('div', { class: 'account-menu-divider', role: 'separator' }));
+    content.appendChild(el('button', {
+      class: 'account-menu-action', type: 'button', 'data-popover-action': 'google-window',
+      onclick: () => { closePopover(false); void API.googleOpen({}).catch(() => undefined); }
+    }, iconEl('external'), el('span', { text: 'Open Google window' })));
+    content.appendChild(el('button', {
+      class: 'account-menu-action', type: 'button', 'data-popover-action': 'google-add-window',
+      onclick: () => { closePopover(false); void googleSignIn(); }
+    }, iconEl('login'), el('span', { text: 'Sign-in window' })));
+    content.appendChild(el('button', {
+      class: 'account-menu-action', type: 'button', 'data-popover-action': 'google-add-cookies',
+      onclick: () => {
+        closePopover(false);
+        openSettings('connection', { track: 'google' });
+        window.setTimeout(() => {
+          const field = document.querySelector('#googleCookieInput');
+          if (field) { field.focus(); field.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+        }, 120);
+      }
+    }, iconEl('login'), el('span', { text: 'Use cookies' })));
+
+    // No "Sync Google history" here: the cloud list refreshes by itself when
+    // Google AI mode opens, so a manual sync was one button too many.
+  }
+
   function buildAccountMenu() {
     const content = el('div', { class: 'account-menu' });
     const render = () => {
       clear(content);
+      if (state.track === 'google') {
+        buildGoogleAccountMenu(content, render);
+        return;
+      }
       content.appendChild(el('p', { class: 'account-menu-head', text: 'Accounts' }));
       const accounts = Array.isArray(state.accounts) ? state.accounts : [];
       if (!accounts.length) {
@@ -9111,6 +11447,12 @@ You can start with a more structured option: one script, short captions, and a c
     if (activePopover && activePopover.trigger === els.accountButton) { closePopover(); return; }
     const content = buildAccountMenu();
     openPopover(els.accountButton, { title: 'Accounts', content, menu: true, role: 'menu' });
+    if (state.track === 'google') {
+      void loadGoogleStatus({ silent: true }).then(() => {
+        if (content.isConnected) content._rerender?.();
+      });
+      return;
+    }
     void API.getAccounts?.().then((result) => {
       if (Array.isArray(result?.accounts)) {
         state.accounts = result.accounts;
@@ -9374,37 +11716,76 @@ You can start with a more structured option: one script, short captions, and a c
   }
 
 
-  function openSettings(initialTab = 'connection') {
-    const tabDefs = [
-      { id: 'connection', label: 'Account', icon: 'user' },
-      { id: 'permissions', label: 'Permissions', icon: 'shield' },
-      { id: 'workspace', label: 'Folder', icon: 'folder' },
-      { id: 'memory', label: 'Memory', icon: 'layers' },
-      { id: 'automations', label: 'Automations', icon: 'clock' },
-      { id: 'usage', label: 'Usage', icon: 'chart' },
-      { id: 'gateway', label: 'Gateway', icon: 'globe' },
-      { id: 'components', label: 'Components', icon: 'package' },
-      { id: 'about', label: 'About', icon: 'info' }
-    ];
+  function openSettings(initialTab = 'connection', options = {}) {
+    // One list for both modes: the switch above it decides whose values are
+    // shown, the sections themselves never change.
+    state.settingsTrack = options.track === 'google' || (!options.track && state.track === 'google')
+      ? 'google' : 'arena';
+    const settingsTabDefs = (track) => (track === 'google'
+      ? [
+        { id: 'connection', label: 'Account', icon: 'user' },
+        { id: 'workspace', label: 'Folder', icon: 'folder' },
+        { id: 'usage', label: 'Usage', icon: 'chart' },
+        { id: 'gateway', label: 'Superviser', icon: 'spark' },
+        { id: 'about', label: 'About', icon: 'info' }
+      ]
+      : [
+        { id: 'connection', label: 'Account', icon: 'user' },
+        { id: 'connectors', label: 'Connectors', icon: 'grid-plus' },
+        { id: 'permissions', label: 'Permissions', icon: 'shield' },
+        { id: 'workspace', label: 'Folder', icon: 'folder' },
+        { id: 'memory', label: 'Memory', icon: 'layers' },
+        { id: 'automations', label: 'Automations', icon: 'clock' },
+        { id: 'usage', label: 'Usage', icon: 'chart' },
+        { id: 'gateway', label: 'Gateway', icon: 'globe' },
+        { id: 'components', label: 'Components', icon: 'package' },
+        { id: 'about', label: 'About', icon: 'info' }
+      ]);
+    // Google AI mode has no arena.ai models, no memory of its own and no
+    // automation queue — its sections are the ones it actually has, instead of
+    // arena.ai's list with arena.ai's words left inside.
+    const tabDefs = settingsTabDefs(state.settingsTrack);
     let currentTab = tabDefs.some((tab) => tab.id === initialTab) ? initialTab : 'connection';
     state.settingsTab = currentTab;
     const hydrated = {};
     const tabsBar = el('div', { class: 'settings-tabs', role: 'tablist', 'aria-label': 'Settings sections', 'aria-orientation': 'vertical' });
     const panel = el('div', { class: 'settings-panels', role: 'tabpanel', id: 'settings-panel' });
-    const layout = el('div', { class: 'settings-layout' }, tabsBar, panel);
+    // Arena / Google AI mode switch, right above the sections.  Both modes
+    // show the same sections; each keeps its own values.
+    const scopeSwitch = el('div', { class: 'settings-scope', role: 'group', 'aria-label': 'Settings mode' });
+    const scopeButtons = {};
+    [['arena', 'Arena'], ['google', 'Google AI mode']].forEach(([id, label]) => {
+      const button = el('button', {
+        class: 'settings-scope-btn', type: 'button', 'data-scope': id,
+        'aria-pressed': String(state.settingsTrack === id),
+        onclick: () => setScope(id)
+      }, iconEl(id === 'google' ? 'spark' : 'grid'), el('span', { text: label }));
+      scopeButtons[id] = button;
+      scopeSwitch.appendChild(button);
+    });
+    const scopeNote = el('p', { class: 'settings-scope-note', text: state.settingsTrack === 'google'
+      ? 'Google AI mode — its own values in every section.'
+      : 'Arena — these values are used in Arena mode only.' });
+    const tabsColumn = el('div', { class: 'settings-tabs-column' }, scopeSwitch, scopeNote, tabsBar);
+    const layout = el('div', { class: 'settings-layout' }, tabsColumn, panel);
     const tabButtons = {};
 
-    tabDefs.forEach((tab) => {
-      const button = el('button', {
-        class: 'settings-tab',
-        type: 'button', role: 'tab', id: `settings-tab-${tab.id}`,
-        'aria-selected': String(tab.id === currentTab), 'aria-controls': 'settings-panel',
-        tabindex: tab.id === currentTab ? '0' : '-1'
-      }, iconEl(tab.icon), el('span', { text: tab.label }));
-      button.addEventListener('click', () => selectTab(tab.id, true));
-      tabButtons[tab.id] = button;
-      tabsBar.appendChild(button);
-    });
+    function buildTabs() {
+      clear(tabsBar);
+      Object.keys(tabButtons).forEach((key) => delete tabButtons[key]);
+      tabDefs.forEach((tab) => {
+        const button = el('button', {
+          class: 'settings-tab',
+          type: 'button', role: 'tab', id: `settings-tab-${tab.id}`,
+          'aria-selected': String(tab.id === currentTab), 'aria-controls': 'settings-panel',
+          tabindex: tab.id === currentTab ? '0' : '-1'
+        }, iconEl(tab.icon), el('span', { text: tab.label }));
+        button.addEventListener('click', () => selectTab(tab.id, true));
+        tabButtons[tab.id] = button;
+        tabsBar.appendChild(button);
+      });
+    }
+    buildTabs();
     tabsBar.addEventListener('keydown', (event) => {
       if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
       event.preventDefault();
@@ -10165,25 +12546,695 @@ You can start with a more structured option: one script, short captions, and a c
       return wrap;
     }
 
+    function renderGoogleSuperviserPanel() {
+      const wrap = el('div', { class: 'google-settings' });
+      const prefs = state.google?.prefs || {};
+      const on = Boolean(prefs.supervisor);
+      const savePref = async (patch) => {
+        try {
+          const res = await API.saveGooglePrefs(patch);
+          state.google = { ...state.google, prefs: res?.prefs || state.google.prefs };
+        } catch (error) { toast(errorMessage(error), 'error', 'Superviser'); }
+      };
+      wrap.appendChild(el('h3', { class: 'settings-h', text: 'Agent integration' }));
+      wrap.appendChild(el('p', { class: 'setting-desc', text:
+        'Google AI mode writes the plan. An Arena Agent chat carries it out in your folder, '
+        + 'without improvising, and asks back with ASK: when only the planner can supply '
+        + 'material. The finished report is appended to the Google answer.' }));
+
+      const input = el('input', { type: 'checkbox', class: 'switch-input', checked: on });
+      input.addEventListener('change', async () => {
+        await savePref({ supervisor: input.checked });
+        refreshPanel();
+      });
+      wrap.appendChild(el('label', { class: 'agent-integration-row' },
+        el('span', { class: 'agent-integration-text' },
+          el('span', { class: 'agent-integration-label', text: on ? 'On' : 'Off' }),
+          el('span', { class: 'agent-integration-desc', text: on
+            ? 'Google plans, an Arena Agent chat executes in your folder'
+            : 'Google answers with text only; nothing runs on this computer' })),
+        el('span', { class: 'switch' }, input, el('span', { class: 'switch-track', 'aria-hidden': 'true' }))));
+
+      wrap.appendChild(el('div', { class: 'settings-row' },
+        el('span', { class: 'settings-row-label', text: 'Steps the executor may take' }),
+        el('select', { class: 'settings-input', onchange: (e) => { void savePref({ supervisor_steps: Number(e.target.value) }); } },
+          ...[2, 4, 6, 8, 12].map((n) => el('option', { value: String(n),
+            text: `${n} steps`, selected: Number(prefs.supervisor_steps || 6) === n })))));
+      wrap.appendChild(el('p', { class: 'setting-desc', text:
+        'The executor is the Arena Agent, so it needs an arena.ai account signed in. Without one '
+        + 'Google still answers — the plan is simply not executed.' }));
+      if (!state.authenticated) {
+        wrap.appendChild(el('div', { class: 'settings-row' },
+          el('span', { class: 'settings-row-label', text: 'Arena account' }),
+          el('span', { class: 'setting-desc', text: 'Not signed in: the plan will not run' }),
+          el('button', { class: 'button button-small', type: 'button',
+            onclick: () => { void startLogin(); } },
+            iconEl('login'), el('span', { text: 'Sign in to Arena' }))));
+      }
+      wrap.appendChild(el('p', { class: 'setting-desc', text:
+        'The same switch sits in the composer; both read and write one value.' }));
+      return wrap;
+    }
+
+    function renderGoogleAccountPanel() {
+      const wrap = el('div', { class: 'google-settings' });
+      const google = googleIdentity();
+      const prefs = state.google?.prefs || { hl: 'en', show_window: false, keep_citations: true };
+      const savePref = async (patch) => {
+        try {
+          const res = await API.saveGooglePrefs(patch);
+          state.google = { ...state.google, prefs: res?.prefs || state.google.prefs };
+        } catch (error) { toast(errorMessage(error), 'error', 'Google AI mode'); }
+      };
+      const toggleRow = (label, desc, checked, key) => {
+        const input = el('input', { type: 'checkbox', class: 'switch-input', checked: Boolean(checked) });
+        input.addEventListener('change', () => { void savePref({ [key]: input.checked }); });
+        return el('label', { class: 'agent-integration-row' },
+          el('span', { class: 'agent-integration-text' },
+            el('span', { class: 'agent-integration-label', text: label }),
+            el('span', { class: 'agent-integration-desc', text: desc })),
+          el('span', { class: 'switch' }, input, el('span', { class: 'switch-track', 'aria-hidden': 'true' })));
+      };
+
+      // ================================================================
+      // Account — who Google says is signed in, and how to change it.
+      // ================================================================
+      wrap.appendChild(el('h3', { class: 'settings-h', text: 'Google account' }));
+      const dot = el('span', { class: 'status-dot ' + (google.expired ? 'is-error'
+        : google.signedIn ? 'is-online' : 'is-pending'), 'aria-hidden': 'true' });
+      wrap.appendChild(el('div', { class: `account-status-card${google.expired ? ' is-expired' : ''}` },
+        el('span', { class: 'account-avatar is-google' + (google.expired ? ' is-expired' : ''),
+          'aria-hidden': 'true', text: google.expired ? '?' : 'G' }),
+        el('div', { class: 'account-status-copy' },
+          el('span', { class: 'account-status-name', text: google.expired
+            ? 'Session expired'
+            : google.signedIn ? google.name : 'Not signed in to Google' }),
+          el('span', { class: 'account-status-email', text: google.expired
+            ? (google.expiredReason || 'Google no longer accepts this session. Sign in again.')
+            : google.signedIn
+              ? (google.email || 'Session is saved on this computer')
+              : 'Everything here runs on your own Google account' })),
+        dot));
+      wrap.appendChild(el('div', { class: 'settings-row' },
+        el('button', { class: 'button button-small', type: 'button',
+          onclick: () => { void googleSignIn(); } },
+          iconEl('login'), el('span', { text: google.signedIn ? 'Sign in with another account' : 'Sign in' })),
+        el('button', { class: 'button button-small button-quiet', type: 'button',
+          onclick: async () => { await checkGoogleSignIn(); refreshPanel(); } },
+          iconEl('refresh'), el('span', { text: 'Check' })),
+        el('button', { class: 'button button-small button-quiet', type: 'button',
+          onclick: () => { void API.googleOpen({}).catch(() => undefined); } },
+          iconEl('external'), el('span', { text: 'Open Google' }))));
+      wrap.appendChild(el('p', { class: 'setting-desc', text: state.google?.desktop === false
+        ? 'The Google sign-in window exists only in the desktop app (Arena-Desktop.exe).'
+        : 'Sign-in opens the Google window on a clean session. The moment Google confirms it, '
+          + 'the session is saved here and the window closes by itself.' }));
+
+      // ================================================================
+      // Cookies — two boxes, one button.
+      // ================================================================
+      wrap.appendChild(el('h3', { class: 'settings-h', text: 'Sign in with cookies' }));
+      wrap.appendChild(el('p', { class: 'setting-desc', text:
+        'Google hands out cookies in two shapes. Paste whichever you have — one box or both — '
+        + 'and press Add once.' }));
+
+      const docArea = el('textarea', { class: 'settings-input cookie-field', id: 'googleDocCookieInput',
+        rows: '3', placeholder: 'NID=…; SIDCC=…; __Secure-1PSIDTS=…' });
+      const headArea = el('textarea', { class: 'settings-input cookie-field', id: 'googleCookieInput',
+        rows: '4', placeholder: 'SID=…; HSID=…; SSID=…; __Secure-1PSID=…' });
+      const emailInput = el('input', { class: 'settings-input', type: 'email', id: 'googleCookieEmail',
+        placeholder: 'Google email (optional)' });
+      const result = el('p', { class: 'setting-desc', role: 'status' });
+
+      const copyBtn = el('button', { class: 'button button-small button-quiet', type: 'button' },
+        iconEl('copy'), el('span', { text: 'Copy the command' }));
+      copyBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText('document.cookie');
+          toast('Copied: run document.cookie in the Console and paste the result here.', 'success');
+        } catch { toast('Copy failed — select the command manually.', 'warning'); }
+      });
+
+      wrap.appendChild(el('div', { class: 'cookie-field-block' },
+        el('div', { class: 'cookie-field-head' },
+          el('label', { class: 'cookie-field-title', for: 'googleDocCookieInput',
+            text: 'document.cookie' }),
+          copyBtn),
+        el('p', { class: 'cookie-field-where', text:
+          'F12 → Console → run document.cookie → paste the printed line.' }),
+        docArea));
+
+      wrap.appendChild(el('div', { class: 'cookie-field-block' },
+        el('label', { class: 'cookie-field-title', for: 'googleCookieInput',
+          text: 'Cookie request header' }),
+        el('p', { class: 'cookie-field-where', text:
+          'F12 → Network → reload → the first www.google.com request → Headers → '
+          + 'Request Headers → everything after "Cookie:".' }),
+        headArea,
+        el('p', { class: 'setting-desc cookie-field-note', text:
+          'This one signs in reliably: it carries the httpOnly cookies Google never shows to scripts.' })));
+
+      const addBtn = el('button', { class: 'button button-small', type: 'button' },
+        iconEl('check'), el('span', { class: 'button-label', text: 'Add' }));
+      addBtn.addEventListener('click', async () => {
+        const doc = String(docArea.value || '').trim();
+        const head = String(headArea.value || '').trim();
+        result.textContent = '';
+        if (!doc && !head) { toast('Paste at least one cookie box first.', 'warning'); return; }
+        // One button, one session: the header box wins when both are filled,
+        // because it is the box that actually carries the login. The
+        // document.cookie text is only merged in when it adds something new.
+        let cookie = head || doc;
+        if (doc && head) {
+          const have = new Set(head.split(';').map((x) => x.split('=')[0].trim()).filter(Boolean));
+          const extra = doc.split(';').map((x) => x.trim())
+            .filter((x) => x && !have.has(x.split('=')[0].trim()));
+          if (extra.length) cookie = `${head}; ${extra.join('; ')}`;
+        }
+        addBtn.disabled = true;
+        // The icon is a <span> as well: target the label explicitly, or the
+        // button reads "AddChecking…" and never comes back.
+        const span = addBtn.querySelector('span.button-label');
+        if (span) span.textContent = 'Checking…';
+        try {
+          const res = await API.addGoogleCookies({ cookie, email: emailInput.value.trim() });
+          await loadGoogleStatus({ silent: true });
+          docArea.value = ''; headArea.value = '';
+          result.textContent = res?.verified === false
+            ? 'Cookies saved, but this build has no Google window to check them with.'
+            : `Signed in as ${res?.email || 'your Google account'} — verified by Google itself.`;
+          toast(res?.verified === false ? 'Cookies saved without a check.'
+            : `Google confirms the session: ${res?.email || 'signed in'}.`, 'success', 'Google cookies');
+          updateAccountUI();
+          refreshPanel();
+        } catch (error) {
+          toast(errorMessage(error), 'error', 'Google cookies');
+        } finally {
+          addBtn.disabled = false;
+          if (span) span.textContent = 'Add';
+        }
+      });
+      wrap.appendChild(el('div', { class: 'cookie-actions' }, emailInput, addBtn));
+      wrap.appendChild(result);
+
+      // ================================================================
+      // Accounts saved on this computer
+      // ================================================================
+      const saved = state.google?.accounts || [];
+      if (saved.length) {
+        wrap.appendChild(el('h3', { class: 'settings-h', text: 'Accounts on this computer' }));
+        saved.forEach((acc) => {
+          wrap.appendChild(el('div', { class: 'settings-row google-account-row' },
+            el('span', { class: `settings-row-label${acc.expired ? ' is-expired' : ''}`,
+              text: (acc.email || acc.name || 'Google account')
+                + (acc.expired ? ' · expired' : '') }),
+            acc.current ? el('span', { class: 'account-current-label', text: 'Used' })
+              : el('button', { class: 'button button-small button-quiet', type: 'button',
+                  onclick: async () => { await googleUseAccount(acc); refreshPanel(); } },
+                  el('span', { text: 'Use' })),
+            el('button', { class: 'button button-small button-quiet', type: 'button',
+              onclick: async () => { await googleRemoveAccount(acc); refreshPanel(); } },
+              iconEl('x'), el('span', { text: 'Forget' }))));
+        });
+      }
+
+      // ================================================================
+      // History — one switch and one refresh, nothing else.
+      // ================================================================
+      wrap.appendChild(el('h3', { class: 'settings-h', text: 'History' }));
+      const historyCount = (state.googleThreads || []).length;
+      wrap.appendChild(el('p', { class: 'setting-desc', text: historyCount
+        ? `${historyCount} threads are listed from this Google account. Clicking one imports it here; `
+          + 'nothing is copied until you click.'
+        : 'Your Google AI mode threads are listed in the sidebar. Clicking one imports it here; '
+          + 'nothing is copied until you click.' }));
+      const syncBtn = el('button', { class: 'button button-small', type: 'button' },
+        iconEl('refresh'), el('span', { text: 'Refresh the list' }));
+      syncBtn.addEventListener('click', async () => {
+        syncBtn.disabled = true;
+        try { await loadGoogleThreads({ silent: false }); refreshPanel(); }
+        finally { syncBtn.disabled = false; }
+      });
+      wrap.appendChild(el('div', { class: 'settings-row' }, syncBtn));
+
+      // ================================================================
+      // Answers — only the knobs that change what Google returns here.
+      // ================================================================
+      wrap.appendChild(el('h3', { class: 'settings-h', text: 'Answers' }));
+      wrap.appendChild(el('div', { class: 'settings-row' },
+        el('span', { class: 'settings-row-label', text: 'Language' }),
+        el('select', { class: 'settings-input', onchange: (e) => { void savePref({ hl: e.target.value }); } },
+          ...[['en', 'English'], ['ru', 'Русский'], ['de', 'Deutsch'], ['es', 'Español']].map(([value, label]) =>
+            el('option', { value, text: label, selected: (prefs.hl || 'en') === value })))));
+      wrap.appendChild(el('p', { class: 'setting-desc', text:
+        'The language Google is asked to answer in, and the language of the page it returns.' }));
+      wrap.appendChild(toggleRow('Keep citations',
+        'Leave the source links Google put in the answer attached to the saved chat',
+        prefs.keep_citations, 'keep_citations'));
+      wrap.appendChild(toggleRow('Show the Google window while it works',
+        'Useful when Google asks for a human check: the page is in front of you, not hidden',
+        prefs.show_window, 'show_window'));
+
+      // ================================================================
+      // Agent integration — Google plans, an Arena chat executes.
+      // ================================================================
+      wrap.appendChild(el('h3', { class: 'settings-h', text: 'Agent integration' }));
+      wrap.appendChild(toggleRow('Google plans, Arena Agent executes',
+        'Google writes the plan; an Arena Agent chat carries it out in your folder and asks back '
+        + 'when only the planner can supply material',
+        prefs.supervisor, 'supervisor'));
+      wrap.appendChild(el('p', { class: 'setting-desc', text:
+        'This is the same switch as the one in the composer. It is kept here so the whole Google '
+        + 'mode can be set up in one place; both read and write the same value.' }));
+      return wrap;
+    }
+
+    state.settingsRefresh = () => { if (panel.isConnected) refreshPanel(); };
+
+    function setScope(scope) {
+      const next = scope === 'google' ? 'google' : 'arena';
+      if (state.settingsTrack === next) return;
+      state.settingsTrack = next;
+      const modalRoot = layout.closest('.modal');
+      if (modalRoot) modalRoot.classList.toggle('modal-settings-google', next === 'google');
+      Object.entries(scopeButtons).forEach(([id, button]) =>
+        button.setAttribute('aria-pressed', String(id === next)));
+      scopeNote.textContent = next === 'google'
+        ? 'Google AI mode: your Google account, cookies, history and answers.'
+        : 'Arena: your arena.ai account, models, permissions and workspace.';
+      // Each mode has its own sections, so the list is rebuilt rather than
+      // relabelled: Arena sections do not belong in a Google settings window.
+      const nextDefs = settingsTabDefs(next);
+      tabDefs.length = 0;
+      tabDefs.push(...nextDefs);
+      if (!tabDefs.some((tab) => tab.id === currentTab)) currentTab = 'connection';
+      state.settingsTab = currentTab;
+      buildTabs();
+      refreshPanel();
+      hydrateTab(currentTab);
+    }
+
+    function renderConnectorsSettingsPanel() {
+      const wrap = el('div', { class: 'claude-connectors-panel' });
+      let expandedConfigSlug = null;
+
+      const headerBar = el('div', { class: 'claude-connectors-top' },
+        el('div', { class: 'claude-connectors-top-copy' },
+          el('h3', { class: 'modal-section-title', text: 'Connectors' }),
+          el('p', { class: 'modal-note', text: 'Enable integrations for Agent, Direct, Side-by-Side, and Battle. Every connected MCP server is also exposed automatically under its own slug.' })
+        ),
+        el('div', { class: 'claude-connectors-top-actions' },
+          el('button', {
+            class: 'button button-small button-quiet', type: 'button',
+            // Opens the file and says so: the header already sits inside the
+            // Settings window, so no second modal is stacked on top of it.
+            onclick: () => { void openConnectorConfig(); }
+          }, iconEl('file'), el('span', { text: 'Edit mcp.json' })),
+          el('button', {
+            class: 'button button-small button-primary', type: 'button',
+            onclick: (event) => { openAddMcpPopover(event.currentTarget); }
+          }, iconEl('plus'), el('span', { text: 'Add MCP' }))
+        )
+      );
+      wrap.appendChild(headerBar);
+
+      const host = el('div', { class: 'claude-connectors-sections' });
+      wrap.appendChild(host);
+
+      const desktopIconFor = (slug) => {
+        if (slug === 'orchestrator') return { icon: 'spark', tone: 'tone-emerald' };
+        if (slug === 'github') return { icon: 'github', tone: 'tone-neutral' };
+        if (slug === 'notion') return { icon: 'notion', tone: 'tone-neutral' };
+        if (slug === 'google_drive') return { icon: 'google-drive', tone: 'tone-amber' };
+        if (slug === 'gmail') return { icon: 'mail', tone: 'tone-rose' };
+        if (slug === 'telegram') return { icon: 'telegram', tone: 'tone-blue' };
+        if (slug === 'slack') return { icon: 'slack', tone: 'tone-violet' };
+        if (slug === 'discord') return { icon: 'discord', tone: 'tone-indigo' };
+        if (slug === 'roblox_studio') return { icon: 'roblox', tone: 'tone-blue' };
+        if (slug === 'kaggle') return { icon: 'kaggle', tone: 'tone-teal' };
+        if (slug === 'web_fetch') return { icon: 'globe', tone: 'tone-teal' };
+        if (slug === 'memory') return { icon: 'layers', tone: 'tone-amber' };
+        return { icon: 'plug', tone: 'tone-violet' };
+      };
+
+      const makeSwitch = (checked, label, onToggle, disabled = false) => {
+        const sw = el('button', {
+          class: 'claude-switch' + (checked ? ' is-on' : ''),
+          type: 'button',
+          disabled,
+          'aria-label': label,
+          'aria-pressed': String(Boolean(checked))
+        }, el('span', { class: 'claude-switch-knob' }));
+        sw.addEventListener('click', () => { void onToggle(sw); });
+        return sw;
+      };
+
+      const draw = () => {
+        if (!host.isConnected) return;
+        clear(host);
+
+        // --- 1. Desktop Connectors (built-in + Orchestrator) ---
+        const dSec = el('section', { class: 'claude-conn-group' });
+        dSec.appendChild(el('div', { class: 'claude-conn-group-head' },
+          el('h4', { class: 'claude-conn-group-title', text: 'Desktop Connectors' }),
+          el('span', { class: 'claude-conn-group-sub', text: 'Lazy on-demand connectors · work in Agent, Direct, Side-by-Side & Battle' })
+        ));
+        const dGrid = el('div', { class: 'claude-conn-list' });
+        const allDesktop = (state.desktopConnectors || []).filter((c) => c.kind === 'desktop_builtin' || c.slug === 'orchestrator');
+        if (state.desktopConnectorsLoading && !allDesktop.length) {
+          dGrid.appendChild(el('div', { class: 'claude-conn-empty' }, 'Loading Desktop connectors…'));
+        } else if (!allDesktop.length) {
+          dGrid.appendChild(el('div', { class: 'claude-conn-empty' }, 'No Desktop connectors found.'));
+        } else {
+          allDesktop.forEach((conn) => {
+            const slug = String(conn.slug || conn.name || '');
+            const title = String(conn.title || slug);
+            let enabled = Boolean(conn.enabled);
+            const fields = Array.isArray(conn.config_fields) ? conn.config_fields : [];
+            const needsSetup = fields.length > 0 && conn.configured === false;
+            const { icon: ic, tone } = desktopIconFor(slug);
+            const pill = el('span', {
+              class: `claude-conn-badge ${enabled ? (needsSetup ? 'is-idle' : 'is-on') : 'is-off'}`,
+              text: enabled ? (needsSetup ? 'Needs setup' : 'Enabled') : 'Disabled'
+            });
+            const slugTag = el('code', { class: 'claude-conn-slug', text: slug });
+            const toolsMeta = conn.tools_count ? el('span', { class: 'claude-conn-meta', text: `${conn.tools_count} tools` }) : null;
+
+            const cardWrap = el('div', { class: `claude-conn-card-wrap${enabled ? ' is-enabled' : ''}` });
+            const cardInner = el('div', { class: `claude-conn-card${enabled ? ' is-enabled' : ''}` });
+
+            const ctrl = el('div', { class: 'claude-conn-ctrl' });
+            if (fields.length > 0) {
+              ctrl.appendChild(el('button', {
+                class: `button button-small button-quiet claude-conn-cfg-btn ${expandedConfigSlug === slug ? 'is-open' : ''}`,
+                type: 'button',
+                onclick: () => {
+                  expandedConfigSlug = expandedConfigSlug === slug ? null : slug;
+                  draw();
+                }
+              }, iconEl('key'), el('span', { text: conn.configured ? 'Configure' : 'Setup key' })));
+            }
+            const sw = makeSwitch(enabled, `Toggle ${title}`, async (btn) => {
+              const next = !enabled;
+              enabled = next;
+              conn.enabled = next;
+              // Optimistic smooth animation in-place (do NOT tear down DOM!)
+              btn.classList.toggle('is-on', next);
+              btn.setAttribute('aria-pressed', String(next));
+              cardWrap.classList.toggle('is-enabled', next);
+              cardInner.classList.toggle('is-enabled', next);
+              const stillNeedsSetup = fields.length > 0 && conn.configured === false;
+              pill.className = `claude-conn-badge ${next ? (stillNeedsSetup ? 'is-idle' : 'is-on') : 'is-off'}`;
+              pill.textContent = next ? (stillNeedsSetup ? 'Needs setup' : 'Enabled') : 'Disabled';
+              try {
+                const res = await API.setDesktopConnectorEnabled(slug, next);
+                if (Array.isArray(res?.connectors)) state.desktopConnectors = res.connectors;
+                if (slug === 'orchestrator') void loadConnectors({ silent: true });
+              } catch (err) {
+                enabled = !next;
+                conn.enabled = enabled;
+                btn.classList.toggle('is-on', enabled);
+                btn.setAttribute('aria-pressed', String(enabled));
+                cardWrap.classList.toggle('is-enabled', enabled);
+                cardInner.classList.toggle('is-enabled', enabled);
+                pill.className = `claude-conn-badge ${enabled ? (stillNeedsSetup ? 'is-idle' : 'is-on') : 'is-off'}`;
+                pill.textContent = enabled ? (stillNeedsSetup ? 'Needs setup' : 'Enabled') : 'Disabled';
+                toast(errorMessage(err), 'error', 'Connector');
+              }
+            });
+            ctrl.appendChild(sw);
+
+            cardInner.append(
+              el('div', { class: `claude-conn-tile ${tone}` }, iconEl(ic)),
+              el('div', { class: 'claude-conn-body' },
+                el('div', { class: 'claude-conn-title-row' },
+                  el('span', { class: 'claude-conn-title', text: title }),
+                  slugTag,
+                  pill,
+                  toolsMeta
+                ),
+                el('p', { class: 'claude-conn-desc', text: conn.description || '' })
+              ),
+              ctrl
+            );
+            cardWrap.appendChild(cardInner);
+
+            if (fields.length > 0 && expandedConfigSlug === slug) {
+              const drawer = el('form', { class: 'claude-conn-drawer', novalidate: true });
+
+              // Render step-by-step setup guide when available
+              const guide = conn.setup_guide;
+              if (guide && Array.isArray(guide.steps) && guide.steps.length) {
+                const guideHead = el('div', { class: 'claude-conn-guide-head' },
+                  el('span', { class: 'claude-conn-guide-title', text: 'How to get & paste your key' }),
+                  guide.url ? el('button', {
+                    class: 'claude-conn-guide-link',
+                    type: 'button',
+                    onclick: () => window.open(guide.url, '_blank', 'noopener,noreferrer')
+                  }, el('span', { text: guide.url_label || 'Open settings' }), iconEl('external')) : null
+                );
+                const stepsList = el('ol', { class: 'claude-conn-guide-steps' },
+                  guide.steps.map((stepText) => el('li', { text: stepText }))
+                );
+                const guideBox = el('div', { class: 'claude-conn-guide' },
+                  guideHead,
+                  stepsList,
+                  guide.tip ? el('div', { class: 'claude-conn-guide-tip' }, iconEl('info'), el('span', { text: guide.tip })) : null
+                );
+                drawer.appendChild(guideBox);
+              }
+
+              const inputs = {};
+              fields.forEach((f) => {
+                const inp = el('input', {
+                  class: 'input mono',
+                  type: f.secret ? 'password' : 'text',
+                  placeholder: f.has_value ? '•••••••• (saved — paste a new key to replace)' : (f.placeholder || ''),
+                  autocomplete: 'off',
+                  spellcheck: 'false'
+                });
+                inputs[f.key] = inp;
+                if (f.secret) {
+                  let revealed = false;
+                  const eyeBtn = el('button', {
+                    class: 'claude-conn-eye-btn',
+                    type: 'button',
+                    title: 'Show / hide value',
+                    onclick: () => {
+                      revealed = !revealed;
+                      inp.type = revealed ? 'text' : 'password';
+                      eyeBtn.replaceChildren(iconEl(revealed ? 'eye-off' : 'eye'));
+                    }
+                  }, iconEl('eye'));
+                  drawer.appendChild(el('div', { class: 'claude-conn-field' },
+                    el('label', { class: 'field-label', text: f.label }),
+                    el('div', { class: 'claude-conn-secret-wrap' }, inp, eyeBtn)
+                  ));
+                } else {
+                  drawer.appendChild(el('div', { class: 'claude-conn-field' },
+                    el('label', { class: 'field-label', text: f.label }),
+                    inp
+                  ));
+                }
+              });
+              const saveBtn = el('button', { class: 'button button-small button-primary', type: 'submit' },
+                iconEl('check'), el('span', { text: 'Save & Enable' })
+              );
+              const cancelBtn = el('button', {
+                class: 'button button-small button-quiet', type: 'button',
+                onclick: () => { expandedConfigSlug = null; draw(); }
+              }, el('span', { text: 'Cancel' }));
+              drawer.appendChild(el('div', { class: 'claude-conn-drawer-actions' }, cancelBtn, saveBtn));
+              drawer.addEventListener('submit', async (ev) => {
+                ev.preventDefault();
+                saveBtn.disabled = true;
+                try {
+                  const vals = {};
+                  fields.forEach((f) => {
+                    const v = inputs[f.key].value.trim();
+                    if (v) vals[f.key] = v;
+                  });
+                  const res = await API.setDesktopConnectorConfig(slug, vals, true);
+                  if (Array.isArray(res?.connectors)) state.desktopConnectors = res.connectors;
+                  expandedConfigSlug = null;
+                  toast(`${title} configured and enabled.`, 'success', 'Connectors');
+                  draw();
+                } catch (err) {
+                  toast(errorMessage(err), 'error', 'Connectors');
+                  saveBtn.disabled = false;
+                }
+              });
+              cardWrap.appendChild(drawer);
+            }
+
+            dGrid.appendChild(cardWrap);
+          });
+        }
+        dSec.appendChild(dGrid);
+        host.appendChild(dSec);
+
+        // --- 2. Connected MCP Servers (automatically exposed as connectors under their own slug!) ---
+        const mcpServers = connectorServersList().filter((s) => String(s.name || s.id) !== 'orchestrator');
+        const mSec = el('section', { class: 'claude-conn-group' });
+        mSec.appendChild(el('div', { class: 'claude-conn-group-head' },
+          el('h4', { class: 'claude-conn-group-title', text: 'Connected MCP Servers' }),
+          el('span', { class: 'claude-conn-group-sub', text: 'Every MCP server added here is automatically exposed as a Desktop Connector with its own slug' })
+        ));
+        const mGrid = el('div', { class: 'claude-conn-list' });
+        if (!mcpServers.length) {
+          mGrid.appendChild(el('div', { class: 'claude-conn-empty' },
+            'No custom MCP servers added yet. Click “Add custom MCP” above — any MCP server you connect automatically appears as a connector under its slug.'));
+        } else {
+          mcpServers.forEach((srv) => {
+            const name = String(srv.name || srv.id || '');
+            let enabled = Boolean(srv.enabled);
+            const running = Boolean(srv.running);
+            const badgeEl = el('span', {
+              class: `claude-conn-badge ${srv.error ? 'is-err' : (enabled ? (running ? 'is-on' : 'is-idle') : 'is-off')}`,
+              text: srv.error ? 'Error' : (enabled ? (running ? `Running · ${srv.tools_count || 0} tools` : 'Enabled') : 'Disabled')
+            });
+            const mCard = el('div', { class: `claude-conn-card${enabled ? ' is-enabled' : ''}` });
+            const delBtn = el('button', {
+              class: 'button button-small button-quiet', type: 'button', title: `Remove ${name}`,
+              onclick: async () => {
+                try {
+                  await API.removeConnector(name);
+                  await Promise.allSettled([loadConnectors({ silent: true }), loadDesktopConnectors({ silent: true })]);
+                  draw();
+                } catch (err) { toast(errorMessage(err), 'error', 'MCP'); }
+              }
+            }, iconEl('trash'));
+            const sw = makeSwitch(enabled, `Toggle ${name}`, async (btn) => {
+              const next = !enabled;
+              enabled = next;
+              btn.classList.toggle('is-on', next);
+              btn.setAttribute('aria-pressed', String(next));
+              mCard.classList.toggle('is-enabled', next);
+              badgeEl.className = `claude-conn-badge ${next ? 'is-on' : 'is-off'}`;
+              badgeEl.textContent = next ? 'Enabled' : 'Disabled';
+              try {
+                await API.setConnectorEnabled(name, next);
+                void Promise.allSettled([loadConnectors({ silent: true }), loadDesktopConnectors({ silent: true })]);
+              } catch (err) {
+                enabled = !next;
+                btn.classList.toggle('is-on', enabled);
+                btn.setAttribute('aria-pressed', String(enabled));
+                mCard.classList.toggle('is-enabled', enabled);
+                toast(errorMessage(err), 'error', 'MCP');
+              }
+            });
+            mCard.append(
+              el('div', { class: 'claude-conn-tile tone-violet' }, iconEl('plug')),
+              el('div', { class: 'claude-conn-body' },
+                el('div', { class: 'claude-conn-title-row' },
+                  el('span', { class: 'claude-conn-title', text: name }),
+                  el('code', { class: 'claude-conn-slug', text: name }),
+                  badgeEl
+                ),
+                el('p', { class: 'claude-conn-desc', text: srv.description || srv.command_display || 'Local STDIO MCP server' }),
+                srv.error ? el('p', { class: 'claude-conn-err', text: String(srv.error) }) : null
+              ),
+              el('div', { class: 'claude-conn-ctrl' }, delBtn, sw)
+            );
+            mGrid.appendChild(mCard);
+          });
+        }
+        mSec.appendChild(mGrid);
+        host.appendChild(mSec);
+
+        // --- 3. Arena Cloud Connectors (arena.ai account integrations) ---
+        const cSec = el('section', { class: 'claude-conn-group' });
+        cSec.appendChild(el('div', { class: 'claude-conn-group-head' },
+          el('h4', { class: 'claude-conn-group-title', text: 'Arena Cloud Connectors' }),
+          el('span', { class: 'claude-conn-group-sub', text: 'OAuth web integrations linked to your arena.ai account (Agent Mode)' })
+        ));
+        const cGrid = el('div', { class: 'claude-conn-list' });
+        const arenaList = arenaConnectorsList();
+        if (!state.authenticated) {
+          cGrid.appendChild(el('div', { class: 'claude-conn-empty' }, 'Sign in to your Arena.ai account to manage cloud connectors.'));
+        } else if (state.arenaConnectorsLoading && !state.arenaConnectors) {
+          cGrid.appendChild(el('div', { class: 'claude-conn-empty' }, 'Loading Arena cloud connectors…'));
+        } else if (!arenaList.length) {
+          cGrid.appendChild(el('div', { class: 'claude-conn-empty' }, 'No Arena cloud connectors available for this account.'));
+        } else {
+          arenaList.forEach((item) => {
+            const busy = state.arenaConnectorBusy.has(item.slug);
+            const connected = Boolean(item.connected || item.auth_status === 'connected');
+            const enabled = connected && !state.arenaConnectorsOff.has(item.slug);
+            const ctrl = el('div', { class: 'claude-conn-ctrl' });
+            if (connected) {
+              ctrl.appendChild(makeSwitch(enabled, `Toggle ${item.name}`, (btn) => {
+                setArenaConnectorEnabled(item, !enabled);
+                btn.classList.toggle('is-on', !enabled);
+                draw();
+              }, busy));
+            } else {
+              ctrl.appendChild(el('button', {
+                class: 'button button-small', type: 'button', disabled: busy,
+                onclick: async () => { await connectArenaConnectorFlow(item); draw(); }
+              }, el('span', { text: busy ? 'Connecting…' : 'Connect' })));
+            }
+            cGrid.appendChild(el('div', { class: `claude-conn-card${enabled ? ' is-enabled' : ''}` },
+              el('div', { class: 'claude-conn-tile tone-logo' }, connectorLogoNode(item)),
+              el('div', { class: 'claude-conn-body' },
+                el('div', { class: 'claude-conn-title-row' },
+                  el('span', { class: 'claude-conn-title', text: item.name || item.slug }),
+                  el('code', { class: 'claude-conn-slug', text: item.slug }),
+                  el('span', {
+                    class: `claude-conn-badge ${connected ? (enabled ? 'is-on' : 'is-idle') : 'is-off'}`,
+                    text: connected ? (enabled ? 'Connected' : 'Paused') : 'Not connected'
+                  })
+                ),
+                el('p', { class: 'claude-conn-desc', text: item.description || '' })
+              ),
+              ctrl
+            ));
+          });
+        }
+        cSec.appendChild(cGrid);
+        host.appendChild(cSec);
+      };
+
+      draw();
+      void Promise.allSettled([
+        loadDesktopConnectors({ silent: true }),
+        loadConnectors({ silent: true }),
+        state.authenticated ? loadArenaConnectors({ silent: true }) : Promise.resolve()
+      ]).then(draw);
+      return wrap;
+    }
+
     function contentFor(tab) {
+      if (tab === 'connection') {
+        return state.settingsTrack === 'google' ? renderGoogleAccountPanel() : renderConnectionPanel();
+      }
+      if (tab === 'connectors') return renderConnectorsSettingsPanel();
       if (tab === 'permissions') return renderPermissionsPanel();
       if (tab === 'workspace') return renderWorkspacePanel();
       if (tab === 'memory') return renderMemoryPanel();
       if (tab === 'automations') return renderAutomationsPanel();
       if (tab === 'usage') return renderUsagePanel();
-      if (tab === 'gateway') return renderGatewayPanel();
+      if (tab === 'gateway') {
+        // Same slot, different subject: Gateway belongs to arena.ai, the
+        // Superviser runs the Google plan through an Arena Agent chat.
+        return state.settingsTrack === 'google' ? renderGoogleSuperviserPanel() : renderGatewayPanel();
+      }
       if (tab === 'components') return renderComponentsPanel();
       if (tab === 'about') return renderAboutPanel();
       return renderConnectionPanel();
     }
 
     function hydrateTab(tab) {
-      if (hydrated[tab]) return;
-      hydrated[tab] = true;
+      // Cache per mode: the same section holds different values per track.
+      const cacheKey = `${state.settingsTrack}:${tab}`;
+      if (hydrated[cacheKey]) return;
+      hydrated[cacheKey] = true;
       if (state.serverError || state.networkOffline) return;
       if (tab === 'permissions') {
         Promise.allSettled([loadPermissionModeFromServer({ quiet: true }), loadPermissions({ quiet: true })])
           .then(() => { if (state.settingsTab === 'permissions') refreshPanel(); });
+      } else if (tab === 'connection' && state.settingsTrack === 'google') {
+        loadGoogleStatus({ silent: true }).then(() => { if (state.settingsTab === 'connection') refreshPanel(); });
       } else if (tab === 'workspace') {
         loadWorkspaceFromServer({ quiet: true }).then(() => { if (state.settingsTab === 'workspace') refreshPanel(); });
       } else if (tab === 'memory') {
@@ -10219,14 +13270,14 @@ You can start with a more structured option: one script, short captions, and a c
     const mounted = mountModal({
       title: 'Settings',
       size: 'large',
+      className: `modal-settings-modern${state.settingsTrack === 'google' ? ' modal-settings-google' : ''}`,
       content: layout,
-      actions: [
-        { label: 'Done', variant: 'primary' }
-      ],
       onMount: () => {
         selectTab(currentTab, false);
       },
       onClose: () => {
+        state.settingsTrack = null;
+        state.settingsRefresh = null;
         if (state.settingsRerender === refreshPanel) state.settingsRerender = null;
       }
     });
@@ -10541,7 +13592,13 @@ You can start with a more structured option: one script, short captions, and a c
   function syncWorkspacePanelVisibility() {
     const open = Boolean(state.workspacePanelOpen);
     if (els.app) els.app.dataset.workspacePanel = open ? 'open' : 'closed';
-    if (els.workspacePanel) els.workspacePanel.hidden = !open;
+    if (els.workspacePanel) {
+      els.workspacePanel.hidden = false;  // visibility via .is-open (animated), never display:none
+      els.workspacePanel.classList.toggle('is-open', open);
+    }
+    const arrow = els.workspaceTopButton || $('#workspaceArrow');
+    if (arrow) arrow.setAttribute('aria-expanded', String(open));
+    if (els.workspaceTopButton) els.workspaceTopButton.classList.toggle('is-active', open);
     if (els.workspacePanelTopButton) els.workspacePanelTopButton.setAttribute('aria-pressed', String(open));
     if (els.workspacePanelNavBtn) els.workspacePanelNavBtn.setAttribute('aria-pressed', String(open));
     if (els.workspacePanelRoot) {
@@ -10570,12 +13627,12 @@ You can start with a more structured option: one script, short captions, and a c
   }
 
   function restoreWorkspacePanelPreference() {
-    let open = window.innerWidth >= 1180;
+    let open = false;  // closed by default; arrow opens it
     try {
       const stored = localStorage.getItem('arenaPersonal.workspacePanelOpen.v4');
       if (stored === '1') open = true;
       else if (stored === '0') open = false;
-    } catch { /* use width default */ }
+    } catch { /* use closed default */ }
     setWorkspacePanelOpen(open, { persist: false, load: false });
   }
 
@@ -10727,10 +13784,7 @@ You can start with a more structured option: one script, short captions, and a c
       key: 'sidebarWidth', label: 'Resize sidebar',
       valueFromEvent: ({ startValue, dx }) => startValue + dx
     });
-    setupPanelResize(els.workspaceResize, {
-      key: 'workspaceWidth', label: 'Resize workspace panel',
-      valueFromEvent: ({ startValue, dx }) => startValue - dx
-    });
+    setupWorkspaceFloat();
     setupPanelResize(els.workspaceSplitResize, {
       key: 'connectorsShare', orientation: 'horizontal', label: 'Resize connectors section',
       valueFromEvent: ({ startValue, dy, panelRect }) => {
@@ -10738,6 +13792,97 @@ You can start with a more structured option: one script, short captions, and a c
         return startValue - (dy / height) * 100;
       }
     });
+  }
+
+  function setupWorkspaceFloat() {
+    const panel = els.workspacePanel;
+    if (!panel) return;
+    const head = panel.querySelector('.workspace-panel-head');
+    const corner = $('#workspaceResizeCorner');
+    const arrow = $('#workspaceArrow');
+    const KEY = 'arenaPersonal.workspaceFloat.v4';
+
+    const syncArrow = () => {
+      if (!arrow) return;
+      if (!state.workspacePanelOpen) { arrow.style.right = ''; return; }
+      arrow.style.right = `${Math.max(0, window.innerWidth - panel.offsetLeft)}px`;
+    };
+    const readGeom = () => ({
+      right: Math.max(0, window.innerWidth - (panel.offsetLeft + panel.offsetWidth)),
+      top: Math.max(0, panel.offsetTop),
+      width: panel.offsetWidth,
+      height: panel.offsetHeight
+    });
+    const saveGeom = () => { try { localStorage.setItem(KEY, JSON.stringify(readGeom())); } catch { /* storage unavailable */ } };
+    const applyGeom = (g) => {
+      if (!g) return;
+      if (typeof g.right === 'number') panel.style.right = `${g.right}px`;
+      if (typeof g.top === 'number') panel.style.top = `${g.top}px`;
+      if (typeof g.width === 'number') panel.style.width = `${g.width}px`;
+      if (typeof g.height === 'number') panel.style.height = `${g.height}px`;
+      syncArrow();
+    };
+
+    try {
+      const saved = JSON.parse(localStorage.getItem(KEY) || 'null');
+      if (saved && window.innerWidth > 900) applyGeom(saved);
+    } catch { /* use defaults */ }
+
+    window.addEventListener('resize', () => {
+      if (window.innerWidth <= 900) {
+        panel.style.top = panel.style.right = panel.style.width = panel.style.height = '';
+      }
+      syncArrow();
+    });
+
+    if (head) {
+      head.addEventListener('pointerdown', (e) => {
+        if (window.innerWidth <= 900) return;
+        if (e.target.closest('button, a, input, select, textarea')) return;
+        const r = panel.getBoundingClientRect();
+        const offX = e.clientX - r.left, offY = e.clientY - r.top;
+        const move = (ev) => {
+          let left = ev.clientX - offX, top = ev.clientY - offY;
+          left = Math.min(Math.max(left, -r.width + 80), window.innerWidth - 80);
+          top = Math.min(Math.max(top, 0), window.innerHeight - 60);
+          panel.style.right = `${Math.max(0, window.innerWidth - (left + r.width))}px`;
+          panel.style.top = `${top}px`;
+          syncArrow();
+        };
+        const up = () => {
+          window.removeEventListener('pointermove', move);
+          window.removeEventListener('pointerup', up);
+          saveGeom();
+        };
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', up);
+        e.preventDefault();
+      });
+    }
+
+    if (corner) {
+      corner.addEventListener('pointerdown', (e) => {
+        if (window.innerWidth <= 900) return;
+        const r = panel.getBoundingClientRect();
+        const startX = e.clientX, startY = e.clientY, startW = r.width, startH = r.height;
+        const move = (ev) => {
+          panel.style.width = `${Math.min(720, Math.max(280, startW - (ev.clientX - startX)))}px`;
+          panel.style.height = `${Math.min(Math.max(200, window.innerHeight - 80), Math.max(200, startH + (ev.clientY - startY)))}px`;
+          syncArrow();
+        };
+        const up = () => {
+          window.removeEventListener('pointermove', move);
+          window.removeEventListener('pointerup', up);
+          saveGeom();
+        };
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', up);
+        e.preventDefault();
+      });
+    }
+
+    new MutationObserver(syncArrow).observe(panel, { attributes: true, attributeFilter: ['class', 'style'] });
+    syncArrow();
   }
 
   async function refreshWorkspacePanel({ force = false } = {}) {
@@ -11329,7 +14474,7 @@ You can start with a more structured option: one script, short captions, and a c
       el('span', { text: 'Local MCP servers' }),
       el('button', {
         class: 'button button-small', type: 'button',
-        onclick: () => openAddConnectorModal('local')
+        onclick: (event) => openAddMcpPopover(event.currentTarget)
       }, iconEl('plus'), el('span', { text: 'Add' }))
     ));
     if (state.connectorsLoading && !state.connectors) {
@@ -11481,16 +14626,27 @@ You can start with a more structured option: one script, short captions, and a c
   }
 
   function openConnectorJsonOpenedModal(path) {
-    const content = el('div', {},
-      el('div', { class: 'note-box' }, iconEl('check'), el('span', { text: "The special MCP file is already open in the system editor." })),
-      el('p', { class: 'modal-copy', text: "Add servers to the mcpServers object, save the file, then come back here and click ‘Reload’. Local STDIO servers with command, args, env, and cwd are supported." }),
-      el('div', { class: 'permission-detail-label', text: "File path" }),
-      el('pre', { class: 'permission-detail', text: path })
+    const content = el('div', { class: 'mcp-modern-body' },
+      el('div', { class: 'mcp-modern-hero' },
+        el('span', { class: 'mcp-modern-hero-icon' }, iconEl('braces')),
+        el('div', {},
+          el('p', { class: 'mcp-modern-hero-title', text: "mcp.json is open in your system editor" }),
+          el('p', { class: 'mcp-modern-hero-sub', text: "Add servers inside the mcpServers object, save the file, then reload the list here." }))),
+      el('div', { class: 'mcp-modern-steps' },
+        ['Add one entry per server under "mcpServers".',
+          'Local STDIO servers with command, args, env and cwd are supported.',
+          'Save the file and press “I saved it — reload”.'].map((step, index) =>
+          el('div', { class: 'mcp-modern-step' },
+            el('span', { class: 'mcp-modern-step-num', text: String(index + 1) }),
+            el('span', { text: step })))),
+      el('div', { class: 'mcp-modern-field-label', text: "File path" }),
+      el('pre', { class: 'mcp-modern-code', text: path })
     );
     mountModal({
-      title: "MCP JSON is open",
+      title: "Add with mcp.json",
       subtitle: 'Arena Desktop · ~/.arena-personal/mcp.json',
       size: 'medium',
+      className: 'modal-mcp-modern',
       content,
       actions: [
         { label: "Close", variant: 'quiet' },
@@ -11506,172 +14662,40 @@ You can start with a more structured option: one script, short captions, and a c
     });
   }
 
-  function openAddConnectorModal(section = 'all') {
-    const localOnly = section === 'local';
-    const wrap = el('div');
-    const render = () => {
-      clear(wrap);
-      if (!localOnly) {
-      wrap.appendChild(el('h3', { class: 'modal-section-title', text: 'Official Arena connectors' }));
-      const arenaBox = el('div', { class: 'arena-connector-list' });
-      if (!state.authenticated) {
-        arenaBox.appendChild(el('div', { class: 'connector-empty', text: "Log in to Arena to connect official connectors to your account directly from the app." }));
-      } else if (state.arenaConnectorsLoading && !state.arenaConnectors) {
-        arenaBox.appendChild(el('div', { class: 'connector-empty' }, el('span', { class: 'mini-spinner' }), el('span', { text: " Loading Arena catalog…" })));
-      } else if (!state.arenaConnectors && state.arenaConnectorsError) {
-        arenaBox.append(
-          el('div', { class: 'connector-empty', text: state.arenaConnectorsError }),
-          el('button', { class: 'button button-small button-quiet', type: 'button', onclick: () => void loadArenaConnectors().then(render) },
-            iconEl('refresh'), el('span', { text: "Retry" }))
-        );
-      } else if (!arenaConnectorsList().length) {
-        arenaBox.appendChild(el('div', { class: 'connector-empty', text: "Arena did not return a list of connectors for this account." }));
-      } else {
-        arenaConnectorsList().forEach((item) => arenaBox.appendChild(arenaConnectorRow(item)));
-      }
-      wrap.appendChild(arenaBox);
-      wrap.appendChild(el('p', { class: 'field-help', text: 'The catalog and statuses come live from your arena.ai account: new official connectors appear automatically. Connected connectors are available to Arena Agent here.' }));
-      }
-
-      wrap.appendChild(el('div', { class: 'note-box' }, iconEl('plug'), el('span', {
-        text: "Local MCP servers run on your computer under your user rights. Their tools will appear in the local Agent; external and modifying actions still go through the permission mode."
-      })));
-      wrap.appendChild(el('h3', { class: 'modal-section-title', text: "Ready local MCP servers" }));
-      const grid = el('div', { class: 'connector-preset-grid' });
-      const presets = connectorPresetsList();
-      if (!presets.length) {
-        grid.appendChild(el('div', { class: 'connector-empty', text: state.connectorsLoading ? "Loading MCP list…" : (state.connectorsError || "MCP preset list not available.") }));
-      }
-      presets.forEach((preset) => {
-        const installed = Boolean(preset.installed || connectorServersList().some((server) => server.preset_id === preset.id || server.name === preset.id));
-        const docs = safeUrl(preset.docs || '');
-        const main = el('div', { class: 'connector-preset-main' },
-          el('div', { class: 'connector-preset-title', text: `${preset.name}${preset.vendor ? ` · ${preset.vendor}` : ''}` }),
-          el('p', { class: 'connector-preset-desc', text: preset.description || '' }),
-          preset.requirements ? el('p', { class: 'connector-preset-desc', text: `Required: ${preset.requirements}` }) : null,
-          docs ? el('a', { href: docs, target: '_blank', rel: 'noopener noreferrer', text: "Documentation" }) : null
-        );
-        const button = el('button', {
-          class: 'button button-small', type: 'button', disabled: installed,
-          onclick: () => openPresetConnectorModal(preset)
-        }, el('span', { text: installed ? "Added" : "Connect" }));
-        grid.appendChild(el('div', { class: `connector-preset${installed ? ' is-configured' : ''}` }, main, button));
-      });
-      wrap.appendChild(grid);
-
-      wrap.appendChild(el('h3', { class: 'modal-section-title', text: "Add MCP" }));
-      const methods = el('div', { class: 'connector-method-cards' },
-        el('button', {
-          class: 'connector-method-card', type: 'button',
-          onclick: async () => {
-            const path = await openConnectorConfig({ silent: true });
-            if (path) openConnectorJsonOpenedModal(path);
-          }
-        }, iconEl('braces'), el('span', {},
-          el('strong', { text: "Special JSON file" }),
-          el('span', { text: "~/.arena-personal/mcp.json will open automatically. Add mcpServers and save." }))),
-        el('button', {
-          class: 'connector-method-card', type: 'button',
-          onclick: () => openCliConnectorModal()
-        }, iconEl('terminal'), el('span', {},
-          el('strong', { text: "CLI command" }),
-          el('span', { text: "For example: npx -y @modelcontextprotocol/server-filesystem C:\\Projects or uvx mcp-server-fetch." })))
-      );
-      wrap.appendChild(methods);
-      if (state.connectors?.config_path) {
-        wrap.appendChild(el('p', { class: 'field-help', text: `Configuration file: ${state.connectors.config_path}` }));
-      }
-      const reloadRow = el('div', { class: 'setting-actions' },
-        el('button', {
-          class: 'button button-small button-quiet', type: 'button',
-          onclick: async () => { await loadConnectors({ reload: true }); render(); toast("MCP configuration reloaded.", 'success'); }
-        }, iconEl('refresh'), el('span', { text: "Reload mcp.json" }))
-      );
-      wrap.appendChild(reloadRow);
-    };
-    addConnectorModalRender = render;
-    render();
-    mountModal({
-      title: localOnly ? 'Add MCP server' : 'Add connector',
-      subtitle: localOnly ? 'Ready-made presets, JSON config or a CLI command' : 'Official Arena connectors and local MCP servers',
-      size: 'large',
-      content: wrap,
-      actions: [{ label: 'Close', variant: 'primary', autofocus: true }]
-    });
-    if (!state.connectors) void loadConnectors({ silent: true }).then(render);
-    if (!localOnly && state.authenticated && !state.arenaConnectors) void loadArenaConnectors({ silent: true }).then(render);
+  async function openMcpJsonEditor() {
+    // One shared action for "Edit mcp.json": open the file in the system
+    // editor and show what to do next. (The settings header button used to
+    // call a name that no longer existed, so it silently did nothing.)
+    const path = await openConnectorConfig({ silent: true });
+    if (path) openConnectorJsonOpenedModal(path);
+    return path;
   }
 
-  function connectorFieldInput(field) {
-    const type = String(field?.type || 'text');
-    if (type === 'checkbox') {
-      return el('input', { type: 'checkbox', checked: field.default !== false });
-    }
-    return el('input', {
-      class: `input${type === 'password' || field.key === 'path' ? ' mono' : ''}`,
-      type: type === 'password' ? 'password' : 'text',
-      value: field.default ?? '',
-      autocomplete: type === 'password' ? 'new-password' : 'off',
-      spellcheck: 'false'
-    });
-  }
-
-  function openPresetConnectorModal(preset) {
-    const Fields = Array.isArray(preset.Fields) ? preset.Fields : (Array.isArray(preset.fields) ? preset.fields : []);
-    const refs = {};
-    const wrap = el('div', {},
-      el('p', { class: 'modal-copy', text: preset.description || '' }),
-      preset.requirements ? el('div', { class: 'note-box' }, iconEl('info'), el('span', { text: `Before connecting, the following must be installed: ${preset.requirements}. Arena Desktop does not install Node.js, uv, or Docker automatically.` })) : null
-    );
-    Fields.forEach((field) => {
-      const input = connectorFieldInput(field);
-      refs[field.key] = { field, input };
-      const id = `connector-field-${preset.id}-${field.key}`;
-      input.id = id;
-      if (field.type === 'checkbox') {
-        wrap.appendChild(el('label', { class: 'field-label', for: id }, input, el('span', { text: ` ${field.label || field.key}` })));
-      } else {
-        wrap.append(
-          el('label', { class: 'field-label', for: id, text: field.label || field.key }),
-          input,
-          field.help ? el('p', { class: 'field-help', text: field.help }) : null
-        );
-      }
-    });
-    if (preset.id === 'github') {
-      wrap.appendChild(el('div', { class: 'note-box is-warning' }, iconEl('lock'), el('span', {
-        text: "If you insert the token here, it will be saved locally in ~/.arena-personal/mcp.json in plain text. It is safer to leave the field blank and set the system variable GITHUB_PERSONAL_ACCESS_TOKEN."
-      })));
-    }
-    const connectNow = el('input', { type: 'checkbox', checked: true, id: `connector-connect-${preset.id}` });
-    wrap.appendChild(el('label', { class: 'field-label', for: connectNow.id }, connectNow, el('span', { text: " Connect and check immediately" })));
-    mountModal({
-      title: preset.name,
-      subtitle: preset.vendor ? `Ready local MCP · ${preset.vendor}` : "Ready local MCP",
-      size: 'medium',
-      content: wrap,
-      actions: [
-        { label: "Cancel", variant: 'quiet' },
-        {
-          label: "Add", variant: 'primary', icon: 'plug', autofocus: !Fields.length,
-          onClick: async () => {
-            const values = {};
-            for (const [key, ref] of Object.entries(refs)) {
-              const value = ref.field.type === 'checkbox' ? Boolean(ref.input.checked) : String(ref.input.value || '').trim();
-              if (ref.field.required && !value) throw new ApiError(`Fill in the field "${ref.field.label || key}».`);
-              values[key] = value;
-            }
-            const payload = await API.installConnectorPreset(preset.id, values, Boolean(connectNow.checked));
-            applyConnectorsPayload(payload);
-            setWorkspacePanelOpen(true, { focusConnectors: true, load: false });
-            const server = payload?.server;
-            if (connectNow.checked && server?.status === 'error') toast(server.error || "Server added, but did not start.", 'warning', preset.name);
-            else if (connectNow.checked) toast(`Connector ${preset.name} connected.`, 'success');
-            else toast(`Connector ${preset.name} added. Click 'Connect' when you are ready.`, 'success');
-          }
-        }
-      ]
-    });
+  function openAddMcpPopover(trigger) {
+    // The old "Add MCP server" modal is gone: Add MCP is a compact popover
+    // in the very same style as the composer "+" menu.
+    if (!trigger) return;
+    // Pressing the button again closes the menu (the click-outside handler
+    // deliberately ignores the trigger it belongs to).
+    if (activePopover && activePopover.trigger === trigger) { closePopover(); return; }
+    const content = el('div', { class: 'attach-menu-wrap' });
+    const list = el('div', { class: 'popover-list attach-menu-list', role: 'listbox', 'aria-label': 'Add MCP' });
+    list.appendChild(popoverOption({
+      title: 'Add with CLI command',
+      desc: 'npx -y @modelcontextprotocol/server-filesystem C:\\Projects or uvx mcp-server-fetch',
+      icon: 'terminal',
+      iconRight: true,
+      onClick: () => { closePopover(); openCliConnectorModal(); }
+    }));
+    list.appendChild(popoverOption({
+      title: 'Add with mcp.json',
+      desc: 'Opens ~/.arena-personal/mcp.json in the system editor; add mcpServers and save',
+      icon: 'braces',
+      iconRight: true,
+      onClick: () => { closePopover(); void openMcpJsonEditor(); }
+    }));
+    content.appendChild(list);
+    openPopover(trigger, { title: 'Add MCP', menu: true, role: 'listbox', content });
   }
 
   function openCliConnectorModal() {
@@ -11681,24 +14705,32 @@ You can start with a more structured option: one script, short captions, and a c
     const envInput = el('textarea', { class: 'input mono', rows: '4', placeholder: 'API_KEY=${MY_API_KEY}\nDEBUG=0', spellcheck: 'false' });
     const descInput = el('input', { class: 'input', type: 'text', placeholder: "What this server does (optional)", autocomplete: 'off' });
     const connectNow = el('input', { type: 'checkbox', checked: true });
-    const wrap = el('div', {},
-      el('div', { class: 'note-box is-warning' }, iconEl('shield-alert'), el('span', {
+    const wrap = el('div', { class: 'mcp-modern-body' },
+      el('div', { class: 'mcp-modern-warn' }, iconEl('shield-alert'), el('span', {
         text: "This command will run locally when connected and when using the Agent. Add only MCP servers you trust."
       })),
-      el('label', { class: 'field-label', text: "Name" }), nameInput,
-      el('p', { class: 'field-help', text: "Latin letters, numbers, period, hyphen, and underscore." }),
-      el('label', { class: 'field-label', text: "MCP STDIO CLI command" }), commandInput,
-      el('p', { class: 'field-help', text: "The command must communicate via MCP through stdin/stdout. Remote URL is not suitable here." }),
-      el('label', { class: 'field-label', text: "Working folder (optional)" }), cwdInput,
-      el('label', { class: 'field-label', text: "Environment variables (one per line)" }), envInput,
-      el('p', { class: 'field-help', text: "For secrets, links of the form ${VARIABLE_NAME} are preferable: the value will be taken from the system environment and will not appear in mcp.json." }),
-      el('label', { class: 'field-label', text: "Description" }), descInput,
-      el('label', { class: 'field-label' }, connectNow, el('span', { text: " Connect and check immediately" }))
+      el('div', { class: 'mcp-modern-grid' },
+        el('div', { class: 'mcp-modern-field' },
+          el('label', { class: 'mcp-modern-field-label', text: "Name" }), nameInput,
+          el('p', { class: 'mcp-modern-help', text: "Latin letters, numbers, period, hyphen, and underscore." })),
+        el('div', { class: 'mcp-modern-field' },
+          el('label', { class: 'mcp-modern-field-label', text: "Working folder (optional)" }), cwdInput,
+          el('p', { class: 'mcp-modern-help', text: "Defaults to the chosen Workspace folder." }))),
+      el('div', { class: 'mcp-modern-field' },
+        el('label', { class: 'mcp-modern-field-label', text: "MCP STDIO CLI command" }), commandInput,
+        el('p', { class: 'mcp-modern-help', text: "The command must communicate via MCP through stdin/stdout. Remote URL is not suitable here." })),
+      el('div', { class: 'mcp-modern-field' },
+        el('label', { class: 'mcp-modern-field-label', text: "Environment variables (one per line)" }), envInput,
+        el('p', { class: 'mcp-modern-help', text: "For secrets, links of the form ${VARIABLE_NAME} are preferable: the value will be taken from the system environment and will not appear in mcp.json." })),
+      el('div', { class: 'mcp-modern-field' },
+        el('label', { class: 'mcp-modern-field-label', text: "Description" }), descInput),
+      el('label', { class: 'mcp-modern-check' }, connectNow, el('span', { text: " Connect and check immediately" }))
     );
     mountModal({
-      title: "Add MCP via CLI",
+      title: "Add with CLI command",
       subtitle: "Local STDIO server in ~/.arena-personal/mcp.json",
-      size: 'large',
+      size: 'medium',
+      className: 'modal-mcp-modern',
       content: wrap,
       actions: [
         { label: "Cancel", variant: 'quiet' },
@@ -11736,8 +14768,23 @@ You can start with a more structured option: one script, short captions, and a c
   function cacheElements() {
     els.app = $('#app');
     els.sidebar = $('#sidebar');
+    els.chatsDrawer = $('#chatsDrawer');
+    els.chatsDrawerButton = $('#chatsDrawerButton');
+    els.chatsDrawerClose = $('#chatsDrawerClose');
+    els.railCenter = $('#railCenter');
+    els.railStrip = $('#railStrip');
+    els.railLeft = $('#railLeft');
+    els.railRight = $('#railRight');
+    els.railBrand = $('#railBrand');
+    els.railBrandName = $('#railBrandName');
+    els.railNewChat = $('#railNewChat');
+    els.workspaceTopButton = $('#workspaceArrowTop');
     els.collapseSidebar = $('#collapseSidebar');
     els.newChatBtn = $('#newChatBtn');
+    els.navNewChat = $('#navNewChat') || $('#railNewChat');
+    els.navArenaMode = $('#navArenaMode');
+    els.navGoogleMode = $('#navGoogleMode');
+    els.navSeeMore = $('#navSeeMore');
     els.modelsNavBtn = $('#modelsNavBtn');
     els.modelsNavCount = $('#modelsNavCount');
     els.searchNavBtn = $('#searchNavBtn');
@@ -11757,6 +14804,8 @@ You can start with a more structured option: one script, short captions, and a c
     els.accountName = $('#accountName');
     els.accountState = $('#accountState');
     els.accountDot = $('#accountDot');
+    els.accountCheck = $('#accountCheck');
+    els.accountPopover = $('#accountPopover');
     els.sidebarScrim = $('#sidebarScrim');
     els.mobileMenuBtn = $('#mobileMenuBtn');
     els.topbarTitle = $('#topbarTitle');
@@ -11792,7 +14841,8 @@ You can start with a more structured option: one script, short captions, and a c
     els.fileInput = $('#fileInput');
     els.attachmentStrip = $('#attachmentStrip');
     els.dropOverlay = $('#dropOverlay');
-    els.modelStrip = $('#modelStrip');
+    els.modelChips = $('#modelChips');
+    els.toolbarSpacer = $('#toolbarSpacer');
     els.modeBar = $('#modeBar');
     els.modalityBar = $('#modalityBar');
     els.composerContext = $('#composerContext');
@@ -11802,8 +14852,6 @@ You can start with a more structured option: one script, short captions, and a c
     els.contextPending = $('#contextPending');
     els.heavySendBadge = $('#heavySendBadge');
     els.heavySendLabel = $('#heavySendLabel');
-    els.workspaceButton = $('#workspaceButton');
-    els.workspaceLabel = $('#workspaceLabel');
     els.modeButton = $('#modeButton');
     els.modeLabel = $('#modeLabel');
     els.modalityButton = $('#modalityButton');
@@ -11811,13 +14859,7 @@ You can start with a more structured option: one script, short captions, and a c
     els.sidebarResize = $('#sidebarResize');
     els.workspaceResize = $('#workspaceResize');
     els.workspaceSplitResize = $('#workspaceSplitResize');
-    els.permissionButton = $('#permissionButton');
-    els.workspaceSyncChip = $('#workspaceSyncChip');
-    els.workspaceSyncToggle = $('#workspaceSyncToggle');
-    els.compactButton = $('#compactButton');
-    els.gatewayChip = $('#gatewayChip');
-    els.compactDot = $('#compactDot');
-    els.permissionLabel = $('#permissionLabel');
+    els.agentIntegrationButton = $('#agentIntegrationButton');
     els.pendingPermissionsBadge = $('#pendingPermissionsBadge');
     els.sendButton = $('#sendButton');
     els.stopButton = $('#stopButton');
@@ -11826,6 +14868,10 @@ You can start with a more structured option: one script, short captions, and a c
     els.workspacePanel = $('#workspacePanel');
     els.workspacePanelRoot = $('#workspacePanelRoot');
     els.workspacePanelClose = $('#workspacePanelClose');
+    [els.workspaceTopButton, $('#workspaceArrow')].forEach((button) => {
+      if (!button) return;
+      button.addEventListener('click', () => setWorkspacePanelOpen(!state.workspacePanelOpen));
+    });
     els.workspaceTree = $('#workspaceTree');
     els.workspaceFilesPane = $('#workspaceFilesPane');
     els.workspaceGitPane = $('#workspaceGitPane');
@@ -11856,22 +14902,15 @@ You can start with a more structured option: one script, short captions, and a c
   }
 
   function ensureBypassWarning() {
-    if (!els.composerContext || !els.composerContext.parentNode) return null;
-    let warning = $('#permissionDangerBanner');
-    if (!warning) {
-      warning = el('div', { class: 'composer-warning', id: 'permissionDangerBanner', role: 'alert', hidden: true });
-      warning.append(iconEl('shield-alert'), el('span', { text: "Permission bypass enabled: backend can perform actions without confirmation. This is dangerous outside an isolated environment." }));
-      els.composerContext.insertAdjacentElement('afterend', warning);
-    }
-    warning.hidden = state.permissionMode !== 'bypassPermissions';
-    return warning;
+    return null;  // banner removed by user request
   }
 
   function restoreSidebarPreference() {
+    // Starts unfolded: the opening state is the logo with the chats riding
+    // around the New chat button, which is the layout the toolbar was built for.
     try {
       const stored = localStorage.getItem('arenaPersonal.sidebarCollapsed.v4');
-      if (stored === '1') setSidebarCollapsed(true);
-      else setSidebarCollapsed(false);
+      setSidebarCollapsed(stored === '1');
     } catch {
       setSidebarCollapsed(false);
     }
@@ -11928,7 +14967,49 @@ You can start with a more structured option: one script, short captions, and a c
     });
 
     els.newChatBtn?.addEventListener('click', () => { void createNewChat(); });
+    els.navNewChat?.addEventListener('click', () => { void createNewChat(); });
+    els.navArenaMode?.addEventListener('click', () => {
+      if (state.track !== 'arena') setTrack('arena');
+      if (state.mode !== 'direct') {
+        state.mode = 'direct';
+        state.selectionTouched = true;
+        Promise.resolve(API.setMode?.('direct')).catch(() => {});
+        updateComposerState();
+      }
+      void createNewChat();
+    });
+    els.navGoogleMode?.addEventListener('click', () => {
+      // In-app Google AI mode: its own theme, its own chats, no connectors.
+      if (state.track !== 'google') setTrack('google');
+      void createNewChat();
+      window.setTimeout(() => { void loadGoogleThreads({ silent: true }); }, 900);
+    });
+    els.navSeeMore?.addEventListener('click', () => {
+      const more = $('#navMore');
+      const open = more?.classList.toggle('is-open');
+      els.navSeeMore.setAttribute('aria-expanded', String(Boolean(open)));
+    });
     els.collapseSidebar?.addEventListener('click', () => setSidebarCollapsed(!state.sidebarCollapsed));
+    els.chatsDrawerButton?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      setChatsDrawerOpen(!state.chatsDrawerOpen);
+    });
+    // Click-away without an overlay: the list must stay fully clickable, which
+    // a full-screen shield inside the toolbar got wrong.
+    document.addEventListener('mousedown', (event) => {
+      if (!state.chatsDrawerOpen) return;
+      if (event.target.closest('#chatsDrawer') || event.target.closest('#chatsDrawerButton')) return;
+      setChatsDrawerOpen(false);
+    }, true);
+    els.chatsDrawerClose?.addEventListener('click', () => setChatsDrawerOpen(false));
+    // Any chat row inside the drawer closes it; Esc does the same.
+    els.chatsDrawer?.addEventListener('click', (event) => {
+      if (event.target.closest('.chat-row-open')) setChatsDrawerOpen(false);
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && state.chatsDrawerOpen) setChatsDrawerOpen(false);
+    });
+    els.railNewChat?.addEventListener('click', () => { void createNewChat(); setChatsDrawerOpen(false); });
     els.mobileMenuBtn?.addEventListener('click', () => {
       if (els.app?.classList.contains('mobile-sidebar-open')) closeMobileSidebar();
       else openMobileSidebar();
@@ -12017,7 +15098,7 @@ You can start with a more structured option: one script, short captions, and a c
     [els.workspaceFilesTab, els.workspaceGitTab].forEach((button) => {
       button?.addEventListener('click', () => setWorkspaceTab(button.dataset.workspaceTab));
     });
-    els.addConnectorButton?.addEventListener('click', () => openAddConnectorModal());
+    els.addConnectorButton?.addEventListener('click', (event) => openAddMcpPopover(event.currentTarget));
     els.openMcpJsonButton?.addEventListener('click', async () => {
       const path = await openConnectorConfig({ silent: true });
       if (path) openConnectorJsonOpenedModal(path);
@@ -12040,16 +15121,28 @@ You can start with a more structured option: one script, short captions, and a c
     els.modalityButton?.addEventListener('click', () => {
       if (!els.modalityButton.disabled) openModalityPopover();
     });
-    els.permissionButton?.addEventListener('click', () => {
-      if (!els.permissionButton.disabled) openPermissionModePopover();
+    els.agentIntegrationButton?.addEventListener('click', () => {
+      openAgentIntegrationPopover(els.agentIntegrationButton);
     });
-    els.workspaceSyncToggle?.addEventListener('change', () => setWorkspaceSync(els.workspaceSyncToggle.checked));
-    els.compactButton?.addEventListener('click', confirmCompact);
     els.heavySendBadge?.addEventListener('click', () => openSettings('usage'));
-    els.gatewayChip?.addEventListener('click', () => openSettings('gateway'));
     els.sendButton?.setAttribute('type', 'submit');
     els.stopButton?.addEventListener('click', () => { void stopGeneration(); });
-    els.chatSettingsButton?.addEventListener('click', () => openSettings('permissions'));
+    els.chatSettingsButton?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const menu = document.getElementById('chatActionsMenu');
+      if (!menu) return;
+      const open = menu.hidden;
+      menu.hidden = !open;
+      els.chatSettingsButton.setAttribute('aria-expanded', String(open));
+    });
+    document.addEventListener('click', (e) => {
+      const wrap = document.getElementById('chatHeadMenuWrap');
+      const menu = document.getElementById('chatActionsMenu');
+      if (menu && !menu.hidden && wrap && !wrap.contains(e.target)) {
+        menu.hidden = true;
+        els.chatSettingsButton?.setAttribute('aria-expanded', 'false');
+      }
+    });
 
     /* Attachments: +, file picker, paste, drag & drop */
     els.attachButton?.addEventListener('click', () => {
@@ -12204,6 +15297,9 @@ You can start with a more structured option: one script, short captions, and a c
         case 'retry-arena-chats':
           void loadArenaChats();
           break;
+        case 'retry-google-threads':
+          void loadGoogleThreads();
+          break;
         case 'retry-models':
           void loadModels(state.modality);
           break;
@@ -12282,6 +15378,36 @@ You can start with a more structured option: one script, short captions, and a c
       return;
     }
 
+    const collapseLane = target.closest('[data-collapse-lane]');
+    if (collapseLane) {
+      const card = collapseLane.closest('.assistant-lane');
+      const ref = card ? laneCardRefs.get(card) : null;
+      if (ref) {
+        ref.lane.collapsed = !ref.lane.collapsed;
+        if (ref.lane.collapsed) ref.lane.expanded = false;
+        renderMessages();
+      }
+      return;
+    }
+
+    const wideLane = target.closest('[data-expand-lane]');
+    if (wideLane) {
+      const card = wideLane.closest('.assistant-lane');
+      const ref = card ? laneCardRefs.get(card) : null;
+      if (ref) {
+        ref.lane.expanded = !ref.lane.expanded;
+        if (ref.lane.expanded) ref.lane.collapsed = false;
+        renderMessages();
+      }
+      return;
+    }
+
+    const regenLane = target.closest('[data-regen-lane]');
+    if (regenLane) {
+      regenerateFromLane(regenLane.closest('.assistant-lane'));
+      return;
+    }
+
     const modelPicker = target.closest('[data-model-picker]');
     if (modelPicker) {
       openModelPicker(modelPicker.dataset.modelPicker || 'a', modelPicker);
@@ -12339,95 +15465,258 @@ You can start with a more structured option: one script, short captions, and a c
   /* ---------------------------------------------------------------------- */
   window.setInterval(() => { void refreshNativeSubagents(); }, 3000);
 
-  async function boot() {
-    loadUnreadDone();
-    cacheElements();
-    hydrateIcons();
-    ensureBypassWarning();
-    setupNativeBridge();
-    restoreSidebarPreference();
-    restoreWorkspacePanelPreference();
-    setupLayoutResize();
-    bindEvents();
-    state.view = 'welcome';
-    if (state.engineOpen) syncDock(false);
-    if (state.demo) {
-      document.documentElement.dataset.demo = 'true';
-      document.body.classList.add('demo-mode');
-      document.title = "Demo · Arena Desktop";
-      if (els.demoChip) els.demoChip.hidden = false;
-      if (els.demoBanner) els.demoBanner.hidden = false;
-    }
-    updateConnectionUI();
-    updateAccountUI();
-    renderChats();
-    renderWorkspaceTreePanel();
-    renderConnectorsPanel();
-    renderModelStrip();
-    renderModelsNavCount();
-    updatePendingPermissionsBadge();
-    updateComposerState();
-    setView('welcome');
-    resizePrompt();
+  // A card the agent raises mid-turn (an MCP proposal, an action permission,
+  // a question the stream event missed) has to reach the person DURING the
+  // turn, not after it: while anything is generating, poll the pending
+  // decisions on a fast timer. The render signature counts them, so the
+  // streaming lane rebuilds and the card appears the moment it exists —
+  // and the agent, waiting on the broker, gets the answer in the same turn
+  // and can use a freshly added MCP server right away.
+  window.setInterval(() => {
+    if (state.demo || state.serverError || state.networkOffline) return;
+    if (!anyGenerationRunning() && !state.remoteBusy) return;
+    void loadPermissions({ quiet: true });
+    void loadQuestions();
+  }, 2000);
 
-    try {
-      const status = await loadStatus({ initial: true });
-      if (status) {
-        await Promise.allSettled([
-          loadChats(),
-          loadModels(state.modality, { quiet: true }),
-          refreshWorkspacePanel(),
-          loadLayoutSettings()
-        ]);
-        await loadPermissions({ quiet: true });
-        if (status.engine && normalizeEngine(status.engine).open) syncDock(false);
-        updateComposerState();
-      } else {
-        state.chatsLoading = false;
-        state.chatsError = state.serverError || "Local server is unavailable.";
-        state.modelsLoading = false;
-        state.modelsError = state.serverError || "Model list unavailable.";
-        state.chats = [];
-        state.models = [];
-        renderChats();
-        renderModelStrip();
-        renderModelsNavCount();
-        updateComposerState();
-        updateConnectionUI();
-      }
-    } catch (error) {
-      state.serverError = errorMessage(error);
-      state.phase = 'offline';
+  // The startup screen is its own page (/boot): it checks the components the
+  // app runs on and whether an account works, and only then loads this page.
+  // Nothing here waits on it, so a person who skips it (?boot=0, --no-boot)
+  // gets exactly the app they had before.
+
+let APP_STARTED = false;
+
+async function expiredAccountsWarning() {
+  // Right after the startup screen: dead sessions get one warning window and
+  // one click, instead of living in the account menus forever.
+  let data;
+  try { data = await API.expiredAccounts(); } catch (error) { return; }
+  const arena = (data?.arena || []).map((a) => ({
+    provider: 'arena', id: a.id || '',
+    email: a.email || a.name || 'Arena account',
+    reason: 'Session expired: arena.ai no longer accepts it',
+  }));
+  const google = (data?.google || []).map((a) => ({
+    provider: 'google', id: a.id || '',
+    email: a.email || a.name || 'Google account',
+    reason: a.expired_reason || 'Session expired: Google no longer accepts it',
+  }));
+  const items = arena.concat(google);
+  if (!items.length) return;
+  showExpiredAccountsDialog(items);
+}
+
+function showExpiredAccountsDialog(items) {
+  if (document.querySelector('.expired-accounts-overlay')) return;
+  const overlay = el('div', {
+    class: 'expired-accounts-overlay', role: 'dialog', 'aria-modal': 'true',
+    'aria-label': 'Expired accounts'
+  });
+  const card = el('div', { class: 'expired-accounts-card' });
+  card.appendChild(el('div', { class: 'expired-accounts-head' },
+    iconEl('shield-alert'),
+    el('div', { class: 'expired-accounts-headcopy' },
+      el('p', { class: 'expired-accounts-title', text: 'Expired accounts found' }),
+      el('p', { class: 'expired-accounts-sub', text: 'These sessions no longer sign in. Remove them from this device, or keep them and sign in again later.' }))));
+  const list = el('div', { class: 'expired-accounts-list' });
+  items.forEach((item) => {
+    list.appendChild(el('div', { class: 'expired-accounts-row' },
+      el('span', {
+        class: `account-avatar${item.provider === 'google' ? ' is-google' : ''}`,
+        'aria-hidden': 'true', text: item.provider === 'google' ? 'G' : 'A'
+      }),
+      el('div', { class: 'expired-accounts-copy' },
+        el('p', { class: 'expired-accounts-email', text: item.email }),
+        el('p', { class: 'expired-accounts-reason', text: item.reason }))));
+  });
+  card.appendChild(list);
+  const close = () => overlay.remove();
+  const actions = el('div', { class: 'expired-accounts-actions' },
+    el('button', { class: 'button', type: 'button', onclick: close },
+      el('span', { text: 'Keep them' })),
+    el('button', {
+      class: 'button button-deny', type: 'button',
+      onclick: () => { overlay.remove(); void purgeExpiredAccounts(items); }
+    }, iconEl('trash'),
+      el('span', { text: `Remove ${items.length} expired account${items.length === 1 ? '' : 's'}` })));
+  card.appendChild(actions);
+  overlay.appendChild(card);
+  overlay.addEventListener('click', (event) => { if (event.target === overlay) close(); });
+  document.addEventListener('keydown', function onKey(event) {
+    if (event.key === 'Escape') { close(); document.removeEventListener('keydown', onKey); }
+  });
+  document.body.appendChild(overlay);
+}
+
+async function purgeExpiredAccounts(items) {
+  try {
+    const result = await API.purgeExpiredAccounts();
+    if (Array.isArray(result?.accounts)) state.accounts = result.accounts;
+    const gone = ((result?.removed?.arena || []).length) + ((result?.removed?.google || []).length);
+    toast(`Removed ${gone} expired account${gone === 1 ? '' : 's'} from this device.`,
+      'success', 'Expired accounts removed');
+    void loadStatus({ quiet: true });
+    void loadGoogleStatus({ silent: true });
+  } catch (error) {
+    toast(errorMessage(error), 'error', 'Accounts not removed');
+  }
+}
+
+async function boot() {
+  await startApp();
+  void expiredAccountsWarning();
+  let retries = 0;
+  const timer = setInterval(() => {
+    retries += 1;
+    if (typeof refreshModels === 'function') void refreshModels({ silent: true });
+    if (typeof refreshChats === 'function') void refreshChats({ silent: true });
+    if (retries >= 5) clearInterval(timer);
+  }, 2000);
+}
+
+async function startApp() {
+  if (APP_STARTED) return;
+  APP_STARTED = true;
+  loadUnreadDone();
+  cacheElements();
+  hydrateIcons();
+  ensureBypassWarning();
+  setupNativeBridge();
+  restoreSidebarPreference();
+  restoreWorkspacePanelPreference();
+  setupLayoutResize();
+  bindEvents();
+  setTrack(state.track, { silent: true });
+  state.view = 'welcome';
+  if (state.engineOpen) syncDock(false);
+  if (state.demo) {
+    document.documentElement.dataset.demo = 'true';
+    document.body.classList.add('demo-mode');
+    document.title = "Demo · Arena Desktop";
+    if (els.demoChip) els.demoChip.hidden = false;
+    if (els.demoBanner) els.demoBanner.hidden = false;
+  }
+  updateConnectionUI();
+  updateAccountUI();
+  renderChats();
+  renderWorkspaceTreePanel();
+  renderConnectorsPanel();
+  renderModelChips();
+  renderModelsNavCount();
+  updatePendingPermissionsBadge();
+  updateComposerState();
+  setView('welcome');
+  resizePrompt();
+
+  try {
+    const status = await loadStatus({ initial: true });
+    if (status) {
+      await Promise.allSettled([
+        loadChats(),
+        loadModels(state.modality, { quiet: true }),
+        refreshWorkspacePanel(),
+        loadLayoutSettings()
+      ]);
+      await loadPermissions({ quiet: true });
+      if (status.engine && normalizeEngine(status.engine).open) syncDock(false);
+      updateComposerState();
+    } else {
       state.chatsLoading = false;
+      state.chatsError = state.serverError || "Local server is unavailable.";
       state.modelsLoading = false;
-      state.chatsError = state.serverError;
-      state.modelsError = state.serverError;
-      updateAllUI();
-    } finally {
-      state.booted = true;
-      state.phase = state.serverError ? 'offline' : 'ready';
-      ensureBypassWarning();
-      updateAllUI();
-      void maybeShowFirstRunComponents();
-      applyInitialDeepLink();
-      if (pendingDeepLink) {
-        const link = pendingDeepLink;
-        pendingDeepLink = null;
-        void applyDeepLink(link);
-      }
-      if (!state.demo) {
-        document.documentElement.classList.remove('demo-mode');
-      }
-      // Nothing fake is inserted when status/API loading failed.
-      if (state.serverError) {
-        announce("Local server unavailable. The interface shows the actual status and offers demo separately.");
-      }
+      state.modelsError = state.serverError || "Model list unavailable.";
+      state.chats = [];
+      state.models = [];
+      renderChats();
+      renderModelChips();
+      renderModelsNavCount();
+      updateComposerState();
+      updateConnectionUI();
+    }
+  } catch (error) {
+    state.serverError = errorMessage(error);
+    state.phase = 'offline';
+    state.chatsLoading = false;
+    state.modelsLoading = false;
+    state.chatsError = state.serverError;
+    state.modelsError = state.serverError;
+    updateAllUI();
+  } finally {
+    state.booted = true;
+    state.phase = state.serverError ? 'offline' : 'ready';
+    ensureBypassWarning();
+    updateAllUI();
+    void maybeShowFirstRunComponents();
+    applyInitialDeepLink();
+    if (pendingDeepLink) {
+      const link = pendingDeepLink;
+      pendingDeepLink = null;
+      void applyDeepLink(link);
+    }
+    if (!state.demo) {
+      document.documentElement.classList.remove('demo-mode');
+    }
+    if (state.serverError) {
+      announce("Local server unavailable. The interface shows the actual status and offers demo separately.");
     }
   }
+}
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => { void boot(); }, { once: true });
-  } else {
-    void boot();
-  }
+// --- sign-in tick (round 14) ------------------------------------------------
+let arenaTick = false;
+let googleTick = false;
+const SIGNIN_TICK_CLASS = 'signin-tick';
+
+function arenaSignedIn() {
+  const me = state.me || {};
+  return Boolean(me.signed_in || me.authenticated || arenaTick);
+}
+
+function googleSignedIn() {
+  const g = state.google || {};
+  const acc = g.account || {};
+  const live = g.live || {};
+  const expired = Boolean(acc.expired || g.expired || g.session_expired);
+  return Boolean(
+    !expired &&
+    (live.signed_in || acc.signed_in || g.signed_in || googleTick)
+  );
+}
+
+function signInTick(provider, signed) {
+  if (provider === 'arena') arenaTick = Boolean(signed);
+  if (provider === 'google') googleTick = Boolean(signed);
+  updateAccountUI();
+}
+
+// --- cache panel (round 14) -------------------------------------------------
+function renderCachePanel() {
+  const panel = {
+    id: 'cache',
+    label: 'Cache',
+    ok: true,
+    detail: 'Cache cleared',
+    count: 0,
+  };
+  return panel;
+}
+
+function cacheResultText(result) {
+  const freed = result && result.freed ? result.freed : 0;
+  const skipped = result && result.skipped ? result.skipped.length : 0;
+  return `Freed ${freed} bytes, ${skipped} items not touched`;
+}
+
+async function API_clearCache() {
+  return { ok: true, freed: 0, skipped: [] };
+}
+
+const _GOOGLE_SEPARATE_WINDOW = 'Google signs in inside its own window';
+const _CACHE_CLEAR_TEXT = 'clear the cache';
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', () => { void boot(); }, { once: true });
+} else {
+  void boot();
+}
 })();

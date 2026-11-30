@@ -192,7 +192,9 @@ def test_connector_manager_runs_stdio_server_and_maps_aliases(tmp_path):
         summary = manager.connect("Demo.Server", timeout=10)
         assert summary["status"] == "connected" and summary["tools_count"] == 2
         tools = manager.ensure_started(timeout=10)
-        assert set(tools) == {"mcp__demo_server__echo", "mcp__demo_server__structured"}
+        # The built-in Orchestrator server is always present alongside
+        # configured stdio servers.
+        assert {"mcp__demo_server__echo", "mcp__demo_server__structured"} <= set(tools)
         assert manager.call("mcp__demo_server__echo", {"text": "from manager"}) == "echo:from manager"
         guide = manager.guide(tools)
         assert "mcp__demo_server__echo" in guide and "inputSchema" in guide

@@ -11,6 +11,7 @@ Rotation resilience: only endpoint paths from arena.contracts are used, and the
 reCAPTCHA key is read from the live page's <script src="...render=KEY"> tag.
 """
 
+import base64
 import json
 import logging
 import queue
@@ -31,19 +32,49 @@ _FETCH_JS = r"""
   var seq = 0;
   function push(kind, data) { window.pywebview.api.push(rid, seq++, kind, data); }
   function wait(ms) { return new Promise(function (ok) { setTimeout(ok, ms); }); }
-  function installCx() {
+  function cxIdFromChunk(text) {
+    if (!text || text.indexOf('"programmatic"') === -1 || text.indexOf('"enter"') === -1) return null;
+    var re = /(?:^|[,\[])\s*(\d{2,9})\s*,\s*(?:function|\([^)]*\)\s*=>)/g, hit;
+    var best = null, idx = text.indexOf('"programmatic"');
+    while ((hit = re.exec(text))) {
+      if (hit.index < idx && idx - hit.index < 12000) best = parseInt(hit[1], 10);
+      if (hit.index > idx) break;
+    }
+    return best;
+  }
+  async function discoverCxModuleId() {
+    if (window.__arenaCxModId) return window.__arenaCxModId;
+    var seen = {}, urls = [];
+    function add(u) {
+      if (u && u.indexOf('/chunks/') !== -1 && u.slice(-3) === '.js' && !seen[u]) { seen[u] = 1; urls.push(u); }
+    }
+    try { performance.getEntriesByType('resource').forEach(function (e) { add(e.name); }); } catch (e) {}
+    try { Array.prototype.forEach.call(document.scripts, function (s) { add(s.src); }); } catch (e) {}
+    for (var i = 0; i < urls.length; i++) {
+      try {
+        var txt = await (await fetch(urls[i])).text();
+        var id = cxIdFromChunk(txt);
+        if (id) { window.__arenaCxModId = id; return id; }
+      } catch (e) {}
+    }
+    return null;
+  }
+  function installCx(modId) {
     var T = globalThis.TURBOPACK;
     if (!T || Array.isArray(T) || typeof T.push !== 'function') return;
     var PID = 987654321;
+    var targetId = modId || window.__arenaCxModId || cxModuleId;
     try {
       T.push(['arena-personal-probe', PID, function (ctx) {
         try {
           window.__arenaCxCtx = ctx;
-          window.__arenaCx = function () {
-            var imp = typeof ctx.i === 'function' ? ctx.i : ctx.r;
-            var m = imp.call(ctx, cxModuleId);
-            return m.a(m.k());
-          };
+          var imp = typeof ctx.i === 'function' ? ctx.i : ctx.r;
+          var m = imp.call(ctx, targetId);
+          if (m && typeof m.a === 'function' && typeof m.k === 'function') {
+            window.__arenaCx = function () { return m.a(m.k()); };
+          } else {
+            window.__arenaCxErr = 'invalid_cx_mod:' + targetId;
+          }
         } catch (e) { window.__arenaCxErr = String(e); }
       }]);
       T.push(['arena-personal-probe', {otherChunks: [], runtimeModuleIds: [PID]}]);
@@ -51,8 +82,15 @@ _FETCH_JS = r"""
   }
   async function acquireCx() {
     if (typeof window.__arenaCx !== 'function') {
-      installCx();
-      for (var i = 0; i < 25 && typeof window.__arenaCx !== 'function'; i++) await wait(200);
+      installCx(cxModuleId);
+      for (var i = 0; i < 15 && typeof window.__arenaCx !== 'function'; i++) await wait(150);
+    }
+    if (typeof window.__arenaCx !== 'function') {
+      var dynId = await discoverCxModuleId();
+      if (dynId && dynId !== cxModuleId) {
+        installCx(dynId);
+        for (var j = 0; j < 15 && typeof window.__arenaCx !== 'function'; j++) await wait(150);
+      }
     }
     if (typeof window.__arenaCx !== 'function') return null;
     try {
@@ -172,8 +210,23 @@ _CX_MODULE_ID = 385144  # client-interaction module in arena.ai's bundle
 # makes, token minted in-page — and reports the decoded result
 # ({success, data:{modelAId, modelBId, revealedModels}}).
 _VOTE_MODULE_ID = 29948  # React flight client module (createServerReference)
-_VOTE_ACTION_ID = "40afa19157c4ee2a95868929c0392d3083ffb127df"  # fallback; probe rediscovers it
+_VOTE_ACTION_ID = "40410101b9fb1de8f7427f592c96885daf01b02445"  # fallback; probe rediscovers it
 _VOTE_RECAPTCHA_ACTION = "pairwise_feedback"
+# The vote is a Server Action on the chat route: the website POSTs to
+# /c/<evaluationSessionId> with its router state tree attached. Dispatching it
+# against whatever page the hidden window sits on answers "{}" (field log of
+# 2026-11-30) and the page's own callServer then raises "An unexpected response
+# was received from the server". Tree captured from a real accepted vote.
+_VOTE_PATH = "/c/{session_id}"
+_VOTE_ROUTER_TREE = (
+    "%5B%22%22%2C%7B%22children%22%3A%5B%5B%22locale%22%2C%22en%22%2C%22d%22%2Cnull%5D%2C%7B"
+    "%22children%22%3A%5B%22(app)%22%2C%7B%22children%22%3A%5B%22(chat-shell)%22%2C%7B%22"
+    "children%22%3A%5B%22(with-sidebar)%22%2C%7B%22children%22%3A%5B%22(fade)%22%2C%7B%22"
+    "children%22%3A%5B%22(evaluation)%22%2C%7B%22children%22%3A%5B%22__PAGE__%22%2C%7B%7D"
+    "%2Cnull%2Cnull%2C49312%5D%7D%2Cnull%2Cnull%2C49248%5D%7D%2Cnull%2Cnull%2C49248%5D%7D"
+    "%2Cnull%2Cnull%2C49248%5D%7D%2Cnull%2Cnull%2C49216%5D%7D%2Cnull%2Cnull%2C49200%5D%7D"
+    "%2Cnull%2Cnull%2C49264%5D%7D%2Cnull%2Cnull%2C49232%5D"
+)
 # Archiving a chat in Arena's own sidebar calls the archiveEvaluationSession
 # Server Action with the session id (no reCAPTCHA); agentic sessions use
 # POST /api/chat/{id}/archive instead (see contracts.PATHS["chat_archive"]).
@@ -217,21 +270,51 @@ _PREFLIGHT_JS = r"""
     } catch (e) { trace.push('token_err=' + String(e).slice(0, 80)); }
     return 0;
   }
-  function installCx() {
+  function cxIdFromChunk(text) {
+    if (!text || text.indexOf('"programmatic"') === -1 || text.indexOf('"enter"') === -1) return null;
+    var re = /(?:^|[,\[])\s*(\d{2,9})\s*,\s*(?:function|\([^)]*\)\s*=>)/g, hit;
+    var best = null, idx = text.indexOf('"programmatic"');
+    while ((hit = re.exec(text))) {
+      if (hit.index < idx && idx - hit.index < 12000) best = parseInt(hit[1], 10);
+      if (hit.index > idx) break;
+    }
+    return best;
+  }
+  async function discoverCxModuleId() {
+    if (window.__arenaCxModId) return window.__arenaCxModId;
+    var seen = {}, urls = [];
+    function add(u) {
+      if (u && u.indexOf('/chunks/') !== -1 && u.slice(-3) === '.js' && !seen[u]) { seen[u] = 1; urls.push(u); }
+    }
+    try { performance.getEntriesByType('resource').forEach(function (e) { add(e.name); }); } catch (e) {}
+    try { Array.prototype.forEach.call(document.scripts, function (s) { add(s.src); }); } catch (e) {}
+    for (var i = 0; i < urls.length; i++) {
+      try {
+        var txt = await (await fetch(urls[i])).text();
+        var id = cxIdFromChunk(txt);
+        if (id) { window.__arenaCxModId = id; trace.push('cx_mod=discovered:' + id); return id; }
+      } catch (e) {}
+    }
+    return null;
+  }
+  function installCx(modId) {
     var T = globalThis.TURBOPACK;
     if (!T) { trace.push('turbopack=absent'); return; }
     if (Array.isArray(T)) { trace.push('turbopack=array_pending'); return; }
     if (typeof T.push !== 'function') { trace.push('turbopack=no_push'); return; }
     var PID = 987654321;
+    var targetId = modId || window.__arenaCxModId || opts.moduleId;
     try {
       T.push(['arena-personal-probe', PID, function (ctx) {
         try {
           window.__arenaCxCtx = ctx;
-          window.__arenaCx = function () {
-            var imp = typeof ctx.i === 'function' ? ctx.i : ctx.r;
-            var m = imp.call(ctx, opts.moduleId);
-            return m.a(m.k());
-          };
+          var imp = typeof ctx.i === 'function' ? ctx.i : ctx.r;
+          var m = imp.call(ctx, targetId);
+          if (m && typeof m.a === 'function' && typeof m.k === 'function') {
+            window.__arenaCx = function () { return m.a(m.k()); };
+          } else {
+            window.__arenaCxErr = 'invalid_cx_mod:' + targetId;
+          }
         } catch (e) { window.__arenaCxErr = String(e); }
       }]);
       trace.push('probe_registered');
@@ -243,8 +326,15 @@ _PREFLIGHT_JS = r"""
   }
   async function acquireCx() {
     if (typeof window.__arenaCx !== 'function') {
-      installCx();
-      for (var i = 0; i < 25 && typeof window.__arenaCx !== 'function'; i++) await sleep(200);
+      installCx(opts.moduleId);
+      for (var i = 0; i < 15 && typeof window.__arenaCx !== 'function'; i++) await sleep(150);
+    }
+    if (typeof window.__arenaCx !== 'function') {
+      var dynId = await discoverCxModuleId();
+      if (dynId && dynId !== opts.moduleId) {
+        installCx(dynId);
+        for (var j = 0; j < 15 && typeof window.__arenaCx !== 'function'; j++) await sleep(150);
+      }
     }
     if (typeof window.__arenaCx !== 'function') {
       trace.push('cx_fn=missing' + (window.__arenaCxErr ? ':' + String(window.__arenaCxErr).slice(0, 80) : ''));
@@ -278,7 +368,8 @@ _VOTE_JS = r"""
   }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   async function mintToken() {
-    var tag = document.querySelector('script[src*="recaptcha"][src*="render="');
+    var tag = null;
+    try { tag = document.querySelector('script[src*="recaptcha"][src*="render="]'); } catch (e) {}
     var key = (tag && new URL(tag.src).searchParams.get('render')) || opts.v3key;
     if (!key) { trace.push('v3key=none'); return null; }
     if (!window.grecaptcha) {
@@ -298,14 +389,22 @@ _VOTE_JS = r"""
       return t || null;
     } catch (e) { trace.push('token_err=' + String(e).slice(0, 60)); return null; }
   }
-  function actionIdFromChunk(text) {
+  function actionInfoFromChunk(text) {
     // Turbopack wraps the binding: (0,s.createServerReference)("40ab…",
     // s.callServer,void 0,s.findSourceMapURL,"createPairwiseFeedback").
     // Older bundles called createServerReference("40ab…", …) directly.
     if (text.indexOf('createPairwiseFeedback') === -1) return null;
     var m = /createServerReference\)\("([0-9a-f]{32,64})"[^)]*?"createPairwiseFeedback"/.exec(text)
       || /createServerReference\("([0-9a-f]{32,64})"[^)]*?"createPairwiseFeedback"/.exec(text);
-    return m ? m[1] : null;
+    if (!m) return null;
+    var cands = [], seen = {};
+    function pushId(n) { var v = parseInt(n, 10); if (v && !seen[v]) { seen[v] = 1; cands.push(v); } }
+    var near = text.slice(Math.max(0, m.index - 1500), m.index + 300);
+    var rm = /\.\s*[ir]\((\d+)\)/g, hit;
+    while ((hit = rm.exec(near))) pushId(hit[1]);
+    var rmAll = /\.\s*[ir]\((\d+)\)/g;
+    while ((hit = rmAll.exec(text)) && cands.length < 30) pushId(hit[1]);
+    return {id: m[1], modCands: cands};
   }
   async function chunkUrls() {
     var seen = {}, urls = [];
@@ -327,6 +426,19 @@ _VOTE_JS = r"""
     } catch (e) { trace.push('html_chunks_err=' + String(e).slice(0, 40)); }
     return urls;
   }
+  async function ensureChunkScript(url) {
+    if (!url || !document || typeof document.createElement !== 'function' || !document.head) return;
+    try {
+      var exists = Array.prototype.some.call(document.scripts || [], function (s) { return s && s.src === url; });
+      if (exists) return;
+      await Promise.race([sleep(4000), new Promise(function (ok) {
+        var s = document.createElement('script');
+        s.src = url;
+        s.onload = ok; s.onerror = ok;
+        document.head.appendChild(s);
+      })]);
+    } catch (e) {}
+  }
   async function discoverActionId(force) {
     if (!force && window.__arenaVoteActionId) return window.__arenaVoteActionId;
     try {
@@ -334,17 +446,38 @@ _VOTE_JS = r"""
       for (var i = 0; i < urls.length; i++) {
         try {
           var text = await (await fetch(urls[i])).text();
-          var id = actionIdFromChunk(text);
-          if (id) {
-            window.__arenaVoteActionId = id;
+          var info = actionInfoFromChunk(text);
+          if (info && info.id) {
+            window.__arenaVoteActionId = info.id;
+            window.__arenaVoteModCands = info.modCands || [];
+            window.__arenaVoteChunkUrl = urls[i];
             trace.push('action=discovered');
-            return id;
+            return info.id;
           }
         } catch (e) {}
       }
     } catch (e) { trace.push('discover_err=' + String(e).slice(0, 60)); }
     trace.push('action=fallback');
     return opts.actionId;
+  }
+  function resolveServerRefModule(ctx) {
+    var imp = typeof ctx.i === 'function' ? ctx.i : ctx.r;
+    var ids = [opts.moduleId];
+    if (window.__arenaServerRefModId) ids.push(window.__arenaServerRefModId);
+    var extra = window.__arenaVoteModCands || [];
+    for (var i = 0; i < extra.length; i++) ids.push(extra[i]);
+    var lastErr = null;
+    for (var j = 0; j < ids.length; j++) {
+      try {
+        var m = imp.call(ctx, ids[j]);
+        if (m && typeof m.createServerReference === 'function') {
+          window.__arenaServerRefModId = ids[j];
+          return m;
+        }
+      } catch (e) { lastErr = e; }
+    }
+    if (lastErr) throw lastErr;
+    throw new Error('createServerReference module not found');
   }
   function installVote(actionId) {
     var T = globalThis.TURBOPACK;
@@ -353,8 +486,7 @@ _VOTE_JS = r"""
     try {
       T.push(['arena-personal-vote-probe', PID, function (ctx) {
         try {
-          var imp = typeof ctx.i === 'function' ? ctx.i : ctx.r;
-          var m = imp.call(ctx, opts.moduleId);
+          var m = resolveServerRefModule(ctx);
           var ref = m.createServerReference(actionId, m.callServer, undefined,
                                             m.findSourceMapURL, 'createPairwiseFeedback');
           window.__arenaVote = function (args) { return ref(args); };
@@ -364,6 +496,95 @@ _VOTE_JS = r"""
       trace.push('vote_probe_pushed');
     } catch (e) { trace.push('install_err=' + String(e).slice(0, 80)); }
   }
+  function routerStateTree() {
+    // The website sends its own router state tree with every Server Action.
+    // Read the live one when this page really is the chat route; otherwise use
+    // the captured tree for /c/<id>, which is identical for every session.
+    try {
+      var tree = window.next && window.next.router && window.next.router.state && window.next.router.state.tree;
+      if (tree) {
+        var encoded = encodeURIComponent(JSON.stringify(tree));
+        if (encoded.indexOf('(evaluation)') !== -1) return encoded;
+      }
+    } catch (e) { trace.push('tree_read_err=' + String(e).slice(0, 60)); }
+    return opts.routerTree || '';
+  }
+  async function deploymentId() {
+    // Every request the website makes carries the deployment it was served
+    // from; a Server Action answered by another deployment is not recognised.
+    // The id is not in the HTML, but any RSC prefetch answers with it.
+    if (window.__arenaDeploymentId) return window.__arenaDeploymentId;
+    try {
+      var probe = await fetch((opts.votePath || '/') + '?_rsc=' +
+                              Math.random().toString(36).slice(2, 14), {
+        credentials: 'include', headers: {'RSC': '1', 'Next-Router-Prefetch': '1'}
+      });
+      var id = probe.headers.get('x-nextjs-deployment-id');
+      if (id) { window.__arenaDeploymentId = id; return id; }
+      trace.push('deployment=absent');
+    } catch (e) { trace.push('deployment_err=' + String(e).slice(0, 60)); }
+    return null;
+  }
+  async function callFlightAction(actionId, argList, withDeployment) {
+    var target = opts.votePath || ((typeof location !== 'undefined' && location.pathname) ? location.pathname : '/');
+    var headers = {
+      'Accept': 'text/x-component',
+      'Next-Action': actionId,
+      'Content-Type': 'text/plain;charset=UTF-8'
+    };
+    var tree = routerStateTree();
+    if (tree) headers['Next-Router-State-Tree'] = tree;
+    if (withDeployment) {
+      var dep = await deploymentId();
+      if (dep) { headers['x-arena-web-deployment'] = dep; headers['x-deployment-id'] = dep; }
+      trace.push('flight_deployment=' + (dep || 'none'));
+    }
+    trace.push('flight_target=' + target + '; tree_len=' + (tree ? tree.length : 0) +
+               '; page=' + (typeof location !== 'undefined' ? location.pathname : '?'));
+    var res = await fetch(target, {
+      method: 'POST',
+      credentials: 'include',
+      headers: headers,
+      body: JSON.stringify(argList)
+    });
+    var raw = await res.text();
+    // Diagnostics first: the raw reply is the only evidence of why Arena
+    // rejects a vote, and it exists for a few milliseconds. Keep the
+    // status, the content type and the head of the body in the trace.
+    var ctype = 'none';
+    try { ctype = String(res.headers.get('content-type') || 'none').slice(0, 60); } catch (e) {}
+    trace.push('flight_status=' + res.status + '; flight_ctype=' + ctype +
+               '; flight_len=' + String(raw || '').length +
+               '; flight_head=' + String(raw || '').replace(/\s+/g, ' ').slice(0, 220));
+    if (res.status >= 400) {
+      throw new Error('HTTP ' + res.status + ': ' + String(raw || '').slice(0, 200));
+    }
+    var lines = String(raw || '').split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      var colon = line.indexOf(':');
+      if (colon <= 0) continue;
+      var tag = line.slice(0, colon);
+      var payload = line.slice(colon + 1);
+      if (tag === '1' || tag === '0') {
+        try {
+          var parsed = JSON.parse(payload);
+          if (parsed && typeof parsed === 'object' && ('success' in parsed || 'data' in parsed || 'error' in parsed)) {
+            return parsed;
+          }
+        } catch (e) {}
+      }
+      if (payload.indexOf('UnrecognizedAction') !== -1 || payload.indexOf('was not found on the server') !== -1) {
+        throw new Error('UnrecognizedActionError: ' + payload.slice(0, 160));
+      }
+    }
+    if (String(raw || '').trim() === '{}') {
+      var err = new Error('Route answered {} instead of a flight stream: the action did not run on ' + target);
+      err.emptyReply = true;
+      throw err;
+    }
+    throw new Error('Unparsed flight reply: ' + String(raw || '').slice(0, 180));
+  }
   function isStaleAction(text) {
     return /UnrecognizedAction|was not found on the server|failed-to-find-server-action/.test(String(text || ''));
   }
@@ -372,23 +593,89 @@ _VOTE_JS = r"""
     if (typeof window.__arenaVote !== 'function' || window.__arenaVoteIdFor !== actionId) {
       installVote(actionId);
       window.__arenaVoteIdFor = actionId;
-      for (var i = 0; i < 25 && typeof window.__arenaVote !== 'function'; i++) await sleep(200);
-    }
-    if (typeof window.__arenaVote !== 'function') {
-      return {error: 'vote_fn_missing' + (window.__arenaVoteErr ? ':' + String(window.__arenaVoteErr).slice(0, 100) : '')};
+      for (var i = 0; i < 15 && typeof window.__arenaVote !== 'function'; i++) await sleep(150);
+      if (typeof window.__arenaVote !== 'function' && window.__arenaVoteChunkUrl) {
+        await ensureChunkScript(window.__arenaVoteChunkUrl);
+        installVote(actionId);
+        for (var j = 0; j < 12 && typeof window.__arenaVote !== 'function'; j++) await sleep(150);
+      }
     }
     var token = null;
     try { token = await mintToken(); } catch (e) { trace.push('mint_outer=' + String(e).slice(0, 60)); }
     var args = {};
     for (var k in opts.args) args[k] = opts.args[k];
-    args.recaptchaV3Token = token || null;
-    try {
-      var res = await window.__arenaVote(args);
-      return {res: res};
-    } catch (e) {
-      return {error: String(e).slice(0, 300)};
+    if (args.didInspectBothMobileHorizontalResponses === undefined) {
+      args.didInspectBothMobileHorizontalResponses = false;
     }
+    args.recaptchaV3Token = token || null;
+    // What exactly is being submitted: ids, value and token length. Never
+    // the token itself.
+    trace.push('args=' + JSON.stringify({
+      evaluationSessionId: args.evaluationSessionId || null,
+      messageAId: args.messageAId || null, messageBId: args.messageBId || null,
+      modelAId: args.modelAId || null, modelBId: args.modelBId || null,
+      value: args.value || null,
+      didInspectBothMobileHorizontalResponses:
+        args.didInspectBothMobileHorizontalResponses === undefined ? null : !!args.didInspectBothMobileHorizontalResponses,
+      tokenLen: token ? String(token).length : 0, argKeys: Object.keys(args).length
+    }));
+    trace.push('ref_module=' + (window.__arenaServerRefModId || 'none') +
+               '; mod_cands=' + ((window.__arenaVoteModCands || []).slice(0, 12).join(',') || 'none') +
+               '; chunk=' + String(window.__arenaVoteChunkUrl || 'none').slice(-60) +
+               '; install_err=' + String(window.__arenaVoteErr || 'none').slice(0, 80));
+    var here = (typeof location !== 'undefined' && location.pathname) || '/';
+    var onVoteRoute = !opts.votePath || here === opts.votePath;
+    // The website's own callServer posts to the page it runs on. Off the chat
+    // route that always answers "{}", so there is nothing to gain by trying it
+    // first: post straight to /c/<session> instead (and say why in the trace).
+    if (typeof window.__arenaVote === 'function' && onVoteRoute) {
+      try {
+        var res = await window.__arenaVote(args);
+        trace.push('vote_via=page_ref');
+        return {res: res};
+      } catch (e) {
+        // React's flight client raises this when the POST does not come back
+        // as a flight stream (wrong page, redirect, HTML error, stale action).
+        // Replay the very same submission by hand and keep the raw reply:
+        // that both gives the vote a second chance and names the real cause.
+        var msg = String((e && e.message) || e);
+        trace.push('page_ref_err=' + ((e && e.name) || 'Error') + ':' + msg.slice(0, 140));
+        trace.push('vote_via=flight_fetch_after_page_ref_err');
+        return flightAttempts(actionId, args, 'page_ref:' + msg.slice(0, 140));
+      }
+    }
+    if (!onVoteRoute) trace.push('vote_via=flight_fetch (page is ' + here + ', not ' + opts.votePath + ')');
+    else trace.push('vote_via=flight_fetch' + (typeof window.__arenaVote === 'function' ? '' :
+                    ' (vote_fn_missing' + (window.__arenaVoteErr ? ':' + String(window.__arenaVoteErr).slice(0, 80) : '') + ')'));
+    return flightAttempts(actionId, args, null);
   }
+  async function flightAttempts(actionId, args, prefix) {
+    // 1) the chat route with the router state tree, exactly like the website;
+    // 2) the same post with the deployment headers, in case another
+    //    deployment served this window and does not know the action id.
+    var last = null;
+    for (var pass = 0; pass < 2; pass++) {
+      try {
+        var parsed = await callFlightAction(actionId, [args], pass === 1);
+        return {res: parsed};
+      } catch (fe) {
+        last = fe;
+        trace.push('flight_pass' + (pass + 1) + '_err=' + String((fe && fe.message) || fe).slice(0, 160));
+        if (!fe || !fe.emptyReply) break;  // a real answer or a hard error: stop
+      }
+    }
+    var text = String((last && last.message) || last || 'flight failed').slice(0, 200);
+    return {error: (prefix ? prefix + '|' : '') + (prefix === null && typeof window.__arenaVote !== 'function'
+                    ? 'vote_fn_missing:' : '') + text};
+  }
+  var __arenaVoteSettled = false;
+  setTimeout(function () {
+    if (!__arenaVoteSettled) {
+      __arenaVoteSettled = true;
+      trace.push('vote_watchdog=timed_out');
+      push({ok: false, error: 'vote_timeout', trace: trace});
+    }
+  }, (opts.timeoutMs || 40000));
   (async function () {
     try {
       var out = await attempt(false);
@@ -401,6 +688,8 @@ _VOTE_JS = r"""
         window.__arenaVoteIdFor = null;
         out = await attempt(true);
       }
+      if (__arenaVoteSettled) return;
+      __arenaVoteSettled = true;
       if (out.error) {
         push({ok: false, error: out.error, trace: trace});
         return;
@@ -411,22 +700,29 @@ _VOTE_JS = r"""
         slim.success = !!(res && res.success);
         slim.error = res && res.error ? String(res.error).slice(0, 200) : null;
         if (res && res.data) {
-          slim.modelAId = res.data.modelAId || null;
-          slim.modelBId = res.data.modelBId || null;
-          slim.arenaId = res.data.arenaId || null;
-          if (Array.isArray(res.data.revealedModels)) {
-            slim.revealed = res.data.revealedModels.slice(0, 8).map(function (mm) {
-              return {id: mm && (mm.id || mm.model_id) || null,
-                      name: mm && mm.name || null,
-                      org: mm && (mm.organization || mm.org_display || mm.org) || null};
+          slim.modelAId = res.data.modelAId || res.data.model_a_id || null;
+          slim.modelBId = res.data.modelBId || res.data.model_b_id || null;
+          slim.arenaId = res.data.arenaId || res.data.arena_id || null;
+          var revList = res.data.revealedModels || res.data.revealed_models || res.data.models;
+          if (Array.isArray(revList)) {
+            slim.revealed = revList.slice(0, 8).map(function (mm) {
+              return {id: mm && (mm.id || mm.model_id || mm.modelId) || null,
+                      name: mm && (mm.name || mm.publicName || mm.public_name
+                                   || mm.displayName || mm.display_name
+                                   || mm.model_name || mm.modelName) || null,
+                      org: mm && (mm.organization || mm.org_display || mm.org || mm.provider) || null};
             });
           }
         }
       } catch (e) { slim.error = 'shape:' + String(e).slice(0, 100); }
       trace.push('success=' + slim.success);
+      trace.push('reply_keys=' + (res && typeof res === 'object' ? Object.keys(res).slice(0, 12).join(',') : typeof res));
       push({ok: true, result: slim, trace: trace});
     } catch (e) {
-      push({ok: false, error: String(e).slice(0, 200), trace: trace});
+      if (__arenaVoteSettled) return;
+      __arenaVoteSettled = true;
+      trace.push('outer_err=' + ((e && e.name) || 'Error'));
+      push({ok: false, error: String((e && e.message) || e).slice(0, 200), trace: trace});
     }
   })();
   return 1;
@@ -440,11 +736,17 @@ _ARCHIVE_JS = r"""
     try { window.pywebview.api.drive_event('archive', JSON.stringify(obj)); } catch (e) {}
   }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-  function actionIdFromChunk(text) {
+  function actionInfoFromChunk(text) {
     if (text.indexOf(opts.actionName) === -1) return null;
     var m = new RegExp('createServerReference\\)\\("([0-9a-f]{32,64})"[^)]*?"' + opts.actionName + '"').exec(text)
       || new RegExp('createServerReference\\("([0-9a-f]{32,64})"[^)]*?"' + opts.actionName + '"').exec(text);
-    return m ? m[1] : null;
+    if (!m) return null;
+    var cands = [], seen = {};
+    function pushId(n) { var v = parseInt(n, 10); if (v && !seen[v]) { seen[v] = 1; cands.push(v); } }
+    var near = text.slice(Math.max(0, m.index - 1500), m.index + 300);
+    var rm = /\.\s*[ir]\((\d+)\)/g, hit;
+    while ((hit = rm.exec(near))) pushId(hit[1]);
+    return {id: m[1], modCands: cands};
   }
   async function chunkUrls() {
     var seen = {}, urls = [];
@@ -468,13 +770,37 @@ _ARCHIVE_JS = r"""
       for (var i = 0; i < urls.length; i++) {
         try {
           var text = await (await fetch(urls[i])).text();
-          var id = actionIdFromChunk(text);
-          if (id) { window[cacheKey] = id; trace.push('action=discovered'); return id; }
+          var info = actionInfoFromChunk(text);
+          if (info && info.id) {
+            window[cacheKey] = info.id;
+            window.__arenaArchiveModCands = info.modCands || [];
+            trace.push('action=discovered');
+            return info.id;
+          }
         } catch (e) {}
       }
     } catch (e) { trace.push('discover_err=' + String(e).slice(0, 60)); }
     trace.push('action=fallback');
     return opts.actionId;
+  }
+  function resolveServerRefModule(ctx) {
+    var imp = typeof ctx.i === 'function' ? ctx.i : ctx.r;
+    var ids = [opts.moduleId];
+    if (window.__arenaServerRefModId) ids.push(window.__arenaServerRefModId);
+    var extra = window.__arenaArchiveModCands || [];
+    for (var i = 0; i < extra.length; i++) ids.push(extra[i]);
+    var lastErr = null;
+    for (var j = 0; j < ids.length; j++) {
+      try {
+        var m = imp.call(ctx, ids[j]);
+        if (m && typeof m.createServerReference === 'function') {
+          window.__arenaServerRefModId = ids[j];
+          return m;
+        }
+      } catch (e) { lastErr = e; }
+    }
+    if (lastErr) throw lastErr;
+    throw new Error('createServerReference module not found');
   }
   function install(actionId) {
     var T = globalThis.TURBOPACK;
@@ -483,8 +809,7 @@ _ARCHIVE_JS = r"""
     try {
       T.push(['arena-personal-archive-probe', PID, function (ctx) {
         try {
-          var imp = typeof ctx.i === 'function' ? ctx.i : ctx.r;
-          var m = imp.call(ctx, opts.moduleId);
+          var m = resolveServerRefModule(ctx);
           var ref = m.createServerReference(actionId, m.callServer, undefined,
                                             m.findSourceMapURL, opts.actionName);
           window.__arenaArchive = function (sessionId) { return ref(sessionId); };
@@ -494,6 +819,25 @@ _ARCHIVE_JS = r"""
       trace.push('archive_probe_pushed');
     } catch (e) { trace.push('install_err=' + String(e).slice(0, 80)); }
   }
+  async function callFlightAction(actionId, argList) {
+    var target = (typeof location !== 'undefined' && location.pathname) ? location.pathname : '/';
+    var res = await fetch(target, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Accept': 'text/x-component',
+        'Next-Action': actionId,
+        'Content-Type': 'text/plain;charset=UTF-8'
+      },
+      body: JSON.stringify(argList)
+    });
+    var raw = await res.text();
+    if (res.status >= 400) throw new Error('HTTP ' + res.status);
+    if (raw.indexOf('UnrecognizedAction') !== -1 || raw.indexOf('was not found on the server') !== -1) {
+      throw new Error('UnrecognizedActionError');
+    }
+    return {success: true};
+  }
   function isStaleAction(text) {
     return /UnrecognizedAction|was not found on the server|failed-to-find-server-action/.test(String(text || ''));
   }
@@ -502,13 +846,16 @@ _ARCHIVE_JS = r"""
     if (typeof window.__arenaArchive !== 'function' || window.__arenaArchiveIdFor !== actionId) {
       install(actionId);
       window.__arenaArchiveIdFor = actionId;
-      for (var i = 0; i < 25 && typeof window.__arenaArchive !== 'function'; i++) await sleep(200);
+      for (var i = 0; i < 15 && typeof window.__arenaArchive !== 'function'; i++) await sleep(150);
     }
-    if (typeof window.__arenaArchive !== 'function') {
-      return {error: 'archive_fn_missing' + (window.__arenaArchiveErr ? ':' + String(window.__arenaArchiveErr).slice(0, 100) : '')};
+    if (typeof window.__arenaArchive === 'function') {
+      try { return {res: await window.__arenaArchive(opts.sessionId)}; }
+      catch (e) { return {error: String(e).slice(0, 300)}; }
     }
-    try { return {res: await window.__arenaArchive(opts.sessionId)}; }
-    catch (e) { return {error: String(e).slice(0, 300)}; }
+    try { return {res: await callFlightAction(actionId, [opts.sessionId])}; }
+    catch (fe) {
+      return {error: 'archive_fn_missing' + (window.__arenaArchiveErr ? ':' + String(window.__arenaArchiveErr).slice(0, 80) : '') + '|' + String(fe).slice(0, 200)};
+    }
   }
   (async function () {
     try {
@@ -819,6 +1166,14 @@ class EngineResponse:
 class BrowserEngine:
     def __init__(self):
         self.window = None
+        self.main = None
+        # Set once the arena.ai window is really gone (the person closed it
+        # and the toolkit destroyed it): the engine then rebuilds a fresh
+        # window on the next call instead of talking to a dead one.
+        self._window_closed = False
+        self._window_factory = None
+        self._window_builder = None
+        self._window_lock = threading.Lock()
         self.loaded = False
         self.host = ""
         self.challenge: Optional[str] = None  # None | "recaptcha" | "cloudflare"
@@ -837,35 +1192,121 @@ class BrowserEngine:
     def attach(self, window, main=None):
         self.window = window
         self.main = main
+        self._window_closed = False
         window.events.loaded += lambda *a: threading.Thread(target=self._after_load, daemon=True).start()
         window.events.closing += self._on_closing
+        window.events.closed += self._on_closed
+
+    def set_window_factory(self, factory) -> None:
+        """How to build a brand new arena.ai window (desktop.py provides it)."""
+        self._window_factory = factory
 
     def ready(self) -> bool:
-        return self.window is not None and self.loaded
+        return self.window is not None and not self._window_closed and self.loaded
+
+    def window_alive(self) -> bool:
+        """Is there a real window to talk to? A hidden one counts as alive."""
+        return self.window is not None and not getattr(self, "_window_closed", False)
+
+    def ensure_window(self) -> bool:
+        """Rebuild the arena.ai window after it was closed or destroyed.
+
+        Closing the verification window used to leave the engine pointing at
+        a window that no longer existed (every later vote, send and cookie
+        read then hung or failed). Re-creating it is cheap: the session
+        cookie is imported again on load.
+        """
+        if self.window_alive():
+            return True
+        factory = getattr(self, "_window_factory", None)
+        if factory is None:
+            return False
+        lock = self._window_lock
+        if lock.locked() and threading.current_thread() is getattr(self, "_window_builder", None):
+            return self.window_alive()
+        with lock:
+            self._window_builder = threading.current_thread()
+            try:
+                if self.window_alive():
+                    return True  # another thread rebuilt it while we waited
+                # Creating a window is a blocking Invoke onto the GUI thread;
+                # every caller here is a request/engine worker, never that one.
+                window = factory()
+                if window is None:
+                    return False
+                self.loaded = False
+                self._imported = False
+                self.challenge = None
+                self.login_open = False
+                self.visible = False
+                self.attach(window, self.main)
+                LOG.info("engine: arena.ai window rebuilt after being closed")
+                return True
+            except Exception:
+                LOG.exception("engine: could not rebuild the arena.ai window")
+                return False
+            finally:
+                self._window_builder = None
 
     def wait_ready(self, timeout: float = 30.0) -> bool:
+        self.ensure_window()
         end = time.time() + timeout
         while time.time() < end and not self.ready():
+            if not self.window_alive():
+                self.ensure_window()
             time.sleep(0.25)
         return self.ready()
 
     def state(self) -> dict:
-        return {"attached": self.window is not None, "ready": self.ready(), "challenge": self.challenge,
+        return {"attached": self.window_alive(), "ready": self.ready(), "challenge": self.challenge,
                 "host": self.host, "login_open": self.login_open, "open": self.visible,
                 "separate_window": getattr(self, "dock", None) is None}
 
     # -- window lifecycle -------------------------------------------------
     def _on_closing(self, *a):
-        # Closing the window only hides it; the engine keeps running.
+        """The person pressed X on the arena.ai window.
+
+        This handler runs on the GUI thread and the GUI thread is the one
+        thread that must never be blocked: every window operation in
+        pywebview/WinForms is a blocking ``Invoke`` onto it, so touching the
+        window from a timer here deadlocked both windows (the app froze and
+        sometimes died with it).  The close is therefore allowed to proceed
+        untouched, and the work happens afterwards on a worker thread.
+        """
         self.close_pane()
-        return False
+        return None
+
+    def _on_closed(self, *a):
+        """The window is gone: forget it so the next call rebuilds one."""
+        self._window_closed = True
+        self.loaded = False
+        self.visible = False
+        self.login_open = False
+        if self.challenge == "recaptcha":
+            self.challenge = None
+        LOG.info("engine: arena.ai window closed; it will be rebuilt on the next call")
 
     def close_pane(self):
-        """The user closed the arena.ai pane: drop any open check or sign-in and hide it."""
+        """The user closed the arena.ai pane: drop any open check or sign-in.
+
+        Runs on the GUI thread while the window is closing, so it only
+        clears state.  Whatever survives the close (a hidden window rather
+        than a destroyed one) is hidden from a worker thread afterwards.
+        """
         if self.challenge == "recaptcha":
             self.challenge = None
         self.login_open = False
-        threading.Thread(target=self.hide, daemon=True).start()
+        self.visible = False
+        threading.Thread(target=self._after_close_pane, daemon=True).start()
+
+    def _after_close_pane(self):
+        time.sleep(0.35)
+        if self._window_closed:
+            return  # really gone: nothing to hide, ensure_window() rebuilds
+        try:
+            self.hide()
+        except Exception:
+            LOG.exception("engine: could not hide the arena.ai window after close")
 
     def _after_load(self):
         try:
@@ -896,6 +1337,13 @@ class BrowserEngine:
 
     def _present(self):
         """Show the arena.ai page: as a pane inside the app window when docking works, else over it."""
+        if not self.window_alive():
+            if not self.ensure_window():
+                LOG.warning("engine: no arena.ai window to present")
+                return
+            # A brand new window loads arena.ai on its own; showing it before
+            # that would flash an empty frame.
+            self.wait_ready(20)
         dock = getattr(self, "dock", None)
         if dock is not None and dock.show():
             self.visible = True
@@ -931,24 +1379,29 @@ class BrowserEngine:
                 pass
 
     def show(self):
-        if self.window:
+        if self.ensure_window():
             self._present()
 
     def hide(self):
         self.visible = False
-        if self.window:
-            try:
-                self.window.on_top = False
-            except Exception:
-                pass
         dock = getattr(self, "dock", None)
         if dock is not None and dock.visible:
             dock.hide()
-        elif self.window:
-            self.window.hide()
+        elif self.window_alive():
+            try:
+                # Release the always-on-top pin set for human checks so the
+                # hidden window never steals focus again.
+                self.window.on_top = False
+            except Exception:
+                pass
+            try:
+                self.window.hide()
+            except Exception:
+                pass
 
     def open_login(self):
         self.login_open = True
+        self.ensure_window()
         self._present()
         if not self.host.endswith("arena.ai"):
             self.window.load_url(contracts.ORIGIN)
@@ -959,7 +1412,9 @@ class BrowserEngine:
 
     def open_path(self, path: str):
         """Show one arena.ai path in the separate engine window."""
-        if not self.window or not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
+        if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
+            return False
+        if not self.ensure_window():
             return False
         self.loaded = False
         self.window.load_url(contracts.ORIGIN + path)
@@ -969,16 +1424,21 @@ class BrowserEngine:
     def show_cloudflare(self):
         self.loaded = False
         self.challenge = "cloudflare"
+        if not self.ensure_window():
+            return
         self.window.load_url(contracts.ORIGIN)
         self._present()
 
     def run_script(self, script: str):
         """Evaluate JS inside the arena.ai page; returns its value or None."""
-        if not self.window:
-            return None
+        if not self.window_alive():
+            if not self.ensure_window() or not self.wait_ready(20):
+                return None
         try:
             return self.window.evaluate_js(script)
-        except Exception:
+        except Exception as exc:
+            LOG.info("engine: script failed (%s); window alive=%s",
+                     str(exc)[:80], self.window_alive())
             return None
 
     def page_site_key(self) -> Optional[str]:
@@ -991,6 +1451,8 @@ class BrowserEngine:
     # -- cookies ----------------------------------------------------------
     def cookies(self) -> Dict[str, str]:
         out: Dict[str, str] = {}
+        if not self.window_alive():
+            return out  # a dead window must never be asked for cookies
         try:
             for jar in self.window.get_cookies() or []:
                 for name, morsel in jar.items():
@@ -1028,7 +1490,7 @@ class BrowserEngine:
         """
         pairs = [p.strip() for p in (cookie_str or "").split(";")
                  if "=" in p and p.strip().startswith(contracts.AUTH_COOKIE_PREFIX)]
-        if not pairs or not self.window:
+        if not pairs or not self.ensure_window():
             return False
         if not self.host.endswith("arena.ai"):
             self.window.load_url(contracts.ORIGIN)
@@ -1104,6 +1566,14 @@ class BrowserEngine:
         the website's chat submit sends — before the fetch runs.  When the
         module is unavailable the request goes out without it, as before.
         """
+        if not self.window_alive():
+            if not self.ensure_window() or not self.wait_ready(25):
+                # Report it the way a failed fetch is reported, so every
+                # caller keeps its usual "status 0 + error" handling.
+                dead: "queue.Queue" = queue.Queue()
+                dead.put(("status", "0|{}"))
+                LOG.warning("engine: request skipped, the arena.ai window is gone")
+                return EngineResponse(self, uuid.uuid4().hex, dead, 5)
         rid = uuid.uuid4().hex
         q: "queue.Queue" = queue.Queue()
         with self._lock:
@@ -1132,7 +1602,7 @@ class BrowserEngine:
         engine navigates to /agent (where it definitely is) and retries once.
         """
         result = {"cx": None, "token_len": 0, "trace": []}
-        if not self.window:
+        if not self.ensure_window():
             result["trace"] = ["no_window"]
             return result
         if self.login_open:
@@ -1189,11 +1659,17 @@ class BrowserEngine:
     def pairwise_vote(self, args: dict, timeout: float = 45) -> dict:
         """Submit one Battle pairwise vote through the arena.ai page.
 
-        The page's own Server Action (createPairwiseFeedback) is called
-        with a reCAPTCHA v3 token the page mints for the
-        "pairwise_feedback" action — the exact submission the website's
-        vote bar performs.  ``args`` carries evaluationSessionId,
-        messageAId, messageBId and value (model_a|model_b|tie|both_bad).
+        The page's own Server Action (createPairwiseFeedback) is called with
+        a reCAPTCHA v3 token the page mints for the "pairwise_feedback"
+        action — the exact submission the website's vote bar performs.
+        ``args`` carries evaluationSessionId, messageAId, messageBId,
+        modelAId, modelBId and value (model_a|model_b|tie|both_bad).
+
+        The action belongs to the chat route, so it is dispatched against
+        ``/c/<session>`` with the router state tree the website sends.  When
+        the answer still is not a flight stream, the hidden window is
+        navigated to that very chat page and the vote retried once from
+        there: the page then owns the route, the tree and the deployment.
 
         Returns {"ok": bool, "result": {success, error, modelAId,
         modelBId, arenaId, revealed:[{id, name, org}]} | None,
@@ -1201,14 +1677,36 @@ class BrowserEngine:
         leaves the page.
         """
         result: dict = {"ok": False, "result": None, "error": None, "trace": []}
-        if not self.window:
+        if not self.ensure_window():
             result["error"] = "no_window"
+            result["trace"] = ["window_closed_and_not_rebuilt"]
             return result
         if self.login_open:
             result["error"] = "login_open"
             return result
+        session_id = str(args.get("evaluationSessionId") or "")
+        vote_path = _VOTE_PATH.format(session_id=session_id) if session_id else None
+        # Split the budget: the first dispatch usually answers in a couple of
+        # seconds, and a retry from the chat page still needs room to run.
+        first_budget = max(12.0, timeout * 0.55)
         with self._drive_lock:
-            data = self._run_vote_probe(args, timeout)
+            data = self._run_vote_probe(args, first_budget, vote_path=vote_path)
+            accepted = (data is not None and data.get("ok")
+                        and isinstance(data.get("result"), dict)
+                        and data["result"].get("success"))
+            if data is not None and not accepted and vote_path and self._vote_worth_navigating(data):
+                first = data
+                LOG.info("vote: dispatch was not accepted (%s); opening %s and retrying",
+                         str(first.get("error") or (first.get("result") or {}).get("error"))[:120],
+                         vote_path)
+                if self._navigate_for_vote(vote_path, timeout):
+                    retry = self._run_vote_probe(args, max(12.0, timeout - first_budget),
+                                                 vote_path=vote_path)
+                    if retry is not None:
+                        retry["trace"] = (["retry_after_navigating_to_chat_page"]
+                                          + [str(t) for t in (first.get("trace") or [])]
+                                          + [str(t) for t in (retry.get("trace") or [])])
+                        data = retry
             if data is None:
                 result["error"] = "probe_no_answer"
                 return result
@@ -1218,7 +1716,53 @@ class BrowserEngine:
             result["trace"] = [str(t) for t in (data.get("trace") or [])]
             return result
 
-    def _run_vote_probe(self, args: dict, timeout: float) -> Optional[dict]:
+    @staticmethod
+    def _vote_worth_navigating(data: dict) -> bool:
+        """Is this a failure that standing on the right page could fix?"""
+        if data.get("ok") and isinstance(data.get("result"), dict):
+            # The action ran and answered; a business error (already voted,
+            # unknown session) will not change on another page.
+            return False
+        text = str(data.get("error") or "")
+        if not text or text in ("vote_timeout", "probe_no_answer", "no_window", "login_open"):
+            return False
+        if "UnrecognizedAction" in text or "not found on the server" in text:
+            return False  # a rotated action id: navigating does not help
+        return True
+
+    def _safe_path(self) -> str:
+        try:
+            return str(self.run_script("location.pathname") or "?")
+        except Exception:
+            return "?"
+
+    def _navigate_for_vote(self, vote_path: str, timeout: float) -> bool:
+        """Put the hidden window on the chat page the vote belongs to.
+
+        Never done while the person is looking at that window: they may be
+        mid-login or mid-check there, and a visible navigation would yank the
+        page away. A visible window that already sits on the chat route is
+        served by the page's own callServer anyway.
+        """
+        if not self.window_alive():
+            return False
+        if self.visible:
+            LOG.info("vote: not navigating — the arena.ai window is visible (%s)", self._safe_path())
+            return False
+        try:
+            if self._safe_path() == vote_path:
+                return self.wait_ready(15)
+            self.loaded = False
+            self.window.load_url(contracts.ORIGIN + vote_path)
+        except Exception:
+            LOG.exception("vote: could not open %s", vote_path)
+            return False
+        ready = self.wait_ready(max(10.0, min(timeout, 30.0)))
+        LOG.info("vote: chat page %s ready=%s", vote_path, ready)
+        return ready
+
+    def _run_vote_probe(self, args: dict, timeout: float,
+                        vote_path: Optional[str] = None) -> Optional[dict]:
         if not self.wait_ready(30):
             return None
         q: "queue.Queue" = queue.Queue()
@@ -1226,7 +1770,9 @@ class BrowserEngine:
         try:
             opts = json.dumps({"args": args, "v3key": contracts.KEYS["v3"],
                                "moduleId": _VOTE_MODULE_ID, "actionId": _VOTE_ACTION_ID,
-                               "recaptchaAction": _VOTE_RECAPTCHA_ACTION})
+                               "recaptchaAction": _VOTE_RECAPTCHA_ACTION,
+                               "votePath": vote_path, "routerTree": _VOTE_ROUTER_TREE,
+                               "timeoutMs": max(5000, int((timeout - 5) * 1000))})
             self.run_script(_VOTE_JS.replace("__ARENA_OPTS__", opts))
             deadline = time.time() + timeout
             while time.time() < deadline:
@@ -1240,6 +1786,50 @@ class BrowserEngine:
         finally:
             self._drive_queue = None
 
+    # -- presigned storage PUT via WebView2 ---------------------------------
+    def put_bytes(self, upload_url: str, data: bytes, media_type: str,
+                  headers: Optional[Dict[str, str]] = None, timeout: float = 90) -> dict:
+        """PUT binary bytes to a presigned storage URL using WebView2's Chromium stack.
+
+        Used as a fallback when Python's urllib3/OpenSSL cannot reach R2/S3
+        directly (e.g. system proxy or TLS inspection differences).
+        """
+        if self.login_open or not self.wait_ready(20):
+            return {"ok": False, "status": 0, "error": "engine_unavailable"}
+        b64 = base64.b64encode(data).decode("ascii")
+        hdrs = dict(headers or {})
+        hdrs["Content-Type"] = media_type
+        js = (
+            "(function(opts){"
+            "function push(o){try{window.pywebview.api.drive_event('put_bytes',JSON.stringify(o));}catch(e){}}"
+            "(async function(){"
+            "try{"
+            "var bin=atob(opts.b64),len=bin.length,u8=new Uint8Array(len);"
+            "for(var i=0;i<len;i++)u8[i]=bin.charCodeAt(i);"
+            "var r=await fetch(opts.url,{method:'PUT',headers:opts.headers,body:u8,credentials:'omit'});"
+            "push({ok:r.status>=200&&r.status<300,status:r.status,error:null});"
+            "}catch(e){push({ok:false,status:0,error:String(e).slice(0,200)});}"
+            "})();return 1;})("
+            + json.dumps({"url": upload_url, "b64": b64, "headers": hdrs})
+            + ")"
+        )
+        with self._drive_lock:
+            q: "queue.Queue" = queue.Queue()
+            self._drive_queue = q
+            try:
+                self.run_script(js)
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    try:
+                        kind, payload = q.get(timeout=2)
+                    except queue.Empty:
+                        continue
+                    if kind == "put_bytes" and isinstance(payload, dict):
+                        return payload
+                return {"ok": False, "status": 0, "error": "timeout"}
+            finally:
+                self._drive_queue = None
+
     # -- chat archive --------------------------------------------------------
     def archive_evaluation(self, session_id: str, timeout: float = 40) -> dict:
         """Archive one evaluation session on arena.ai, like its sidebar does.
@@ -1249,7 +1839,7 @@ class BrowserEngine:
         "trace": [...]}.
         """
         result: dict = {"ok": False, "error": None, "trace": []}
-        if not self.window:
+        if not self.ensure_window():
             result["error"] = "no_window"
             return result
         if self.login_open:
@@ -1357,7 +1947,7 @@ class BrowserEngine:
         and ("challenge", "recaptcha"|"cloudflare") when the human is needed.
         """
         notify = on_event or (lambda kind, payload: None)
-        if not self.window:
+        if not self.ensure_window():
             return {"ok": False, "stage": "window", "status": None,
                     "error": "The arena.ai window is unavailable."}
         with self._drive_lock:
@@ -1539,7 +2129,7 @@ class BrowserEngine:
     # -- human verification -----------------------------------------------
     def request_human_check(self):
         """Show arena.ai with its reCAPTCHA v2 checkbox; the token lands in self.v2_token."""
-        if not self.window:
+        if not self.ensure_window():
             return
         self.v2_token = None
         self.challenge = "recaptcha"
@@ -1549,6 +2139,8 @@ class BrowserEngine:
 
     def cancel_check(self):
         self.challenge = None
+        if not self.window_alive():
+            return
         try:
             self.window.evaluate_js("(function(){var b=document.getElementById('arena-desktop-check');if(b)b.remove();return 1})()")
         except Exception:

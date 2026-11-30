@@ -135,12 +135,37 @@ def cloudflared_path() -> Optional[Path]:
     return candidates[0]
 
 
+def _hidden_popen_kwargs() -> Dict[str, Any]:
+    """Keyword arguments that keep a helper process from flashing a console.
+
+    Every detection call here is a console program asked for its version
+    (``node --version``, ``cloudflared --version``, ``py --version``). On
+    Windows a GUI process that spawns one gets a *visible* console window for
+    the lifetime of the call, so starting the app looked like three cmd.exe
+    windows blinking before the first pixel of UI existed. CREATE_NO_WINDOW
+    plus a SW_HIDE STARTUPINFO covers both the classic and the modern path.
+    """
+    kwargs: Dict[str, Any] = {"stdin": subprocess.DEVNULL}
+    if not _is_windows():
+        return kwargs
+    kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    try:
+        info = subprocess.STARTUPINFO()
+        info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        info.wShowWindow = 0  # SW_HIDE
+        kwargs["startupinfo"] = info
+    except AttributeError:
+        pass
+    return kwargs
+
+
 def _run_version(args: List[str], cache_key: str) -> Optional[str]:
     if cache_key in _version_cache:
         return _version_cache[cache_key]
     version = None
     try:
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=8)
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=8,
+                              **_hidden_popen_kwargs())
         text = (proc.stdout or proc.stderr or "").strip().splitlines()
         if text:
             version = text[0].strip()[:80]
@@ -148,6 +173,16 @@ def _run_version(args: List[str], cache_key: str) -> Optional[str]:
         version = None
     _version_cache[cache_key] = version
     return version
+
+
+def webview2_installed() -> bool:
+    """WebView2 presence from the registry only — no helper process at all.
+
+    This is what the pre-flight in ``arena.desktop`` needs before any window
+    exists; ``detect()`` would also ask node/python/cloudflared for their
+    versions, which is work the pre-flight has no use for.
+    """
+    return _webview2_version() is not None
 
 
 def _webview2_version() -> Optional[str]:
@@ -291,6 +326,9 @@ def _install_cloudflared() -> None:
 
 
 def _spawn_detached(args: List[str]) -> None:
+    # Deliberately *not* hidden: this is an installer the person clicked on,
+    # and its own window is how they finish it ("Complete the installer
+    # window"). Only detection runs windowless — see _hidden_popen_kwargs.
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) if _is_windows() else 0
     subprocess.Popen(args, creationflags=flags, close_fds=True)
 

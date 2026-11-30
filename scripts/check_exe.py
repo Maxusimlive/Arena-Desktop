@@ -4,9 +4,11 @@ Parses the PyInstaller CArchive + PYZ with the stdlib only and byte-searches
 the decompressed modules / data files for the markers that matter.
 """
 import marshal
+import os
 import struct
 import sys
 import zlib
+from pathlib import Path
 
 MAGIC = b"MEI\014\013\012\013\016"
 COOKIE_LEN = 24 + 64  # magic(8) + 4 * uint32 + pylib name(64)
@@ -51,12 +53,43 @@ def read_pyz(pyz: bytes):
     return out
 
 
-def main(path: str) -> int:
+def load_from_exe(path: str):
+    """(modules, entries) out of a built onefile EXE."""
     blob = open(path, "rb").read()
     entries = read_carchive(blob)
     pyz_name = next(n for n in entries if n.endswith(".pyz"))
-    modules = read_pyz(entries[pyz_name])
+    return read_pyz(entries[pyz_name]), entries
 
+
+def load_from_source(root: str = "."):
+    """(modules, entries) built from the working tree the way the build does it.
+
+    A PYZ holds *marshalled code objects*, not source text, so this compiles
+    every arena module and marshals it, and reads the bundled assets raw. A
+    marker that only matches how the code is written (``def foo(``, a dict
+    literal spelled ``"a": 1``) passes on the source file and fails on the EXE;
+    checking the markers here first is what keeps that mistake out of a release.
+    """
+    base = Path(root)
+    modules = {}
+    for py in sorted((base / "arena").rglob("*.py")):
+        name = ".".join(py.relative_to(base).with_suffix("").parts)
+        try:
+            code = compile(py.read_text(encoding="utf-8"), str(py), "exec")
+            modules[name] = marshal.dumps(code)
+        except SyntaxError as exc:
+            print(f"  could not compile {name}: {exc}")
+            modules[name] = b""
+    entries = {}
+    static = base / "arena" / "web" / "static"
+    for asset in sorted(static.rglob("*")):
+        if asset.is_file():
+            entries[str(asset.relative_to(base)).replace(os.sep, "/")] = asset.read_bytes()
+    print(f"source: {len(modules)} modules, {len(entries)} assets")
+    return modules, entries
+
+
+def build_checks(modules, entries):
     checks = []
 
     engine = modules["arena.engine"]
@@ -71,7 +104,9 @@ def main(path: str) -> int:
                    and b"createPairwiseFeedback" in engine))
 
     app = modules["arena.web.app"]
-    checks.append(("app: APP_VERSION 6.0.0", b"6.0.0" in app))
+    app_js = entries.get("arena/web/static/app.js", b"")
+    style_css = entries.get("arena/web/static/style.css", b"")
+    checks.append(("app: APP_VERSION 6.9.0", b"6.9.0" in app))
     checks.append(("app: native create direct with genuine-cx ladder",
                    b"genuine-cx+connectors" in app and b"_native_drive" not in app))
     checks.append(("app: turn-complete record detection + drain resume",
@@ -93,6 +128,72 @@ def main(path: str) -> int:
     checks.append(("app: battle vote endpoint + id resolver",
                    b"_evaluation_pair_message_ids" in app and b"/vote" in app
                    and b"arena_message_ids" in app))
+    checks.append(("6.2.1 engine: vote dispatched on the chat route with the router tree",
+                   b"Next-Router-State-Tree" in engine and b"flightAttempts" in engine
+                   and b"(evaluation)" in engine and b"_navigate_for_vote" in engine
+                   and b"x-arena-web-deployment" in engine))
+    checks.append(("6.2.1 app: vote carries the lane model ids",
+                   b"arena_model_ids" in app and b"modelAId" in app))
+    checks.append(("6.2.1 app: a file without a text is refused locally",
+                   b"text_required" in app and b"does not accept a file without a text" in app))
+    checks.append(("6.2.1 app.js: composer asks for a text and the menu closes inside Settings",
+                   b"Add a text to the file" in app_js
+                   and b"refuses a photo without a text" in app_js
+                   and b"event.target.closest?.('.modal-backdrop')) return" not in app_js
+                   and b"activePopover.trigger === trigger" in app_js))
+
+    checks.append(("6.3.0 app: Google AI mode reports a file it cannot send",
+                   b"google_no_files" in app and b"_google_track_stream" in app
+                   and b"takes pictures, not documents" in app))
+    checks.append(("6.3.0 app.js: Google composer refuses files instead of dropping them",
+                   b"googleBlockedAttachments" in app_js
+                   and b"Google AI mode: pictures only" in app_js))
+    checks.append(("6.3.0 app.js: lane toolbar (regenerate / copy / collapse / wide)",
+                   b"data-regen-lane" in app_js and b"data-collapse-lane" in app_js
+                   and b"data-expand-lane" in app_js and b"laneCardRefs" in app_js
+                   and b"regenerateFromLane" in app_js))
+    checks.append(("6.3.0 app.js: measured thinking window + sealed lane timing",
+                   b"function thoughtLabel" in app_js and b"Thought for " in app_js
+                   and b"reasoningStartedAt" in app_js and b"function sealLane" in app_js))
+    checks.append(("6.3.0 app.js: anonymous Battle slot title + mode on <body>",
+                   b"Assistant ${key.toUpperCase()}" in app_js
+                   and b"model-id-mono" in app_js and b"lane-slot-title" in app_js
+                   and b"setAttribute('data-mode'" in app_js))
+    checks.append(("6.3.0 style.css: lane cards, winner edge, tools, thought block",
+                   b".model-id-mono" in style_css and b".lane-slot-title" in style_css
+                   and b".assistant-lane.is-winner" in style_css and b".lane-tools" in style_css
+                   and b".lane-collapsed-note" in style_css and b".thought-summary" in style_css
+                   and b'body[data-mode="battle"] .message-list' in style_css))
+
+    google_m = modules["arena.google_http"]
+    checks.append(("6.4.0 google_http: Lens upload channel (protobuf, signed, vsrid)",
+                   b"LENS_UPLOAD_URL" in google_m and b"/v1/crupload" in google_m
+                   and b"/v1/gsessionid" in google_m and b"X-Goog-Api-Key" in google_m
+                   and b"sapisid_authorization" in google_m and b"SAPISID1PHASH" in google_m
+                   and b"build_crupload_request" in google_m and b"build_upload_meta" in google_m
+                   and b"vsrid_from_meta" in google_m and b"parse_crupload_response" in google_m
+                   and b"upload_image" in google_m))
+    checks.append(("6.4.0 google_http: the picture travels on /async/folif",
+                   b"FOLIF_URL" in google_m and b"folif_params" in google_m
+                   and b"vit" in google_m and b"cvst" in google_m and b"image_query_url" in google_m
+                   and b"folwr_params" in google_m
+                   and b"IMAGE_VED" in google_m))
+    checks.append(("6.4.0 app: a Google turn uploads the picture before asking",
+                   b"_google_download_image" in app and b"_google_split_files" in app
+                   and b"upload_image" in app and b"_google_ask_with_deadline" in app
+                   and b"Sending the picture to Google" in app
+                   and b"image_query_url" in app))
+    checks.append(("6.4.0 app: documents are refused, not silently dropped",
+                   b"takes pictures, not documents" in app and b"google_no_files" in app))
+    checks.append(("6.4.0 app.js: Google composer refuses documents only",
+                   b"googleBlockedAttachments" in app_js
+                   and b"Google AI mode: pictures only" in app_js))
+    checks.append(("6.4.0 app.js: a token no longer rebuilds the whole chat",
+                   b"function patchStreamingLanes" in app_js
+                   and b"function laneStructureSignature" in app_js
+                   and b"function collectLaneNodes" in app_js
+                   and b"data-lane-body" in app_js and b"data-lane-key" in app_js
+                   and b".stream-cursor" in app_js))
 
     history_sync = modules["arena.history_sync"]
     checks.append(("history_sync: snapshot lastEventId cursor",
@@ -106,11 +207,10 @@ def main(path: str) -> int:
     checks.append(("index.html: assets v=6.0.0", b"?v=6.0.0" in index))
     checks.append(("index.html: Arena dropdown chips + resize handles, no segmented bars",
                    b'id="modeButton"' in index and b'id="modalityButton"' in index
-                   and b'id="sidebarResize"' in index and b'id="workspaceResize"' in index
-                   and b'id="workspaceSplitResize"' in index
+                   and b'id="workspaceResizeCorner"' in index
                    and b'id="modeBar"' not in index and b'id="modalityBar"' not in index
                    and b'id="attachButton"' in index and b'id="fileInput"' in index
-                   and b'id="workspaceSyncToggle"' in index
+                   and b"workspaceSync" in app_js
                    and b'id="welcomeComposerSlot"' in index and b'quick-card' not in index
                    and b'id="connectionPill"' not in index and b'id="artifactsButton"' not in index))
     checks.append(("index.html: no tiny composer/footer captions or Ctrl N chip",
@@ -120,7 +220,6 @@ def main(path: str) -> int:
                    b"terms-of-use" in index and b"privacy-policy" in index
                    and b"cookie-policy" in index))
 
-    app_js = entries.get("arena/web/static/app.js", b"")
     checks.append(("app.js: demo app_version 6.0.0", b"app_version: '6.0.0'" in app_js))
     checks.append(("app.js: cloud chat open passes title",
                    b"openArenaChat(id, type, title)" in app_js))
@@ -131,7 +230,7 @@ def main(path: str) -> int:
     checks.append(("app.js: persistent resize + real icon helpers + local MCP Add",
                    b"setupLayoutResize" in app_js and b"arenaDesktop.layout.v1" in app_js
                    and b"ORG_LOGOS" in app_js and b"connectorLogoNode" in app_js
-                   and b"accountAvatarNode" in app_js and b"openAddConnectorModal('local')" in app_js))
+                   and b"accountAvatarNode" in app_js and b"openAddMcpPopover" in app_js))
     checks.append(("app.js: no composer agent switch",
                    b"agent-kind-btn" not in app_js))
     checks.append(("app.js: composer refresh syncs selection controls and models nav",
@@ -201,8 +300,12 @@ def main(path: str) -> int:
                    and b".resize-handle" in style and b".workspace-card" in style
                    and b".attachment-chip" in style and b".attach-button" in style))
     static_text = (index + app_js + style).decode("utf-8", "ignore")
+    # A language picker names its languages in their own script ("Русский"),
+    # which is the one place Cyrillic belongs in an otherwise English UI.
+    language_names = "\u0420\u0443\u0441\u0441\u043a\u0438\u0439"
     checks.append(("static UI: English only, no Cyrillic or old product name",
-                   not any("\u0400" <= ch <= "\u04ff" for ch in static_text)
+                   not any("\u0400" <= ch <= "\u04ff"
+                           for ch in static_text.replace(language_names, ""))
                    and b"Arena Personal" not in index + app_js + style))
 
     agent_m = modules["arena.agent"]
@@ -248,7 +351,7 @@ def main(path: str) -> int:
     checks.append(("v5.5 UI: Gateway + Components tabs with install flow",
                    b"cloudflared-windows-amd64.exe" in components_m
                    and b"Start automatically with Workspace Sync" in app_js
-                   and b"renderComponentsPanel" in app_js and b"gatewayChip" in index))
+                   and b"renderComponentsPanel" in app_js and b"gatewayChip" in app_js))
     models_m = modules["arena.models"]
     checks.append(("catalog: signed-in fetch + force refresh (new models appear)",
                    b"_catalog_fetch_json" in app and b"model catalog fetch failed" in app
@@ -320,12 +423,151 @@ def main(path: str) -> int:
     checks.append(("v5.8: webdev deployment lookup and bounded polling",
                    b"/api/evaluation/webdev/" in app and b"_collect_webdev_previews" in app))
 
+    # ---- v6.6.0: the startup screen (dependencies + accounts), and the picture
+    #      uploaded by the session that answers ----
+    bootstrap_m = modules.get("arena.bootstrap", b"")
+    google_ai_m = modules.get("arena.google_ai", b"")
+    orchestrator_m = modules.get("arena.orchestrator_mcp", b"")
+    boot_html = entries.get("arena/web/static/boot.html", b"")
+    boot_js = entries.get("arena/web/static/boot.js", b"")
+    checks.append(("6.6.0: the startup screen ships as its own page",
+                   b"Starting Arena Desktop" in boot_html
+                   and b'id="deps"' in boot_html and b'id="accounts"' in boot_html
+                   and b'id="continue"' in boot_html and b'id="selftest"' in boot_html
+                   and b"Add a test dependency" in boot_html
+                   and b"/static/boot.js?v=" in boot_html
+                   and b"/boot" in app and b"boot_screen" in app
+                   and b"/boot" in desktop_m and b"boot_done" in desktop_m))
+    checks.append(("6.6.0: the screen shows dependencies and accounts, nothing else",
+                   b"/api/bootstrap/checks" in boot_js and b"/api/bootstrap/checks" in app
+                   and b"collect" in bootstrap_m and b"account_checks" in bootstrap_m
+                   and b"component_rows" in bootstrap_m
+                   and b"accounts_probe" in bootstrap_m and b"reset_probes" in bootstrap_m
+                   and b"kind" in boot_js and b"KIND_ACCOUNT" in bootstrap_m
+                   and b"blocked" in boot_js))
+    checks.append(("6.6.0: the screen installs a component and signs in from its own window",
+                   b"/api/bootstrap/install" in boot_js and b"/api/bootstrap/signin" in boot_js
+                   and b"/api/bootstrap/selftest" in boot_js
+                   and b"api_bootstrap_signin" in app
+                   and b"open_login" in app and b"open_sign_in" in app
+                   and b"Sign in to Google" in boot_js and b"Sign in to Arena" in boot_js
+                   and b"Install (test)" in boot_js
+                   and b"BOOT_COMPONENTS" in bootstrap_m
+                   and b"start_selftest_install" in bootstrap_m
+                   and b"arena-selftest" in bootstrap_m))
+    checks.append(("6.6.0: the old startup gate is gone from the app page",
+                   b"bootGate" not in index and b"bootSteps" not in index
+                   and b"runBootGate" not in app_js and b"BOOT_STEPS" not in app_js
+                   and b"/api/readiness" not in app and b".boot-gate" not in style))
+    # ---- v6.9.0: MCP servers without a console box, no per-token rebuild,
+    #      a silent Google window keeps its last proven session ----
+    mcp_m = modules.get("arena.tools.mcp", b"")
+    google_ai_m2 = modules.get("arena.google_ai", b"")
+    checks.append(("6.9.0: an enabled MCP server spawns no console window",
+                   b"_no_window_kwargs" in mcp_m and b"CREATE_NO_WINDOW" in mcp_m
+                   and b"STARTF_USESHOWWINDOW" in mcp_m))
+    checks.append(("6.9.0: a streaming token patches its lane instead of rebuilding",
+                   b"anyLaneStreaming" in app_js and b"streamingNow" in app_js
+                   and b"if (streamingNow && _laneNodes.size" in app_js))
+    checks.append(("6.9.0: only Google may disprove a Google session",
+                   b"ServiceLogin" in google_m and b"inconclusive" in google_m
+                   and b"remember_account" in google_ai_m2
+                   and b"cached_account" in google_ai_m2
+                   and b"window-cached" in google_ai_m2
+                   and b"cached_account" in app))
+    checks.append(("6.9.0: a rate-limited picture turn retries the uploading session",
+                   b"retrying over HTTPS" in app
+                   and b"google http retry %d failed: %s" in app))
+    checks.append(("6.9.0: a picture is handed to the window's own composer first",
+                   b"_google_window_compose" in app and b"attach_picture" in google_ai_m2
+                   and b"__arenaPicker" in google_ai_m2 and b"DataTransfer" in google_ai_m2
+                   and b"AI_HOME_URL" in google_ai_m2))
+    checks.append(("6.9.0: the agent's shell runs without a console box either",
+                   b"_no_window_kwargs" in modules.get("arena.agent", b"")))
+    # ---- v6.8.0: request cards reach the person mid-turn, in the app's style ----
+    checks.append(("6.8.0: a card the agent raises mid-turn appears during the turn",
+                   b"!anyGenerationRunning() && !state.remoteBusy" in app_js
+                   and b"void loadPermissions({ quiet: true });" in app_js
+                   and b"void loadQuestions();" in app_js))
+    checks.append(("6.8.0: question, permission and MCP cards share the app's style",
+                   b".question-options .button" in style
+                   and b".mcp-proposal-card .permission-icon" in style
+                   and b".permission-actions .button-allow" in style
+                   and b".permission-card {" in style))
+    # ---- v6.7.0: dead accounts get cleaned out, a saved Google session shows,
+    #      web_fetch/memory are functions, the agent can propose an MCP server ----
+    dc_m = modules.get("arena.desktop_connectors", b"")
+    checks.append(("6.7.0: expired accounts are removed behind one warning window",
+                   b"/api/accounts/expired" in app and b"expired/purge" in app
+                   and b"_google_remove_account" in app
+                   and b"expiredAccountsWarning" in app_js
+                   and b"expired-accounts-overlay" in app_js
+                   and b"purgeExpiredAccounts" in app_js))
+    checks.append(("6.7.0: a saved Google session Google has not disproved shows as signed in",
+                   b"inconclusive" in google_m and b"inconclusive" in app
+                   and b"Google session saved on this device" in app
+                   and b"inconclusive" in app))
+    checks.append(("6.7.0: web_fetch and memory are built-in functions, not connectors",
+                   b"BUILTIN_FUNCTIONS" in dc_m and b"BUILTIN_TOOL_SLUGS" in dc_m
+                   and b"builtin_function" in dc_m
+                   and b"fetch_page" in dc_m and b"save_note" in dc_m
+                   and b"BUILTIN_TOOL_SLUGS" in app and b"builtin_slug" in app))
+    checks.append(("6.7.0: the agent can propose an MCP server; the user approves in chat",
+                   b"request_mcp_server" in dc_m and b"request_mcp_server" in app
+                   and b"add_mcp_server" in app and b"add_mcp_server" in app_js
+                   and b"mcp-proposal-card" in app_js
+                   and b"Add MCP server" in app_js))
+    checks.append(("6.6.0: dependency checks spawn no console window",
+                   b"_hidden_popen_kwargs" in components_m
+                   and b"CREATE_NO_WINDOW" in components_m
+                   and b"STARTF_USESHOWWINDOW" in components_m
+                   and b"webview2_installed" in components_m
+                   and b"webview2_installed" in desktop_m
+                   and b"--no-boot" in desktop_m and b"ARENA_BOOT_SCREEN" in desktop_m))
+    checks.append(("6.5.0 google_ai: both Lens calls can run inside the page",
+                   b"lens_session" in google_ai_m and b"lens_post" in google_ai_m
+                   and b"__arenaLensSess" in google_ai_m and b"__arenaLensUp" in google_ai_m
+                   and b"/v1/gsessionid" in google_ai_m and b"/v1/crupload" in google_ai_m
+                   and b"credentials" in google_ai_m and b"_poll_js" in google_ai_m))
+    checks.append(("6.5.0 app: the window uploads the picture in its own session",
+                   b"_google_window_upload" in app
+                   and b"lens_session" in app and b"lens_post" in app
+                   and b"google image uploaded in the window" in app
+                   and b"Uploading the picture inside the Google window" in app))
+    checks.append(("6.5.0 google_http: the expired-file card is never an answer",
+                   b"IMAGE_REF_MARKERS" in google_m and b"image_ref_expired" in google_m
+                   and b"belongs to another session" in google_m
+                   and b"image_ref_expired" in app and b"image_access" in app
+                   and b"cannot read the uploaded picture" in app))
+    checks.append(("6.5.0 orchestrator: the senior Google path reads the stored cookie",
+                   b"_google_current_cookie" in orchestrator_m
+                   and b"_google_cookies_for_http" not in orchestrator_m))
+
+    return checks
+
+
+def main(argv) -> int:
+    """Check a built EXE, or the working tree with the very same markers.
+
+        python scripts/check_exe.py dist/Arena-Desktop.exe
+        python scripts/check_exe.py --source [repo-root]
+    """
+    args = list(argv)
+    if args and args[0] == "--source":
+        modules, entries = load_from_source(args[1] if len(args) > 1 else ".")
+    elif args:
+        modules, entries = load_from_exe(args[0])
+    else:
+        print(__doc__)
+        return 2
+    checks = build_checks(modules, entries)
     ok = True
     for label, passed in checks:
         print(("PASS " if passed else "FAIL ") + label)
         ok = ok and passed
+    print(f"{'ALL PASS' if ok else 'FAILURES PRESENT'}: {sum(1 for _, p in checks if p)}/{len(checks)}")
     return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main(sys.argv[1:]))

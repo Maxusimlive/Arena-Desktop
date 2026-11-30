@@ -30,6 +30,10 @@ a = Analysis(
         'arena.menu',
         'arena.models',
         'arena.desktop',
+        'arena.google_ai',
+        'arena.google_http',
+        'arena.orchestrator_mcp',
+        'arena.desktop_connectors',
         'arena.deep_links',
         'arena.web',
         'arena.web.app',
@@ -71,6 +75,12 @@ a = Analysis(
         'werkzeug',
         'webview',
         'webview.platforms.edgechromium',
+        'webview.platforms.winforms',
+        'clr',
+        'pythonnet',
+        'bottle',
+        'proxy_tools',
+        'typing_extensions',
         'pystray',
         'pystray._win32',
         'PIL',
@@ -96,10 +106,11 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    # UPX does not provide a reliable Windows ARM64 PE path; leave the
-    # native ARM64 bootloader unpacked instead of risking a broken EXE.
-    upx=not _IS_ARM64,
+    # Disable UPX across all architectures: UPX-packed PyInstaller onefile
+    # bootloaders frequently trigger Chrome Safe Browsing / Defender false positives.
+    upx=False,
     upx_exclude=[],
+    version='version_info.txt',
     runtime_tmpdir=None,
     console=False,
     disable_windowed_traceback=False,

@@ -15450,6 +15450,20 @@ You can start with a more structured option: one script, short captions, and a c
   /* ---------------------------------------------------------------------- */
   window.setInterval(() => { void refreshNativeSubagents(); }, 3000);
 
+  // A card the agent raises mid-turn (an MCP proposal, an action permission,
+  // a question the stream event missed) has to reach the person DURING the
+  // turn, not after it: while anything is generating, poll the pending
+  // decisions on a fast timer. The render signature counts them, so the
+  // streaming lane rebuilds and the card appears the moment it exists —
+  // and the agent, waiting on the broker, gets the answer in the same turn
+  // and can use a freshly added MCP server right away.
+  window.setInterval(() => {
+    if (state.demo || state.serverError || state.networkOffline) return;
+    if (!anyGenerationRunning() && !state.remoteBusy) return;
+    void loadPermissions({ quiet: true });
+    void loadQuestions();
+  }, 2000);
+
   // The startup screen is its own page (/boot): it checks the components the
   // app runs on and whether an account works, and only then loads this page.
   // Nothing here waits on it, so a person who skips it (?boot=0, --no-boot)

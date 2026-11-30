@@ -25,6 +25,8 @@ Things that are broken or unfinished in Arena Desktop. Fixes and pull requests a
 
 ## MCP servers proposed by the agent
 
+- **Mid-turn cards appear within one poll tick (2 s).** Not instantly: the pending-decision poll runs on a timer while a generation is live. If the app window is in the background, the OS notification still fires at `BROKER.ask` time.
+
 - **The approval card waits up to 180 s.** If you never answer, the agent is told the request timed out as a decline and proceeds without the server. The proposal is not queued anywhere: ask again and the card comes back.
 - **Approving starts the server immediately.** A server that crashes on start shows its error in Settings ▸ Connectors like any other MCP server; the proposal flow does not retry.
 

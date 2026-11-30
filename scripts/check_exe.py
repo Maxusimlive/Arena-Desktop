@@ -106,7 +106,7 @@ def build_checks(modules, entries):
     app = modules["arena.web.app"]
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.7.0", b"6.7.0" in app))
+    checks.append(("app: APP_VERSION 6.8.0", b"6.8.0" in app))
     checks.append(("app: native create direct with genuine-cx ladder",
                    b"genuine-cx+connectors" in app and b"_native_drive" not in app))
     checks.append(("app: turn-complete record detection + drain resume",
@@ -459,6 +459,16 @@ def build_checks(modules, entries):
                    b"bootGate" not in index and b"bootSteps" not in index
                    and b"runBootGate" not in app_js and b"BOOT_STEPS" not in app_js
                    and b"/api/readiness" not in app and b".boot-gate" not in style))
+    # ---- v6.8.0: request cards reach the person mid-turn, in the app's style ----
+    checks.append(("6.8.0: a card the agent raises mid-turn appears during the turn",
+                   b"!anyGenerationRunning() && !state.remoteBusy" in app_js
+                   and b"void loadPermissions({ quiet: true });" in app_js
+                   and b"void loadQuestions();" in app_js))
+    checks.append(("6.8.0: question, permission and MCP cards share the app's style",
+                   b".question-options .button" in style
+                   and b".mcp-proposal-card .permission-icon" in style
+                   and b".permission-actions .button-allow" in style
+                   and b".permission-card {" in style))
     # ---- v6.7.0: dead accounts get cleaned out, a saved Google session shows,
     #      web_fetch/memory are functions, the agent can propose an MCP server ----
     dc_m = modules.get("arena.desktop_connectors", b"")

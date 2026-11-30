@@ -6613,3 +6613,90 @@ body[data-track="google"] .assistant-lane.is-streaming { border-color: rgba(110,
 
 /* The MCP proposal card wears the connector accent, not the amber warning. */
 .mcp-proposal-card .permission-icon { color: #7fd1c0; }
+
+/* ===== v6.8.0: one visual language for everything that asks the person ----
+   The question card (ask_user), the action-permission card and the MCP
+   proposal card are the same kind of object: the app pausing for a decision.
+   They wear the chat's own surfaces (#16181a on #333938), not the amber
+   warning plate, and their choices are rows in the list, not white pills. */
+.permission-card {
+  background: #16181a;
+  border: 1px solid #333938;
+  border-radius: 12px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, .3);
+}
+.permission-card.is-done { opacity: .72; background: #141616; border-color: #2a2f2d; }
+.permission-head { gap: 10px; padding: 12px 13px 8px; }
+.permission-icon { width: 26px; height: 26px; border-radius: 8px; background: #202424; color: #9aa59d; }
+.permission-icon .icon { width: 14px; height: 14px; }
+.question-card .permission-icon,
+.mcp-proposal-card .permission-icon { background: rgba(127, 209, 192, .12); color: #7fd1c0; }
+.connector-enable-card .permission-icon { background: rgba(169, 155, 255, .13); color: #a99bff; }
+.todos-card .permission-icon { background: rgba(141, 211, 154, .12); color: #9ebba3; }
+.permission-card:not(.question-card):not(.mcp-proposal-card):not(.connector-enable-card):not(.todos-card) .permission-icon {
+  background: rgba(226, 181, 120, .13);
+  color: #e2b578;
+}
+.permission-title { color: #e6ede7; font-size: 12.5px; font-weight: 620; line-height: 1.45; }
+.permission-subtitle { margin: 2px 0 0; color: #939d96; font-size: 10.5px; line-height: 1.5; }
+.permission-body { padding: 0 13px 12px; }
+.permission-note { margin: 0 0 8px; color: #c3ccc5; font-size: 12px; line-height: 1.55; }
+.permission-detail {
+  background: #101211;
+  border: 1px solid #2b302e;
+  border-radius: 8px;
+  color: #c8d0c9;
+  font-size: 11px;
+}
+.permission-detail-label { color: #7f8c84; font-size: 9px; }
+.permission-actions { gap: 8px; padding: 9px 13px 12px; border-top: 1px solid #262b29; }
+.permission-actions .button { min-height: 30px; padding: 5px 11px; border-radius: 8px; font-size: 11.5px; font-weight: 600; }
+.permission-card .button-allow,
+.permission-actions .button-allow { color: #b8e5bf; background: rgba(141, 211, 154, .13); border: 1px solid rgba(141, 211, 154, .42); }
+.permission-card .button-allow:hover,
+.permission-actions .button-allow:hover { color: #d2f2d8; background: rgba(141, 211, 154, .22); border-color: rgba(141, 211, 154, .6); }
+.permission-card .button-always,
+.permission-actions .button-always { color: #d8cfa8; background: #262a24; border: 1px solid #4a5040; }
+.permission-card .button-always:hover,
+.permission-actions .button-always:hover { color: #efe6c0; background: #31362b; border-color: #5d6449; }
+.permission-card .button-deny,
+.permission-actions .button-deny { color: #d9b8b4; background: transparent; border: 1px solid #4a3a38; }
+.permission-card .button-deny:hover,
+.permission-actions .button-deny:hover { color: #f0c6c0; background: #2b201e; border-color: #65443e; }
+.permission-result { padding: 9px 13px 11px; color: #9ebba3; font-size: 10.5px; }
+.permission-result.is-deny { color: #cba39e; }
+
+/* The model's choices are list rows in the card, not pills floating on it. */
+.question-options { flex-direction: column; align-items: stretch; gap: 6px; margin-top: 10px; }
+.question-options .button {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  min-height: 34px;
+  padding: 8px 12px;
+  border: 1px solid #333938;
+  border-radius: 9px;
+  background: #1d2120;
+  color: #e6ede7;
+  font-size: 12px;
+  font-weight: 520;
+}
+.question-options .button:hover { background: #262b2a; border-color: #414a47; }
+.question-options .button-quiet { background: transparent; color: #939d96; }
+.question-options .button-quiet:hover { color: #c3ccc5; }
+.question-custom { margin-top: 8px; }
+.question-custom .input {
+  background: #101211;
+  border: 1px solid #333938;
+  border-radius: 9px;
+  color: #e6ede7;
+}
+.question-custom .input::placeholder { color: #6d7773; }
+.question-custom .button {
+  border: 1px solid #333938;
+  border-radius: 9px;
+  background: #1d2120;
+  color: #e6ede7;
+}
+.question-custom .button:hover { background: #262b2a; border-color: #414a47; }
+.plan-text { color: #dfe7e0; font-size: 12.5px; }

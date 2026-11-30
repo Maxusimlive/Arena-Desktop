@@ -5194,3 +5194,40 @@ def test_the_agent_can_propose_an_mcp_server_and_the_user_decides(web, monkeypat
     out = json.loads(appmod._gateway_desktop_connector_call("request_mcp_server", {
         "name": "both", "command": "x", "url": "https://y/mcp"}))
     assert out["status"] == "error"
+
+
+def test_request_cards_reach_the_person_during_the_turn():
+    """An MCP proposal or a permission the agent raises mid-turn used to sit
+    invisible until the turn ended (the broker then timed out). While anything
+    is generating the pending decisions are polled, and the render signature
+    counts them, so the streaming lane rebuilds and the card shows at once."""
+    static = Path(__file__).resolve().parent.parent / "arena" / "web" / "static"
+    js = (static / "app.js").read_text(encoding="utf-8")
+    poll = js.index("if (!anyGenerationRunning() && !state.remoteBusy) return;")
+    window = js[poll:poll + 400]
+    assert "loadPermissions({ quiet: true })" in window
+    assert "loadQuestions()" in window
+    # The signature that decides "full rebuild or token patch" counts the
+    # pending cards, otherwise the poll would fetch them and never show them.
+    sig = js[js.index("function laneStructureSignature()"):js.index("function laneStructureSignature()") + 2600]
+    assert "state.pendingPermissions" in sig and "state.pendingQuestions" in sig
+
+
+def test_the_three_request_cards_share_one_visual_language():
+    """ask_user, the action permission and the MCP proposal are one kind of
+    object — the app pausing for a decision — and wear the chat's surfaces."""
+    static = Path(__file__).resolve().parent.parent / "arena" / "web" / "static"
+    css = (static / "style.css").read_text(encoding="utf-8")
+    block = css[css.index("one visual language for everything that asks"):]
+    for selector in (".permission-card {", ".question-options .button",
+                     ".question-custom .input", ".permission-actions .button-allow",
+                     ".permission-actions .button-deny",
+                     ".mcp-proposal-card .permission-icon",
+                     ".connector-enable-card .permission-icon"):
+        assert selector in block, selector
+    # The card surface is the chat's own, not the old amber plate.
+    card = block[block.index(".permission-card {"):block.index(".permission-card {") + 220]
+    assert "#16181a" in card and "#333938" in card
+    # Choices are rows inside the card, not pills: full width, left aligned.
+    opts = block[block.index(".question-options .button {"):block.index(".question-options .button {") + 420]
+    assert "width: 100%" in opts and "justify-content: flex-start" in opts

@@ -1,3 +1,14 @@
+## Arena Desktop v6.8.0
+
+Built from your three notes about the moments the app stops and asks: the
+approval card arrived too late, and the three cards that ask you something did
+not look like this app.
+
+### New in 6.8.0
+
+- **A request the agent makes mid-turn reaches you mid-turn.** The MCP-proposal card (and any action-permission card) used to become visible only when the turn finished — by then the broker had usually timed out and the agent had proceeded without an answer. While anything is generating, the pending decisions are now polled every 2 s; the lane-render signature counts pending permissions and questions, so the streaming lane rebuilds and the card appears the moment `BROKER.ask` registers it. You answer inside the same turn, the agent unblocks at once, and a server added this way is callable immediately: the gateway refreshes its tool index when a call names a server it does not know yet.
+- **One visual language for everything that asks you something.** The `ask_user` card ("The model asks"), the action-permission card and the MCP-proposal card are the same kind of object — the app pausing for your decision — and now wear the chat's own surfaces: `#16181a` plates on `#333938` borders, 12 px radius, tinted 26 px icon wells (teal for questions and MCP proposals, violet for connector enables, amber only for a raw action permission), 12.5 px titles in the chat's text colour. The model's choices are full-width rows inside the card instead of white pills floating on it; the free-answer input and the Allow/Deny buttons wear the same dark surfaces with green/red tints. Done cards dim instead of changing colour family.
+
 ## Arena Desktop v6.7.0
 
 Built from your four requests: dead accounts should clean themselves out, a

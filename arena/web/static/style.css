@@ -6657,3 +6657,7 @@ body[data-track="google"] .composer-card:focus-within {
 .modal.modal-mcp-modern .connector-preset { background: #262624; border-color: #3a3a35; border-radius: 12px; }
 .modal.modal-mcp-modern .connector-preset-title { color: var(--text); }
 .modal.modal-mcp-modern .connector-preset-desc { color: var(--muted); }
+
+/* A popover opened from inside a modal (Settings → Add MCP) has to stack
+   above the modal backdrop, and never be clipped by it. */
+.popover.popover-over-modal { z-index: 260; }

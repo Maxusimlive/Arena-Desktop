@@ -8,10 +8,13 @@ are mirrored here; all network access stays in the authenticated app engine.
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from arena.native_agent import media_choice_from_output, normalize_tool_name, tool_display_name
+from arena.native_agent import (ask_user_questions, media_choice_from_output,
+                              normalize_tool_name, tool_command_and_path,
+                              tool_display_name)
 
 _WIRE_TO_UI_MODE = {
     "battle": "battle",
@@ -164,13 +167,51 @@ def agentic_last_event_id(session: Any) -> Optional[str]:
     return None
 
 
-def _media_tools_from_parts(parts: Any, known_inputs: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
-    """Rebuild completed image/voice choices from an AI SDK message.
+_MAX_IMPORTED_OUTPUT = 4000
 
-    Arena's stored agentic messages can expose a media tool either as a
+
+def _tool_output_text(output: Any) -> str:
+    """The tool's output as one string (the STDOUT box of the card)."""
+    if output is None:
+        return ""
+    if isinstance(output, str):
+        return output[:_MAX_IMPORTED_OUTPUT]
+    try:
+        return json.dumps(output, ensure_ascii=False)[:_MAX_IMPORTED_OUTPUT]
+    except (TypeError, ValueError):
+        return str(output)[:_MAX_IMPORTED_OUTPUT]
+
+
+def _tool_question_and_answer(tool_input: Any, output: Any) -> Tuple[str, str]:
+    """ask_user as the card shows it: the questions, then the user's answers."""
+    questions = ask_user_questions(tool_input)
+    question = "\n".join(str(item.get("question") or "") for item in questions if isinstance(item, dict))
+    answer = ""
+    if isinstance(output, dict):
+        raw_answer = output.get("answer") or output.get("answers") or output.get("response")
+        if isinstance(raw_answer, str):
+            answer = raw_answer
+        elif isinstance(raw_answer, list):
+            pieces = []
+            for item in raw_answer:
+                if isinstance(item, dict):
+                    pieces.append(str(item.get("answer") or item.get("label") or item.get("text") or ""))
+                else:
+                    pieces.append(str(item or ""))
+            answer = "\n".join(piece for piece in pieces if piece)
+        elif isinstance(raw_answer, dict):
+            answer = "\n".join(f"{key}: {value}" for key, value in raw_answer.items())
+    return question[:4000], answer[:4000]
+
+
+def _tools_from_parts(parts: Any, known_inputs: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """Rebuild every tool call of an AI SDK message, not just media picks.
+
+    Arena's stored agentic messages expose a tool either as a
     ``tool-*``/``tool-invocation`` assistant part or as the following user's
-    ``data-tool-results`` part.  Only settled choices are imported: a remote
-    snapshot has no live desktop broker that could answer a pending card.
+    ``data-tool-results`` part.  The desktop used to import only settled
+    image/voice choices, so after a refresh or an import every bash/edit card
+    collapsed into an empty shell and tool-only turns disappeared entirely.
     """
     if not isinstance(parts, list):
         return []
@@ -181,8 +222,12 @@ def _media_tools_from_parts(parts: Any, known_inputs: Optional[Dict[str, Any]] =
         if part.get("type") == "data-tool-results" and isinstance(part.get("data"), list):
             invocations.extend(item for item in part["data"] if isinstance(item, dict))
             continue
-        invocation = part.get("toolInvocation") if isinstance(part.get("toolInvocation"), dict) else part
-        invocations.append(invocation)
+        part_type = str(part.get("type") or "")
+        if part_type == "tool-invocation":
+            invocation = part.get("toolInvocation") if isinstance(part.get("toolInvocation"), dict) else part
+            invocations.append(invocation)
+        elif part_type.startswith("tool-") or "toolName" in part or "toolCallId" in part:
+            invocations.append(part)
 
     inputs_by_id: Dict[str, Any] = dict(known_inputs or {})
     tools: List[Dict[str, Any]] = []
@@ -192,40 +237,125 @@ def _media_tools_from_parts(parts: Any, known_inputs: Optional[Dict[str, Any]] =
         if not raw_tool and part_type.startswith("tool-") and part_type != "tool-invocation":
             raw_tool = part_type[5:]
         tool = normalize_tool_name(raw_tool)
-        if tool not in ("generate_image", "add_voice"):
+        if not tool or tool in ("invocation", "result", "results"):
             continue
         call_id = invocation.get("toolCallId") or invocation.get("tool_call_id") or invocation.get("id")
+        call_id = str(call_id) if call_id else None
         tool_input = invocation.get("input") or invocation.get("args") or invocation.get("arguments")
         if not isinstance(tool_input, dict) and call_id:
-            tool_input = inputs_by_id.get(str(call_id))
+            tool_input = inputs_by_id.get(call_id)
         if call_id and isinstance(tool_input, dict):
-            inputs_by_id[str(call_id)] = tool_input
+            inputs_by_id[call_id] = tool_input
             if known_inputs is not None:
-                known_inputs[str(call_id)] = tool_input
-        output = invocation.get("output") or invocation.get("result")
-        choice = media_choice_from_output(output, tool_input, tool=tool)
-        if not choice:
-            continue
-        status = str(choice.get("status") or "").lower()
-        if status == "aborted":
-            choice["status"] = "cancelled"
-            status = "cancelled"
-        if choice.get("selected_index") is None and status not in ("completed", "error", "cancelled"):
-            continue
-        call_id = invocation.get("toolCallId") or invocation.get("tool_call_id") or invocation.get("id")
-        if call_id:
-            choice["tool_call_id"] = str(call_id)
-        detail = choice.get("text") if tool == "add_voice" else choice.get("prompt")
-        summary = tool_display_name(tool) + (f": {str(detail)[:160]}" if detail else "")
-        tools.append({
+                known_inputs[call_id] = tool_input
+        output = invocation.get("output")
+        if output is None:
+            output = invocation.get("result")
+        state = part_type[len("tool-"):] if part_type.startswith("tool-") and part_type != "tool-invocation" else ""
+        state = state or str(invocation.get("state") or "")
+
+        if tool in ("generate_image", "add_voice"):
+            choice = media_choice_from_output(output, tool_input, tool=tool)
+            if not choice:
+                # An image/voice pick without a usable payload is not a card
+                # the desktop could render; keep the call visible anyway.
+                if state in ("call", "partial-call"):
+                    continue
+                choice = None
+            if choice:
+                status = str(choice.get("status") or "").lower()
+                if status == "aborted":
+                    choice["status"] = "cancelled"
+                    status = "cancelled"
+                if call_id:
+                    choice["tool_call_id"] = call_id
+                detail = choice.get("text") if tool == "add_voice" else choice.get("prompt")
+                summary = tool_display_name(tool) + (f": {str(detail)[:160]}" if detail else "")
+                if status in ("awaiting_user_response", "pending", "in-progress", ""):
+                    # The choice is still open on arena.ai: importing it used
+                    # to drop the whole turn, which left the desktop chat
+                    # empty while Arena waited for the pick.
+                    choice["pending_remote"] = True
+                    tools.append({
+                        "tool": tool, "name": tool_display_name(tool), "summary": summary,
+                        "tool_call_id": call_id, "lane": "a", "status": "running", "ok": True,
+                        "media_choice": choice,
+                    })
+                    continue
+                tools.append({
+                    "tool": tool, "name": tool_display_name(tool), "summary": summary,
+                    "tool_call_id": call_id, "lane": "a",
+                    "status": "error" if status == "error" else "ok",
+                    "ok": status != "error",
+                    "media_choice": choice,
+                })
+                continue
+
+        command, path = tool_command_and_path(tool_input)
+        question, answer = ("", "")
+        plan = ""
+        if tool == "ask_user":
+            question, answer = _tool_question_and_answer(tool_input, output)
+        elif tool == "propose_plan" and isinstance(tool_input, dict):
+            raw_plan = tool_input.get("plan") or tool_input.get("steps") or tool_input.get("todos")
+            if isinstance(raw_plan, list):
+                plan = "\n".join(str(item.get("text") or item.get("title") or item) if isinstance(item, dict)
+                                  else str(item) for item in raw_plan)
+            elif raw_plan:
+                plan = str(raw_plan)
+        detail = question or plan or command or path or summary_detail(tool, tool_input)
+        if answer:
+            detail = f"{detail}\n\u2192 {answer}" if detail else answer
+        if invocation.get("errorText") or invocation.get("error") or state == "error":
+            status, ok = "error", False
+        elif output is None:
+            # No result stored: the call was still on its way (or the
+            # snapshot predates it), so the card stays "running".
+            status, ok = "running", True
+        else:
+            status, ok = "ok", True
+        entry = {
             "tool": tool,
-            "summary": summary,
-            "tool_call_id": str(call_id) if call_id else None,
-            "status": "error" if status == "error" else "ok",
-            "ok": status != "error",
-            "media_choice": choice,
-        })
+            "name": tool_display_name(tool),
+            "title": tool_display_name(tool),
+            "summary": detail[:300] or tool_display_name(tool),
+            "tool_call_id": call_id,
+            "lane": "a",
+            "status": status,
+            "ok": ok,
+            "command": command,
+            "file_path": path,
+            "input": tool_input if isinstance(tool_input, dict) else None,
+        }
+        output_text = _tool_output_text(output if output is not None else
+                                        (invocation.get("errorText") or invocation.get("error")))
+        if output_text:
+            entry["output"] = output_text
+        if question:
+            entry["question"] = question
+        if answer:
+            entry["answer"] = answer
+        if plan:
+            entry["plan"] = plan
+        tools.append(entry)
     return tools
+
+
+def summary_detail(tool: str, tool_input: Any) -> str:
+    """One line describing a tool call when there is no command or question."""
+    if not isinstance(tool_input, dict):
+        return ""
+    for key in ("query", "q", "pattern", "url", "prompt", "text", "description", "title"):
+        value = tool_input.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:300]
+    return ""
+
+
+def _media_tools_from_parts(parts: Any, known_inputs: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """Settled image/voice choices only (the reveal backfill uses these)."""
+    return [tool for tool in _tools_from_parts(parts, known_inputs)
+            if tool.get("media_choice") and tool.get("tool") in ("generate_image", "add_voice")]
 
 
 def agentic_media_tools(session: Any) -> List[Dict[str, Any]]:
@@ -266,8 +396,33 @@ def agentic_messages(session: Any) -> List[Dict[str, Any]]:
     indexed = list(enumerate(raw_messages))
     indexed.sort(key=lambda pair: (str((pair[1] or {}).get("createdAt") or "") if isinstance(pair[1], dict) else "", pair[0]))
     messages: List[Dict[str, Any]] = []
-    known_media_inputs: Dict[str, Any] = {}
-    pending_media_turn = False
+    known_inputs: Dict[str, Any] = {}
+
+    def merge_tools(into: List[Dict[str, Any]], incoming: List[Dict[str, Any]]) -> None:
+        """Fold one record's tools into the assistant turn they belong to.
+
+        Arena stores a tool call on the assistant record (with its input) and
+        its result on the following user record; the desktop shows one card,
+        so the result replaces the call but keeps the input and the command.
+        """
+        for tool in incoming:
+            call_id = tool.get("tool_call_id")
+            for position, old in enumerate(into):
+                if call_id and old.get("tool_call_id") == call_id:
+                    merged = dict(tool)
+                    if not merged.get("input") and old.get("input"):
+                        merged["input"] = old["input"]
+                    if not merged.get("command") and old.get("command"):
+                        merged["command"] = old["command"]
+                    if not merged.get("file_path") and old.get("file_path"):
+                        merged["file_path"] = old["file_path"]
+                    if merged.get("status") == "running" and old.get("status") not in (None, "running"):
+                        merged["status"] = old["status"]
+                    into[position] = merged
+                    break
+            else:
+                into.append(dict(tool))
+
     for _index, raw in indexed:
         if not isinstance(raw, dict):
             continue
@@ -280,42 +435,25 @@ def agentic_messages(session: Any) -> List[Dict[str, Any]]:
         else:
             text = _content_text(raw.get("content"))
         text = (text or "").strip()
-        known_before = set(known_media_inputs)
-        media_tools = _media_tools_from_parts(parts, known_media_inputs)
-        if media_tools and role == "user":
-            if pending_media_turn or not messages or messages[-1].get("role") != "assistant":
-                # A pending media invocation is intentionally not imported
-                # on its own.  Its settled user-side result still belongs
-                # to an assistant turn, even when that turn had no text.
-                messages.append({
-                    "role": "assistant", "text": "", "text_b": "",
-                    "names": {"a": "Agent", "b": None}, "tools": [],
-                })
-            pending_media_turn = False
-            existing = messages[-1].setdefault("tools", [])
-            for tool in media_tools:
-                call_id = tool.get("tool_call_id")
-                for position, old in enumerate(existing):
-                    if call_id and old.get("tool_call_id") == call_id:
-                        existing[position] = tool
-                        break
-                else:
-                    existing.append(tool)
-            if not text:
-                continue
-        if not text and not media_tools:
-            if role == "assistant" and set(known_media_inputs) - known_before:
-                pending_media_turn = True
-            continue
+        tools = _tools_from_parts(parts, known_inputs)
         if role == "user":
+            if tools:
+                # Tool results belong to the assistant turn that called them,
+                # even when that turn carried no visible text.
+                if not messages or messages[-1].get("role") != "assistant":
+                    messages.append({"role": "assistant", "text": "", "text_b": "",
+                                     "names": {"a": "Agent", "b": None}, "tools": []})
+                merge_tools(messages[-1].setdefault("tools", []), tools)
             if text:
                 messages.append({"role": "user", "text": text})
-        else:
-            assistant = {"role": "assistant", "text": text, "text_b": "",
-                         "names": {"a": "Agent", "b": None}}
-            if media_tools:
-                assistant["tools"] = media_tools
-            messages.append(assistant)
+            continue
+        if not text and not tools:
+            continue
+        assistant = {"role": "assistant", "text": text, "text_b": "",
+                     "names": {"a": "Agent", "b": None}}
+        if tools:
+            assistant["tools"] = [dict(tool) for tool in tools]
+        messages.append(assistant)
     return messages
 
 
@@ -400,7 +538,31 @@ def session_to_local(session: Dict[str, Any],
     }
 
 
-def _message_signature(message: Dict[str, Any]) -> Tuple[str, str, str]:
+def _tools_fingerprint(message: Dict[str, Any]) -> str:
+    """What kind of tool cards a turn holds, for turns with no visible text.
+
+    A blank assistant record is not a useful identity anchor, but a blank
+    record with a settled image pick and one with three shell commands are
+    clearly different turns.
+    """
+    tools = message.get("tools")
+    if not isinstance(tools, list) or not tools:
+        return ""
+    media = 0
+    settled = 0
+    for tool in tools:
+        if not isinstance(tool, dict):
+            continue
+        choice = tool.get("media_choice") or tool.get("mediaChoice")
+        if isinstance(choice, dict):
+            media += 1
+            if choice.get("selected_index") is not None or str(choice.get("status") or "").lower() in (
+                    "completed", "error", "cancelled"):
+                settled += 1
+    return f"media:{media}/{settled}:tools:{len(tools)}"
+
+
+def _message_signature(message: Dict[str, Any]) -> Tuple[str, str, str, str]:
     """Stable-enough identity for a local turn during a cloud refresh.
 
     Imported local messages do not retain Arena's remote IDs, so refresh
@@ -416,7 +578,107 @@ def _message_signature(message: Dict[str, Any]) -> Tuple[str, str, str]:
         str(message.get("role") or ""),
         clean(message.get("text")),
         clean(message.get("text_b")),
+        _tools_fingerprint(message),
     )
+
+
+def _merge_pair(local_message: Dict[str, Any], remote_message: Dict[str, Any]) -> Dict[str, Any]:
+    """One shared turn: keep the local desktop details, add missing remote ones.
+
+    Tool calls, votes, saved media choices and diffs live only in the local
+    record, so the remote copy may never overwrite them — it fills gaps.
+    """
+    item = dict(local_message)
+    for key, value in remote_message.items():
+        if key == "names" and isinstance(value, dict) and isinstance(item.get("names"), dict):
+            names = dict(item["names"])
+            for lane, name in value.items():
+                if name and not names.get(lane):
+                    names[lane] = name
+            item["names"] = names
+        elif key == "tools":
+            local_tools = item.get("tools")
+            if isinstance(value, list) and value and not (isinstance(local_tools, list) and local_tools):
+                item["tools"] = value
+        elif item.get(key) in (None, "", [], {}):
+            item[key] = value
+    return item
+
+
+def _turns_compatible(local_sig: Tuple[str, ...], remote_sig: Tuple[str, ...]) -> bool:
+    """Could these two turns be the same turn of one conversation?
+
+    Exactly equal signatures always are.  Beyond that, a shared turn often
+    differs in the small print: the local copy was saved mid-reply (shorter
+    text, fewer tool cards) or the imported copy carries the tool cards the
+    desktop never stored.  Those still must not be appended as duplicates —
+    which is what used to happen after every refresh.
+    """
+    if local_sig == remote_sig:
+        return True
+    if local_sig[0] != remote_sig[0]:
+        return False
+    local_text, remote_text = local_sig[1], remote_sig[1]
+    local_b, remote_b = local_sig[2], remote_sig[2]
+    local_fp = local_sig[3] if len(local_sig) > 3 else ""
+    remote_fp = remote_sig[3] if len(remote_sig) > 3 else ""
+    if local_text and remote_text:
+        # Same visible reply, one of them truncated or continued.
+        head = min(len(local_text), len(remote_text), 60)
+        if local_text[:head] == remote_text[:head]:
+            return local_b[:head] == remote_b[:head] if (local_b and remote_b) else True
+        return False
+    if local_text != remote_text or local_b != remote_b:
+        # One side has a reply the other does not: different turns.
+        return False
+    # Both blank: compare what the turn holds instead of its text.
+    return _fingerprint_compatible(local_fp, remote_fp)
+
+
+def _fingerprint_parts(value: str) -> Tuple[int, int, int]:
+    """(media picks, settled picks, tool cards) from a turn fingerprint."""
+    text = str(value or "")
+    media_text, _, tools_text = text.partition(":tools:")
+    media = settled = tools = 0
+    counts = media_text[len("media:"):].split("/") if media_text.startswith("media:") else []
+    try:
+        media = int(counts[0]) if counts else 0
+        settled = int(counts[1]) if len(counts) > 1 else 0
+    except ValueError:
+        media = settled = 0
+    try:
+        tools = int(tools_text or 0)
+    except ValueError:
+        tools = 0
+    return media, settled, tools
+
+
+def _fingerprint_compatible(local_fp: str, remote_fp: str) -> bool:
+    """Two blank turns: same conversation only if they hold the same kind of cards.
+
+    A turn the desktop recorded with its tool cards and the same turn
+    imported without them are one turn — appending the second copy is what
+    duplicated the tail of every refreshed chat.  A different image or voice
+    pick, however, is genuinely another turn.
+    """
+    local_media, local_settled, local_tools = _fingerprint_parts(local_fp)
+    remote_media, remote_settled, remote_tools = _fingerprint_parts(remote_fp)
+    if local_media != remote_media or local_settled != remote_settled:
+        return False
+    if local_tools == remote_tools:
+        return True
+    # One side kept the cards, the other lost them: still the same blank turn.
+    return not (local_settled or remote_settled)
+
+
+def _aligned_prefix(local_sigs: List[Tuple[str, ...]], remote_sigs: List[Tuple[str, ...]]) -> int:
+    """How many leading turns are certainly the same conversation."""
+    matched = 0
+    for local_sig, remote_sig in zip(local_sigs, remote_sigs):
+        if not _turns_compatible(local_sig, remote_sig):
+            break
+        matched += 1
+    return matched
 
 
 def merge_messages(local_messages: Any, remote_messages: Any) -> Tuple[List[Dict[str, Any]], int]:
@@ -426,8 +688,8 @@ def merge_messages(local_messages: Any, remote_messages: Any) -> Tuple[List[Dict
     local one; shared turns then keep their local desktop-only details
     (tool calls, votes and saved media choices), gain any missing remote
     metadata, and the remote tail is appended.  When the transcripts do
-    not form an exact prefix, keep every local entry and append only
-    remote turns whose signatures are not already represented locally.
+    not align, keep every local entry and append only remote turns whose
+    signatures are not already represented locally.
     The return value is ``(merged, added)``.
     """
     local = [dict(item) for item in local_messages if isinstance(item, dict)] if isinstance(local_messages, list) else []
@@ -436,25 +698,16 @@ def merge_messages(local_messages: Any, remote_messages: Any) -> Tuple[List[Dict
         return local, 0
     local_sigs = [_message_signature(item) for item in local]
     remote_sigs = [_message_signature(item) for item in remote]
-    # Empty placeholder turns are not useful identity anchors.  They are
-    # rare, but avoiding them prevents a blank assistant slot from being
-    # treated as a real shared turn.
-    if local and len(remote) >= len(local) and remote_sigs[:len(local)] == local_sigs:
-        merged = []
-        for local_message, remote_message in zip(local, remote):
-            item = dict(local_message)
-            for key, value in remote_message.items():
-                if key == "names" and isinstance(value, dict) and isinstance(item.get("names"), dict):
-                    names = dict(item["names"])
-                    for lane, name in value.items():
-                        if name and not names.get(lane):
-                            names[lane] = name
-                    item["names"] = names
-                elif item.get(key) in (None, "", [], {}):
-                    item[key] = value
-            merged.append(item)
-        merged.extend(remote[len(local):])
-        return merged, len(remote) - len(local)
+    aligned = _aligned_prefix(local_sigs, remote_sigs)
+    if aligned:
+        merged = [_merge_pair(local_item, remote_item)
+                  for local_item, remote_item in zip(local[:aligned], remote[:aligned])]
+        merged.extend(local[aligned:])
+        added = 0
+        for message in remote[aligned:]:
+            merged.append(message)
+            added += 1
+        return merged, added
     seen = Counter(local_sigs)
     merged = local
     added = 0

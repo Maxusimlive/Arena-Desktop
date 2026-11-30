@@ -288,7 +288,11 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.0.0"
+APP_VERSION = "6.2.0"
+
+# The WebView2 profile survives updates, so index.html's asset URLs are
+# stamped with the running version at serve time (see `index()`).
+_ASSET_VERSION_RE = re.compile(r"""(app\.js|style\.css)\?v=[0-9][^"']*""")
 
 # One tick of every polling loop that waits on something outside the request
 # (a question the person has to answer, a permission, a preview URL). It is a
@@ -319,6 +323,63 @@ _UUID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 
 def _validate_chat_id(chat_id: str) -> bool:
     return bool(_UUID_RE.match(chat_id))
+
+
+def _transcript_shape(messages) -> str:
+    """Compact shape of a transcript for the log: roles, text and tools.
+
+    "The chat is empty after a refresh" cannot be diagnosed from a message
+    count alone — this says which turns exist, whether they carry text and
+    how many tool/media cards each one holds.
+    """
+    if not isinstance(messages, list):
+        return "none"
+    parts = []
+    for item in messages[:40]:
+        if not isinstance(item, dict):
+            parts.append("?")
+            continue
+        tools = item.get("tools") if isinstance(item.get("tools"), list) else []
+        media = sum(1 for tool in tools if isinstance(tool, dict)
+                    and isinstance(tool.get("media_choice") or tool.get("mediaChoice"), dict))
+        text = " ".join(str(item.get("text") or "").split())
+        parts.append(f"{str(item.get('role') or '?')[:4]}:text={len(text)}"
+                     + (f",b={len(str(item.get('text_b') or ''))}" if "text_b" in item else "")
+                     + (f",tools={len(tools)}" if tools else "")
+                     + (f",media={media}" if media else ""))
+    return f"{len(messages)} turns | " + "; ".join(parts)
+
+
+def _wire_files_summary(files) -> list:
+    """Describe the attachment parts about to go on the wire — metadata only.
+
+    Photo/file sends are rejected by arena.ai with a bare ``ZodError: User
+    message is invalid`` that names nothing, so the log has to say exactly
+    which shape we sent: the part keys, the media type, the size and the URL
+    (host + path, never a data: payload).
+    """
+    out = []
+    for item in files or []:
+        if not isinstance(item, dict):
+            out.append({"invalid": type(item).__name__})
+            continue
+        url = item.get("url")
+        url_desc = ""
+        if isinstance(url, str):
+            if url.startswith("data:"):
+                url_desc = f"data:{len(url)}b"
+            else:
+                parsed = urlparse(url)
+                url_desc = (parsed.netloc or "relative") + parsed.path[:120]
+        out.append({
+            "keys": sorted(item.keys()),
+            "mediaType": item.get("mediaType") or item.get("contentType"),
+            "filename": str(item.get("filename") or item.get("name") or "")[:80],
+            "size": item.get("size"),
+            "url": url_desc[:200],
+            "url_type": type(url).__name__,
+        })
+    return out
 
 
 def _save_chat(chat_id: str, title: str, messages: list,
@@ -368,10 +429,45 @@ def _save_chat(chat_id: str, title: str, messages: list,
             "messages": messages,
         }
         # Atomic replace: readers (chat list, parallel chats) never see a
-        # half-written file.
+        # half-written file. Windows lets another process (antivirus, a
+        # search indexer, the WebView reading the file) hold chat.json for a
+        # moment, and os.replace then dies with PermissionError [WinError 5]
+        # — the chat is lost even though the bytes were already written.
+        # Retry briefly, then fall back to a uniquely named temp file, then
+        # to a direct write: losing the message history is the last resort.
+        payload = json.dumps(data, ensure_ascii=False, indent=1)
         tmp_file = chat_dir / "chat.json.tmp"
-        tmp_file.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp_file, chat_file)
+        tmp_file.write_text(payload, encoding="utf-8")
+        for attempt in range(6):
+            try:
+                os.replace(tmp_file, chat_file)
+                return
+            except PermissionError:
+                if attempt == 0:
+                    LOG.warning("chat %s: save blocked by another process; retrying", chat_id[:8])
+                time.sleep(0.1 * (attempt + 1))
+            except OSError:
+                LOG.exception("chat %s: could not replace chat.json", chat_id[:8])
+                break
+        try:
+            fallback = chat_dir / f"chat.json.{int(time.time() * 1000)}.tmp"
+            os.replace(tmp_file, fallback)
+            os.replace(fallback, chat_file)
+            LOG.info("chat %s: saved via a second temp file", chat_id[:8])
+            return
+        except OSError:
+            LOG.exception("chat %s: fallback replace failed too", chat_id[:8])
+        try:
+            chat_file.write_text(payload, encoding="utf-8")
+            LOG.warning("chat %s: saved with a direct (non-atomic) write", chat_id[:8])
+        except OSError:
+            LOG.exception("chat %s: SAVE FAILED — the last turn may be missing", chat_id[:8])
+        finally:
+            try:
+                if tmp_file.exists():
+                    tmp_file.unlink()
+            except OSError:
+                pass
 
 
 def _load_chat(chat_id: str) -> Optional[dict]:
@@ -631,6 +727,11 @@ def favicon():
 def index():
     page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     page = page.replace("</head>", f'<meta name="api-token" content="{_API_TOKEN}">\n</head>', 1)
+    # The WebView2 profile survives updates and has served a previous build's
+    # app.js from cache more than once, so the cache-bust query is stamped
+    # with the running version here instead of being a string somebody has to
+    # remember to edit inside index.html.
+    page = _ASSET_VERSION_RE.sub(lambda m: f"{m.group(1)}?v={APP_VERSION}", page)
     return page, 200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}
 
 
@@ -640,7 +741,12 @@ _me_cache = {"t": 0.0, "user": None, "err": None}
 
 
 def _engine_on() -> bool:
-    return ENGINE.window is not None
+    # A closed arena.ai window is rebuilt on demand, so "attached" is the
+    # honest answer here; `window is not None` went stale after the user
+    # closed the verification window and disabled votes, sends and cookie
+    # reads until the app was restarted.
+    alive = getattr(ENGINE, "window_alive", None)
+    return bool(alive()) if callable(alive) else ENGINE.window is not None
 
 
 def _perm_mode() -> str:
@@ -2351,6 +2457,9 @@ def api_chat_refresh(chat_id):
         _conversation_history = merged
         get_client().eval_id = str(remote_id)
     LOG.info("chat refresh: chat=%s kind=%s added=%s total=%s", chat_id[:8], kind, added, len(merged))
+    LOG.info("chat refresh: local shape %s", _transcript_shape(local_messages))
+    LOG.info("chat refresh: remote shape %s", _transcript_shape(remote_messages))
+    LOG.info("chat refresh: merged shape %s", _transcript_shape(merged))
     return jsonify({"ok": True, "chat_id": chat_id, "kind": kind,
                     "added": added, "total": len(merged), "title": title})
 
@@ -3963,12 +4072,24 @@ def api_chat_vote(chat_id):
         return jsonify({"error": "Voting works in the desktop app: "
                         "the vote is submitted by the arena.ai page itself.",
                         "code": "engine_required"}), 503
+    engine_state = getattr(ENGINE, "state", None)
+    try:
+        engine_state = engine_state() if callable(engine_state) else None
+    except Exception:
+        engine_state = None
+    LOG.info("vote: chat %s value=%s eval=%s pair=%s/%s a=%s b=%s engine=%s",
+             chat_id[:8], value, str(eval_id)[:12], target, len(dual_indexes),
+             str(a_id)[:12], str(b_id)[:12], engine_state)
     res = ENGINE.pairwise_vote({"evaluationSessionId": eval_id,
                                 "messageAId": a_id, "messageBId": b_id, "value": value})
     result = (res or {}).get("result") or {}
     if not res or not res.get("ok") or not result.get("success"):
         detail = str(result.get("error") or (res or {}).get("error") or "unknown error")
-        LOG.info("vote failed: %s (trace=%s)", detail[:200], (res or {}).get("trace"))
+        # Full trace, one entry per line: this is the evidence that says why
+        # arena.ai refused the vote (action id, module, raw flight reply…).
+        LOG.info("vote failed: %s", detail[:400])
+        for step in ((res or {}).get("trace") or []):
+            LOG.info("vote trace | %s", str(step)[:600])
         if "UnrecognizedAction" in detail or "not found on the server" in detail:
             friendly = ("Arena has just updated its website, so voting needs a fresh connection. "
                         "Wait a few seconds and press the vote again.")
@@ -4176,6 +4297,11 @@ def api_arena_chat_open(eval_id):
             # the first continuation subscribes at the head directly and no
             # backlog draining is needed at all.
             cursor = history_sync.agentic_last_event_id(session)
+        LOG.info("chat import: session=%s shape %s", str(eval_id)[:12], _transcript_shape(messages))
+        if not messages:
+            LOG.warning("chat import: arena.ai returned a session with no usable turns "
+                        "(session_id=%s keys=%s)", str(eval_id)[:12],
+                        sorted(session.keys())[:20])
         if not title:
             first_user = next((m for m in messages if m.get("role") == "user"), None)
             title = (first_user["text"][:50] if first_user else "") or "Arena Agent"
@@ -5020,11 +5146,33 @@ def _turn(client: ArenaClient, content: str, conv: dict):
             yield _sse({"type": "error", "code": "bad_request", "message": str(e), "retry": False})
             return None
         v2 = None
+        if conv.get("attachments"):
+            # Photo/file sends that Arena refuses come back as a bare
+            # "userMessage is invalid" ZodError; the log must already say
+            # which attachment shape went out, on which path and mode.
+            LOG.info("chat %s: sending %s attachment(s) mode=%s modality=%s new=%s path=%s %s",
+                     conv["chat_id"][:8], len(conv["attachments"]), conv.get("mode"),
+                     conv.get("modality"), bool(conv.get("new")), path,
+                     _wire_files_summary(conv["attachments"]))
         permit = yield from _pacer_acquire(conv)
         try:
             r = _send(client, path, body)
             _usage_note_send(conv, _client_account_id(client))
             LOG.info("chat %s: HTTP %s (v2 token sent: %s)", conv["chat_id"][:8], r.status_code, bool(body.get("recaptchaV2Token")))
+            if r.status_code != 200:
+                # The full outbound userMessage minus secrets: this is the
+                # only way to see which field Arena's schema rejected.
+                try:
+                    dumped = copy.deepcopy(body)
+                    for secret_key in ("recaptchaV2Token", "recaptchaV3Token"):
+                        if dumped.get(secret_key):
+                            dumped[secret_key] = f"<{len(str(dumped[secret_key]))} chars>"
+                    LOG.info("chat %s: rejected body=%s", conv["chat_id"][:8],
+                             json.dumps(dumped, ensure_ascii=False)[:1800])
+                    LOG.info("chat %s: rejected reply head=%s", conv["chat_id"][:8],
+                             " ".join(str(r.text or r.error or "").split())[:600])
+                except Exception:
+                    LOG.exception("chat %s: could not dump the rejected body", conv["chat_id"][:8])
             if r.status_code == 200:
                 conv["new"] = False
                 conv["attachments"] = None  # sent with this turn; not again
@@ -5941,11 +6089,24 @@ def _native_append(client, trigger_address, pat, payload, part_id=None):
         return None, 0
     if resp.status_code != 200:
         try:
-            head = " ".join((resp.text or "").split())[:200]
+            head = " ".join((resp.text or "").split())[:600]
         except Exception:
             head = ""
         LOG.info("native append: HTTP %s for %s %s", resp.status_code,
                  native_agent.chat_input_url(contracts.ORIGIN, trigger_address), head)
+        try:
+            # Which parts went out (text/file/tool-results) and what the file
+            # parts looked like — Arena answers "User message is invalid"
+            # without naming the field, so the log has to.
+            message = ((payload.get("payload") or {}).get("message") or {})
+            parts = message.get("parts") or []
+            LOG.info("native append: sent part types=%s files=%s payload_keys=%s",
+                     [p.get("type") for p in parts if isinstance(p, dict)],
+                     _wire_files_summary([p for p in parts
+                                          if isinstance(p, dict) and p.get("type") == "file"]),
+                     sorted((payload.get("payload") or {}).keys()))
+        except Exception:
+            LOG.exception("native append: could not describe the rejected payload")
         return None, resp.status_code
     try:
         data = resp.json()
@@ -5974,6 +6135,12 @@ def _native_create_session(message, timezone, connectors, files=None):
     cx = pre.get("cx")
     LOG.info("native create preflight: token_len=%s cx=%s",
              pre.get("token_len"), "genuine" if cx else "unavailable")
+    if files:
+        LOG.info("native create: attachments on the wire %s", _wire_files_summary(files))
+    LOG.info("native create: userMessage parts=%s text_len=%s",
+             [sorted(p.keys()) if isinstance(p, dict) else type(p).__name__
+              for p in (native_agent.user_message(message, files=files).get("parts") or [])],
+             len(message or ""))
     variants = []
     if cx:
         variants += [("genuine-cx+connectors", cx, True), ("genuine-cx", cx, False)]
@@ -5996,7 +6163,13 @@ def _native_create_session(message, timezone, connectors, files=None):
                                headers=attempt_headers)
             text = r.text
             LOG.info("native create [%s]: HTTP %s %s", label, r.status_code,
-                     " ".join((text or "").split())[:300])
+                     " ".join((text or "").split())[:600])
+            if r.status_code != 200 and files:
+                LOG.info("native create [%s]: rejected parts=%s files=%s",
+                         label,
+                         [sorted(p.keys()) if isinstance(p, dict) else type(p).__name__
+                          for p in (body.get("message") or {}).get("parts") or []],
+                         _wire_files_summary(files))
             if r.status_code == 200:
                 try:
                     payload = json.loads(text)
@@ -6871,7 +7044,13 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                     elif event["type"] == "tool_call":
                         entry = {"tool": event["tool"], "summary": event["summary"],
                                  "tool_call_id": event.get("id") or None,
-                                 "lane": "a", "diff": None, "ok": True, "status": "running"}
+                                 "lane": "a", "diff": None, "ok": True, "status": "running",
+                                 # Keep the exact input (command text, file
+                                 # path, …) so a refresh/import redraws the
+                                 # same command blocks instead of empty ones.
+                                 "input": tool_inputs.get(str(event.get("id") or ""), event.get("input")),
+                                 "command": event.get("command") or "",
+                                 "file_path": event.get("file_path") or ""}
                         result["tools"].append(entry)
                         if event.get("id"):
                             tool_entries[event["id"]] = entry
@@ -12137,13 +12316,6 @@ def api_media_save():
     target = folder / f"{workspace.slug(stem)}-{uuid.uuid4().hex[:6]}{ext}"
     target.write_bytes(blob)
     return jsonify({"ok": True, "path": str(target), "folder": str(folder)})
-
-
-def run_server(port: int = 5000, open_browser: bool = True):
-    """Start the Flask server and optionally open browser."""
-    if open_browser:
-        threading.Timer(1.0, lambda: webbrowser.open(f"http://localhost:{port}")).start()
-    app.run(host="127.0.0.1", port=port, debug=False, threaded=True)
 
 
 def run_server(port: int = 5000, open_browser: bool = True):

@@ -408,9 +408,13 @@ def test_v41_demo_arena_connectors_connect_flow(site):
         row.get_by_role('button', name='Connect').click()
         row.get_by_text('Connected to account').wait_for(timeout=10000)
 
+        # Add MCP is a compact popover now (no presets modal any more).
         page.locator('#addConnectorButton').click()
-        page.get_by_role('heading', name='Official Arena connectors').wait_for()
-        page.get_by_role('heading', name='Ready local MCP servers').wait_for()
+        popover = page.locator('.popover[data-popover="1"]')
+        popover.wait_for()
+        assert 'Official presets' not in popover.inner_text()
+        popover.get_by_text('Add with CLI command').click()
+        page.get_by_role('heading', name='Add with CLI command').wait_for()
         page.keyboard.press('Escape')
         assert not errors
         browser.close()
@@ -618,9 +622,12 @@ def test_v47_resize_layout_and_local_mcp_add(site):
         add = page.locator('.connector-group-row button', has_text='Add').first
         add.wait_for(timeout=10000)
         add.click()
-        page.get_by_role('heading', name='Add MCP server').wait_for(timeout=10000)
-        modal = page.locator('.modal').inner_text()
-        assert 'Playwright' in modal and 'CLI command' in modal and 'JSON' in modal
+        # Add MCP is a compact popover: two ways in, no preset gallery.
+        popover = page.locator('.popover[data-popover="1"]')
+        popover.wait_for(timeout=10000)
+        menu = popover.inner_text()
+        assert 'CLI command' in menu and 'mcp.json' in menu
+        assert 'Official presets' not in menu and 'Playwright' not in menu
         page.keyboard.press('Escape')
         assert not errors
         browser.close()

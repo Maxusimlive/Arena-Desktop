@@ -494,6 +494,14 @@ _VOTE_JS = r"""
       body: JSON.stringify(argList)
     });
     var raw = await res.text();
+    // Diagnostics first: the raw reply is the only evidence of why Arena
+    // rejects a vote, and it exists for a few milliseconds. Keep the
+    // status, the content type and the head of the body in the trace.
+    var ctype = 'none';
+    try { ctype = String(res.headers.get('content-type') || 'none').slice(0, 60); } catch (e) {}
+    trace.push('flight_status=' + res.status + '; flight_ctype=' + ctype +
+               '; flight_len=' + String(raw || '').length +
+               '; flight_head=' + String(raw || '').replace(/\s+/g, ' ').slice(0, 220));
     if (res.status >= 400) {
       throw new Error('HTTP ' + res.status + ': ' + String(raw || '').slice(0, 200));
     }
@@ -541,12 +549,39 @@ _VOTE_JS = r"""
       args.didInspectBothMobileHorizontalResponses = false;
     }
     args.recaptchaV3Token = token || null;
+    // What exactly is being submitted: ids, value and token length. Never
+    // the token itself.
+    trace.push('args=' + JSON.stringify({
+      evaluationSessionId: args.evaluationSessionId || null,
+      messageAId: args.messageAId || null, messageBId: args.messageBId || null,
+      value: args.value || null,
+      didInspectBothMobileHorizontalResponses:
+        args.didInspectBothMobileHorizontalResponses === undefined ? null : !!args.didInspectBothMobileHorizontalResponses,
+      tokenLen: token ? String(token).length : 0, argKeys: Object.keys(args).length
+    }));
+    trace.push('ref_module=' + (window.__arenaServerRefModId || 'none') +
+               '; mod_cands=' + ((window.__arenaVoteModCands || []).slice(0, 12).join(',') || 'none') +
+               '; chunk=' + String(window.__arenaVoteChunkUrl || 'none').slice(-60) +
+               '; install_err=' + String(window.__arenaVoteErr || 'none').slice(0, 80));
     if (typeof window.__arenaVote === 'function') {
       try {
         var res = await window.__arenaVote(args);
+        trace.push('vote_via=page_ref');
         return {res: res};
       } catch (e) {
-        return {error: String(e).slice(0, 300)};
+        // React's flight client raises this when the POST does not come back
+        // as a flight stream (wrong page, redirect, HTML error, stale action).
+        // Replay the very same submission by hand and keep the raw reply:
+        // that both gives the vote a second chance and names the real cause.
+        var msg = String((e && e.message) || e);
+        trace.push('page_ref_err=' + ((e && e.name) || 'Error') + ':' + msg.slice(0, 140));
+        trace.push('vote_via=flight_fetch_after_page_ref_err');
+        try {
+          var dres = await callFlightAction(actionId, [args]);
+          return {res: dres};
+        } catch (fe2) {
+          return {error: 'page_ref:' + msg.slice(0, 140) + '|flight:' + String((fe2 && fe2.message) || fe2).slice(0, 200)};
+        }
       }
     }
     trace.push('vote_via=flight_fetch');
@@ -557,6 +592,14 @@ _VOTE_JS = r"""
       return {error: 'vote_fn_missing' + (window.__arenaVoteErr ? ':' + String(window.__arenaVoteErr).slice(0, 80) : '') + '|' + String(fe).slice(0, 200)};
     }
   }
+  var __arenaVoteSettled = false;
+  setTimeout(function () {
+    if (!__arenaVoteSettled) {
+      __arenaVoteSettled = true;
+      trace.push('vote_watchdog=timed_out');
+      push({ok: false, error: 'vote_timeout', trace: trace});
+    }
+  }, (opts.timeoutMs || 40000));
   (async function () {
     try {
       var out = await attempt(false);
@@ -569,6 +612,8 @@ _VOTE_JS = r"""
         window.__arenaVoteIdFor = null;
         out = await attempt(true);
       }
+      if (__arenaVoteSettled) return;
+      __arenaVoteSettled = true;
       if (out.error) {
         push({ok: false, error: out.error, trace: trace});
         return;
@@ -593,9 +638,13 @@ _VOTE_JS = r"""
         }
       } catch (e) { slim.error = 'shape:' + String(e).slice(0, 100); }
       trace.push('success=' + slim.success);
+      trace.push('reply_keys=' + (res && typeof res === 'object' ? Object.keys(res).slice(0, 12).join(',') : typeof res));
       push({ok: true, result: slim, trace: trace});
     } catch (e) {
-      push({ok: false, error: String(e).slice(0, 200), trace: trace});
+      if (__arenaVoteSettled) return;
+      __arenaVoteSettled = true;
+      trace.push('outer_err=' + ((e && e.name) || 'Error'));
+      push({ok: false, error: String((e && e.message) || e).slice(0, 200), trace: trace});
     }
   })();
   return 1;
@@ -1039,6 +1088,14 @@ class EngineResponse:
 class BrowserEngine:
     def __init__(self):
         self.window = None
+        self.main = None
+        # Set once the arena.ai window is really gone (the person closed it
+        # and the toolkit destroyed it): the engine then rebuilds a fresh
+        # window on the next call instead of talking to a dead one.
+        self._window_closed = False
+        self._window_factory = None
+        self._window_builder = None
+        self._window_lock = threading.Lock()
         self.loaded = False
         self.host = ""
         self.challenge: Optional[str] = None  # None | "recaptcha" | "cloudflare"
@@ -1057,37 +1114,121 @@ class BrowserEngine:
     def attach(self, window, main=None):
         self.window = window
         self.main = main
+        self._window_closed = False
         window.events.loaded += lambda *a: threading.Thread(target=self._after_load, daemon=True).start()
         window.events.closing += self._on_closing
+        window.events.closed += self._on_closed
+
+    def set_window_factory(self, factory) -> None:
+        """How to build a brand new arena.ai window (desktop.py provides it)."""
+        self._window_factory = factory
 
     def ready(self) -> bool:
-        return self.window is not None and self.loaded
+        return self.window is not None and not self._window_closed and self.loaded
+
+    def window_alive(self) -> bool:
+        """Is there a real window to talk to? A hidden one counts as alive."""
+        return self.window is not None and not getattr(self, "_window_closed", False)
+
+    def ensure_window(self) -> bool:
+        """Rebuild the arena.ai window after it was closed or destroyed.
+
+        Closing the verification window used to leave the engine pointing at
+        a window that no longer existed (every later vote, send and cookie
+        read then hung or failed). Re-creating it is cheap: the session
+        cookie is imported again on load.
+        """
+        if self.window_alive():
+            return True
+        factory = getattr(self, "_window_factory", None)
+        if factory is None:
+            return False
+        lock = self._window_lock
+        if lock.locked() and threading.current_thread() is getattr(self, "_window_builder", None):
+            return self.window_alive()
+        with lock:
+            self._window_builder = threading.current_thread()
+            try:
+                if self.window_alive():
+                    return True  # another thread rebuilt it while we waited
+                # Creating a window is a blocking Invoke onto the GUI thread;
+                # every caller here is a request/engine worker, never that one.
+                window = factory()
+                if window is None:
+                    return False
+                self.loaded = False
+                self._imported = False
+                self.challenge = None
+                self.login_open = False
+                self.visible = False
+                self.attach(window, self.main)
+                LOG.info("engine: arena.ai window rebuilt after being closed")
+                return True
+            except Exception:
+                LOG.exception("engine: could not rebuild the arena.ai window")
+                return False
+            finally:
+                self._window_builder = None
 
     def wait_ready(self, timeout: float = 30.0) -> bool:
+        self.ensure_window()
         end = time.time() + timeout
         while time.time() < end and not self.ready():
+            if not self.window_alive():
+                self.ensure_window()
             time.sleep(0.25)
         return self.ready()
 
     def state(self) -> dict:
-        return {"attached": self.window is not None, "ready": self.ready(), "challenge": self.challenge,
+        return {"attached": self.window_alive(), "ready": self.ready(), "challenge": self.challenge,
                 "host": self.host, "login_open": self.login_open, "open": self.visible,
                 "separate_window": getattr(self, "dock", None) is None}
 
     # -- window lifecycle -------------------------------------------------
     def _on_closing(self, *a):
-        # Closing the window only hides it; the engine keeps running.
+        """The person pressed X on the arena.ai window.
+
+        This handler runs on the GUI thread and the GUI thread is the one
+        thread that must never be blocked: every window operation in
+        pywebview/WinForms is a blocking ``Invoke`` onto it, so touching the
+        window from a timer here deadlocked both windows (the app froze and
+        sometimes died with it).  The close is therefore allowed to proceed
+        untouched, and the work happens afterwards on a worker thread.
+        """
         self.close_pane()
-        return False
+        return None
+
+    def _on_closed(self, *a):
+        """The window is gone: forget it so the next call rebuilds one."""
+        self._window_closed = True
+        self.loaded = False
+        self.visible = False
+        self.login_open = False
+        if self.challenge == "recaptcha":
+            self.challenge = None
+        LOG.info("engine: arena.ai window closed; it will be rebuilt on the next call")
 
     def close_pane(self):
-        """The user closed the arena.ai pane: drop any open check or sign-in and hide it."""
+        """The user closed the arena.ai pane: drop any open check or sign-in.
+
+        Runs on the GUI thread while the window is closing, so it only
+        clears state.  Whatever survives the close (a hidden window rather
+        than a destroyed one) is hidden from a worker thread afterwards.
+        """
         if self.challenge == "recaptcha":
             self.challenge = None
         self.login_open = False
-        t = threading.Timer(0.08, self.hide)
-        t.daemon = True
-        t.start()
+        self.visible = False
+        threading.Thread(target=self._after_close_pane, daemon=True).start()
+
+    def _after_close_pane(self):
+        time.sleep(0.35)
+        if self._window_closed:
+            return  # really gone: nothing to hide, ensure_window() rebuilds
+        try:
+            self.hide()
+        except Exception:
+            LOG.exception("engine: could not hide the arena.ai window after close")
 
     def _after_load(self):
         try:
@@ -1118,6 +1259,13 @@ class BrowserEngine:
 
     def _present(self):
         """Show the arena.ai page: as a pane inside the app window when docking works, else over it."""
+        if not self.window_alive():
+            if not self.ensure_window():
+                LOG.warning("engine: no arena.ai window to present")
+                return
+            # A brand new window loads arena.ai on its own; showing it before
+            # that would flash an empty frame.
+            self.wait_ready(20)
         dock = getattr(self, "dock", None)
         if dock is not None and dock.show():
             self.visible = True
@@ -1153,7 +1301,7 @@ class BrowserEngine:
                 pass
 
     def show(self):
-        if self.window:
+        if self.ensure_window():
             self._present()
 
     def hide(self):
@@ -1161,7 +1309,7 @@ class BrowserEngine:
         dock = getattr(self, "dock", None)
         if dock is not None and dock.visible:
             dock.hide()
-        elif self.window:
+        elif self.window_alive():
             try:
                 # Release the always-on-top pin set for human checks so the
                 # hidden window never steals focus again.
@@ -1175,6 +1323,7 @@ class BrowserEngine:
 
     def open_login(self):
         self.login_open = True
+        self.ensure_window()
         self._present()
         if not self.host.endswith("arena.ai"):
             self.window.load_url(contracts.ORIGIN)
@@ -1185,7 +1334,9 @@ class BrowserEngine:
 
     def open_path(self, path: str):
         """Show one arena.ai path in the separate engine window."""
-        if not self.window or not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
+        if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
+            return False
+        if not self.ensure_window():
             return False
         self.loaded = False
         self.window.load_url(contracts.ORIGIN + path)
@@ -1195,16 +1346,21 @@ class BrowserEngine:
     def show_cloudflare(self):
         self.loaded = False
         self.challenge = "cloudflare"
+        if not self.ensure_window():
+            return
         self.window.load_url(contracts.ORIGIN)
         self._present()
 
     def run_script(self, script: str):
         """Evaluate JS inside the arena.ai page; returns its value or None."""
-        if not self.window:
-            return None
+        if not self.window_alive():
+            if not self.ensure_window() or not self.wait_ready(20):
+                return None
         try:
             return self.window.evaluate_js(script)
-        except Exception:
+        except Exception as exc:
+            LOG.info("engine: script failed (%s); window alive=%s",
+                     str(exc)[:80], self.window_alive())
             return None
 
     def page_site_key(self) -> Optional[str]:
@@ -1217,6 +1373,8 @@ class BrowserEngine:
     # -- cookies ----------------------------------------------------------
     def cookies(self) -> Dict[str, str]:
         out: Dict[str, str] = {}
+        if not self.window_alive():
+            return out  # a dead window must never be asked for cookies
         try:
             for jar in self.window.get_cookies() or []:
                 for name, morsel in jar.items():
@@ -1254,7 +1412,7 @@ class BrowserEngine:
         """
         pairs = [p.strip() for p in (cookie_str or "").split(";")
                  if "=" in p and p.strip().startswith(contracts.AUTH_COOKIE_PREFIX)]
-        if not pairs or not self.window:
+        if not pairs or not self.ensure_window():
             return False
         if not self.host.endswith("arena.ai"):
             self.window.load_url(contracts.ORIGIN)
@@ -1330,6 +1488,14 @@ class BrowserEngine:
         the website's chat submit sends — before the fetch runs.  When the
         module is unavailable the request goes out without it, as before.
         """
+        if not self.window_alive():
+            if not self.ensure_window() or not self.wait_ready(25):
+                # Report it the way a failed fetch is reported, so every
+                # caller keeps its usual "status 0 + error" handling.
+                dead: "queue.Queue" = queue.Queue()
+                dead.put(("status", "0|{}"))
+                LOG.warning("engine: request skipped, the arena.ai window is gone")
+                return EngineResponse(self, uuid.uuid4().hex, dead, 5)
         rid = uuid.uuid4().hex
         q: "queue.Queue" = queue.Queue()
         with self._lock:
@@ -1358,7 +1524,7 @@ class BrowserEngine:
         engine navigates to /agent (where it definitely is) and retries once.
         """
         result = {"cx": None, "token_len": 0, "trace": []}
-        if not self.window:
+        if not self.ensure_window():
             result["trace"] = ["no_window"]
             return result
         if self.login_open:
@@ -1427,8 +1593,9 @@ class BrowserEngine:
         leaves the page.
         """
         result: dict = {"ok": False, "result": None, "error": None, "trace": []}
-        if not self.window:
+        if not self.ensure_window():
             result["error"] = "no_window"
+            result["trace"] = ["window_closed_and_not_rebuilt"]
             return result
         if self.login_open:
             result["error"] = "login_open"
@@ -1452,7 +1619,8 @@ class BrowserEngine:
         try:
             opts = json.dumps({"args": args, "v3key": contracts.KEYS["v3"],
                                "moduleId": _VOTE_MODULE_ID, "actionId": _VOTE_ACTION_ID,
-                               "recaptchaAction": _VOTE_RECAPTCHA_ACTION})
+                               "recaptchaAction": _VOTE_RECAPTCHA_ACTION,
+                               "timeoutMs": max(5000, int((timeout - 5) * 1000))})
             self.run_script(_VOTE_JS.replace("__ARENA_OPTS__", opts))
             deadline = time.time() + timeout
             while time.time() < deadline:
@@ -1474,7 +1642,7 @@ class BrowserEngine:
         Used as a fallback when Python's urllib3/OpenSSL cannot reach R2/S3
         directly (e.g. system proxy or TLS inspection differences).
         """
-        if not self.window or self.login_open or not self.wait_ready(20):
+        if self.login_open or not self.wait_ready(20):
             return {"ok": False, "status": 0, "error": "engine_unavailable"}
         b64 = base64.b64encode(data).decode("ascii")
         hdrs = dict(headers or {})
@@ -1519,7 +1687,7 @@ class BrowserEngine:
         "trace": [...]}.
         """
         result: dict = {"ok": False, "error": None, "trace": []}
-        if not self.window:
+        if not self.ensure_window():
             result["error"] = "no_window"
             return result
         if self.login_open:
@@ -1627,7 +1795,7 @@ class BrowserEngine:
         and ("challenge", "recaptcha"|"cloudflare") when the human is needed.
         """
         notify = on_event or (lambda kind, payload: None)
-        if not self.window:
+        if not self.ensure_window():
             return {"ok": False, "stage": "window", "status": None,
                     "error": "The arena.ai window is unavailable."}
         with self._drive_lock:
@@ -1809,7 +1977,7 @@ class BrowserEngine:
     # -- human verification -----------------------------------------------
     def request_human_check(self):
         """Show arena.ai with its reCAPTCHA v2 checkbox; the token lands in self.v2_token."""
-        if not self.window:
+        if not self.ensure_window():
             return
         self.v2_token = None
         self.challenge = "recaptcha"
@@ -1819,6 +1987,8 @@ class BrowserEngine:
 
     def cancel_check(self):
         self.challenge = None
+        if not self.window_alive():
+            return
         try:
             self.window.evaluate_js("(function(){var b=document.getElementById('arena-desktop-check');if(b)b.remove();return 1})()")
         except Exception:

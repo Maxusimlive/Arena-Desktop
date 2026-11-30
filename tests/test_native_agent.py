@@ -444,8 +444,14 @@ def test_history_import_carries_voice_input_to_settled_result():
     assert choice["play_counts"] == [3, 1]
     assert choice["listen_seconds"] == [4.5, 1.0]
 
+    # A pick that is still open on arena.ai is imported as a waiting card:
+    # dropping it used to leave the desktop chat empty while Arena waited.
     pending_only = history_sync.agentic_messages({"messages": [session["messages"][0]]})
-    assert pending_only == []
+    assert len(pending_only) == 1 and pending_only[0]["role"] == "assistant"
+    pending_tool = pending_only[0]["tools"][0]
+    assert pending_tool["tool"] == "add_voice"
+    assert pending_tool["media_choice"]["pending_remote"] is True
+    assert pending_tool["status"] == "running"
 
 
 def _jwt(claims):
@@ -490,3 +496,108 @@ def test_out_url_candidates_start_with_the_chat_events_route():
     assert urls[1] == na.out_url("https://arena.ai", "addr-1")  # legacy fallback
     assert "https://arena.ai/ai-proxy/realtime/v2/sessions/addr-1/out" in urls
     assert len(urls) == len(set(urls))
+
+
+def test_map_chunk_carries_the_tool_command_for_the_card():
+    """The COMMAND box of a tool card must survive the trip through the app.
+
+    Only the display detail was carried before, so both the live card and a
+    reloaded chat showed an empty command shell.
+    """
+    names = {}
+    tool_input = {"command": "git status --porcelain", "cwd": "C:/Projects"}
+    event = na.map_chunk({"type": "tool-input-available", "toolCallId": "b1",
+                          "toolName": "arena__bash", "input": tool_input}, names)[0]
+    assert event["tool"] == "bash"
+    assert event["command"] == "git status --porcelain"
+    assert event["file_path"] == "C:/Projects"
+    assert event["input"] == tool_input
+    assert event["path"] == "git status --porcelain"  # unchanged display detail
+
+    read_event = na.map_chunk({"type": "tool-input-available", "toolCallId": "r1",
+                               "toolName": "read_file",
+                               "input": {"path": "arena/engine.py"}}, names)[0]
+    assert read_event["file_path"] == "arena/engine.py"
+    assert read_event["command"] == ""  # a path belongs in PATH, not COMMAND
+
+    command, path = na.tool_command_and_path({"query": "arena desktop"})
+    assert command == "arena desktop" and path == ""
+    assert na.tool_command_and_path(None) == ("", "")
+
+
+def test_history_import_keeps_every_tool_command():
+    """A refresh/import must redraw the same cards, not empty shells."""
+    from arena import history_sync
+
+    session = {"messages": [
+        {"role": "user", "createdAt": "2026-01-01T00:00:00Z",
+         "parts": [{"type": "text", "text": "Проверь репозиторий"}]},
+        {"role": "assistant", "createdAt": "2026-01-01T00:00:01Z", "parts": [
+            {"type": "tool-bash", "toolCallId": "b1", "toolName": "arena__bash",
+             "input": {"command": "git status --porcelain"}, "state": "call"},
+            {"type": "tool-read_file", "toolCallId": "r1", "toolName": "arena__read_file",
+             "input": {"path": "arena/engine.py"}, "state": "call"},
+        ]},
+        {"role": "user", "createdAt": "2026-01-01T00:00:02Z", "parts": [
+            {"type": "data-tool-results", "data": [
+                {"toolCallId": "b1", "tool": "bash", "output": {"stdout": " M arena/engine.py"}},
+                {"toolCallId": "r1", "tool": "read_file", "output": {"text": "class BrowserEngine:"}},
+            ]},
+        ]},
+        {"role": "assistant", "createdAt": "2026-01-01T00:00:03Z",
+         "parts": [{"type": "text", "text": "Готово"}]},
+    ]}
+    messages = history_sync.agentic_messages(session)
+    assert [m["role"] for m in messages] == ["user", "assistant", "assistant"]
+    tools = messages[1]["tools"]
+    assert [(t["tool"], t["command"], t["file_path"], t["status"]) for t in tools] == [
+        ("bash", "git status --porcelain", "", "ok"),
+        ("read_file", "", "arena/engine.py", "ok"),
+    ]
+    assert tools[0]["input"] == {"command": "git status --porcelain"}
+    assert "M arena/engine.py" in tools[0]["output"]
+    assert "class BrowserEngine" in tools[1]["output"]
+    # The card the UI builds from a saved entry reads command/path.
+    assert messages[1]["text"] == "" and messages[2]["text"] == "Готово"
+
+
+def test_history_merge_does_not_duplicate_the_tail_after_a_refresh():
+    """The field bug: the last turns appeared twice after a refresh.
+
+    The imported copy of a tool-only turn has no desktop-only details, so an
+    exact-prefix merge failed and the whole remote tail was appended again.
+    """
+    from arena import history_sync
+
+    bash_tool = {"tool": "bash", "tool_call_id": "b1", "summary": "ls",
+                 "command": "ls", "status": "ok", "ok": True}
+    local = [
+        {"role": "user", "text": "Сделай"},
+        {"role": "assistant", "text": "", "text_b": "", "names": {"a": "Agent", "b": None},
+         "tools": [dict(bash_tool)]},
+        {"role": "assistant", "text": "Готово", "text_b": "", "names": {"a": "Agent", "b": None}},
+    ]
+    remote = [
+        {"role": "user", "text": "Сделай"},
+        # The same turn as imported from the snapshot: no output, other keys.
+        {"role": "assistant", "text": "", "text_b": "", "names": {"a": None, "b": None},
+         "tools": [{"tool": "bash", "tool_call_id": "b1", "summary": "ls",
+                    "command": "ls", "status": "ok", "ok": True, "name": "bash"}]},
+        {"role": "assistant", "text": "Готово", "text_b": "", "names": {"a": None, "b": None}},
+        {"role": "user", "text": "А теперь фото"},
+        {"role": "assistant", "text": "", "text_b": "", "names": {"a": "Agent", "b": None},
+         "tools": [{"tool": "generate_image", "status": "running", "media_choice": {
+             "status": "awaiting_user_response", "candidates": [{"index": 0}, {"index": 1}]}}]},
+    ]
+    merged, added = history_sync.merge_messages(local, remote)
+    assert added == 2 and len(merged) == 5
+    assert [m["text"] for m in merged] == ["Сделай", "", "Готово", "А теперь фото", ""]
+    # The local card kept its own details; nothing was appended twice.
+    assert merged[1]["tools"] == [dict(bash_tool)]
+    assert merged[1]["names"] == {"a": "Agent", "b": None}
+    assert merged[2]["names"] == {"a": "Agent", "b": None}
+    assert merged[-1]["tools"][0]["media_choice"]["status"] == "awaiting_user_response"
+
+    # The same transcript twice in a row changes nothing.
+    again, added_again = history_sync.merge_messages(merged, remote)
+    assert added_again == 0 and len(again) == len(merged)

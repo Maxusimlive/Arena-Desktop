@@ -10,6 +10,7 @@ HTTPS requests against the /ai-proxy data plane (PAT bearer auth).
 """
 
 import base64
+import copy
 import json
 import logging
 import os
@@ -786,6 +787,37 @@ def _short(value, limit=4000) -> str:
     return value[:limit]
 
 
+def tool_command_and_path(tool_input) -> tuple:
+    """(command, path) as the tool card shows them, from one tool input.
+
+    The live card and the imported card must fill the same boxes: COMMAND
+    gets a shell command, PATH a file, otherwise both stay empty and the
+    card renders as a bare header.
+    """
+    if not isinstance(tool_input, dict):
+        return "", ""
+    command = ""
+    for key in ("command", "cmd", "script", "code"):
+        value = tool_input.get(key)
+        if isinstance(value, str) and value.strip():
+            command = value.strip()
+            break
+    path = ""
+    for key in ("path", "file_path", "filepath", "file", "filename", "cwd",
+                "notebook_path", "target_file"):
+        value = tool_input.get(key)
+        if isinstance(value, str) and value.strip():
+            path = value.strip()
+            break
+    if not command:
+        for key in ("url", "query", "q", "pattern", "prompt", "text", "content"):
+            value = tool_input.get(key)
+            if isinstance(value, str) and value.strip():
+                command = value.strip()
+                break
+    return command[:4000], path[:1000]
+
+
 def map_chunk(chunk, tool_names: dict, tool_inputs: dict = None) -> list:
     """Map one AI SDK UIMessageChunk to this app's chat SSE events (lane 'a')."""
     if not isinstance(chunk, dict):
@@ -825,10 +857,15 @@ def map_chunk(chunk, tool_names: dict, tool_inputs: dict = None) -> list:
             detail = str(tool_input.get("url") or detail)
         elif name in ("grep", "glob") and isinstance(tool_input, dict):
             detail = str(tool_input.get("pattern") or tool_input.get("query") or detail)
+        command, path = tool_command_and_path(tool_input)
         return [{
             "type": "tool_call", "id": call_id, "tool": name, "name": title,
             "model": "a", "title": title, "summary": title, "rel": title,
             "path": detail, "inside": False, "status": "running",
+            # The card's COMMAND/PATH boxes and the saved transcript entry:
+            # without the input, a reload can only draw an empty shell.
+            "command": command, "file_path": path,
+            "input": copy.deepcopy(tool_input) if isinstance(tool_input, dict) else None,
         }]
     if kind in ("tool-output-available", "tool-output-error"):
         call_id = str(chunk.get("toolCallId") or "")

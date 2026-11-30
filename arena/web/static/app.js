@@ -559,8 +559,24 @@
       void window.__arenaDump('Ctrl+Alt+D');
     }
   }, true);
+  const failedResources = new Set();
   window.addEventListener('error', (e) => {
-    DIAG.error('JS error', `${e?.message || ''} @ ${e?.filename || ''}:${e?.lineno || ''}`);
+    // A capture-phase error event is also how a failed <img>/<script>/<audio>
+    // load arrives, and it carries no message: those flooded the log with
+    // hundreds of empty "JS error  @ :" lines and hid the real ones.
+    const target = e?.target;
+    if (target && target !== window && target.tagName) {
+      const src = String(target.currentSrc || target.src || target.href || '');
+      const key = `${target.tagName}:${src}`;
+      if (failedResources.has(key)) return;
+      failedResources.add(key);
+      DIAG.error('Resource failed', `${target.tagName} ${src.slice(0, 160) || '(no url)'}`);
+      return;
+    }
+    const message = String(e?.message || '');
+    const where = `${e?.filename || ''}:${e?.lineno || ''}:${e?.colno || ''}`;
+    if (!message && where === '::') return;
+    DIAG.error('JS error', `${message || '(no message)'} @ ${where}`);
   }, true);
   window.addEventListener('unhandledrejection', (e) => {
     DIAG.error('JS rejection', String(e?.reason?.message || e?.reason || ''));
@@ -2742,6 +2758,9 @@ You can start with a more structured option: one script, short captions, and a c
       candidates,
       selectedIndex,
       selectionMethod: textValue(raw.selection_method ?? raw.selectionMethod ?? ''),
+      // Imported from arena.ai while the pick is still open there: the app has
+      // no live broker for it, so the card must not offer dead buttons.
+      pendingRemote: Boolean(raw.pending_remote ?? raw.pendingRemote ?? false),
       attribution: kind === 'image' ? [...attributionByIndex.values()] : []
     };
   }
@@ -2764,6 +2783,7 @@ You can start with a more structured option: one script, short captions, and a c
     // A completed stream event can be keyed only by tool-call id; preserve
     // the broker id already shown in the waiting card whenever possible.
     merged.id = existing.id || incoming.id;
+    merged.pendingRemote = Boolean(existing.pendingRemote) && !incoming.id;
     merged.chatId = existing.chatId || incoming.chatId;
     merged.toolCallId = existing.toolCallId || incoming.toolCallId;
     if (!incoming.candidates?.length) merged.candidates = existing.candidates;
@@ -5874,7 +5894,12 @@ You can start with a more structured option: one script, short captions, and a c
       footer.append(skip, el('span', { class: 'media-choice-note', text: `Skip uses the first ${noun}, like Arena does when no choice is made.` }));
       body.appendChild(footer);
     } else if (pending && !choice.id) {
-      body.appendChild(el('p', { class: 'media-choice-note', text: 'This saved choice is no longer waiting in the app.' }));
+      body.appendChild(el('p', {
+        class: 'media-choice-note',
+        text: choice.pendingRemote
+          ? `Arena Agent is waiting for this choice on arena.ai. Open the Arena window to pick one — the app will show the result after a refresh.`
+          : 'This saved choice is no longer waiting in the app.'
+      }));
     } else if (!isVoice && (completed || submitting) && !choice.candidates.some((candidate) => candidate.model_name || candidate.is_private)) {
       body.appendChild(el('p', { class: 'media-choice-note', text: 'Waiting for Arena to reveal the models for both images…' }));
     }
@@ -9150,14 +9175,40 @@ You can start with a more structured option: one script, short captions, and a c
 
   function positionPopover(popover, trigger, placement = 'auto') {
     if (!popover || !trigger) return;
+    // A trigger that has been re-rendered out of the document reports an
+    // all-zero rectangle, which used to park the menu in the top-left corner
+    // of the window ("the popover appears in the wrong place"). Close instead.
+    if (!trigger.isConnected) {
+      if (activePopover && activePopover.trigger === trigger) closePopover(false);
+      return;
+    }
     popover.style.visibility = 'hidden';
-    popover.style.left = '8px';
-    popover.style.top = '8px';
+    popover.style.left = '0px';
+    popover.style.top = '0px';
     const triggerRect = trigger.getBoundingClientRect();
-    const width = popover.offsetWidth || 320;
-    const height = popover.offsetHeight || 280;
+    if (!triggerRect.width && !triggerRect.height && !triggerRect.top && !triggerRect.left) {
+      if (activePopover && activePopover.trigger === trigger) closePopover(false);
+      return;
+    }
     const margin = 8;
-    const left = clamp(triggerRect.left, margin, window.innerWidth - width - margin);
+    // Measure with a known width: before the first layout offsetWidth is 0,
+    // which used to drop the menu in a corner of the window.
+    let width = popover.offsetWidth;
+    if (!width) {
+      const cssWidth = parseFloat(getComputedStyle(popover).width);
+      width = Number.isFinite(cssWidth) && cssWidth > 0
+        ? cssWidth
+        : Math.min(popover.classList.contains('popover-wide') ? 382 : 326, window.innerWidth - 20);
+      popover.style.width = `${width}px`;
+    }
+    const height = popover.offsetHeight || Math.min(470, window.innerHeight - 22);
+    // Anchor to the trigger's left edge, but flip to its right edge when the
+    // menu would not fit on the right (settings headers, docked panels).
+    let left = triggerRect.left;
+    if (left + width > window.innerWidth - margin && triggerRect.right - width >= margin) {
+      left = triggerRect.right - width;
+    }
+    left = clamp(left, margin, Math.max(margin, window.innerWidth - width - margin));
     const below = window.innerHeight - triggerRect.bottom - margin;
     const above = triggerRect.top - margin;
     let top;
@@ -9166,14 +9217,14 @@ You can start with a more structured option: one script, short captions, and a c
     } else if (placement === 'below') {
       top = triggerRect.bottom + 7;
       if (top + height > window.innerHeight - margin) top = Math.max(margin, window.innerHeight - height - margin);
-    } else if (below < Math.min(height, 280) && above > below) {
+    } else if (below < Math.min(height, 240) && above > below) {
       top = Math.max(margin, triggerRect.top - height - 7);
     } else {
       top = triggerRect.bottom + 7;
       if (top + height > window.innerHeight - margin) top = Math.max(margin, window.innerHeight - height - margin);
     }
-    popover.style.left = `${left}px`;
-    popover.style.top = `${top}px`;
+    popover.style.left = `${Math.round(left)}px`;
+    popover.style.top = `${Math.round(top)}px`;
     popover.style.visibility = 'visible';
   }
 
@@ -9183,6 +9234,7 @@ You can start with a more structured option: one script, short captions, and a c
     activePopover = null;
     document.removeEventListener('pointerdown', reference.onOutside, true);
     document.removeEventListener('keydown', reference.onKey, true);
+    document.removeEventListener('scroll', reference.onScroll, true);
     try { reference.resizeObserver?.disconnect(); } catch { /* noop */ }
     reference.trigger?.setAttribute('aria-expanded', 'false');
     reference.node?.remove();
@@ -9214,6 +9266,9 @@ You can start with a more structured option: one script, short captions, and a c
     }
     if (content) append(node, content);
     els.popoverRoot.replaceChildren(node);
+    // Raised from inside the Settings window (or any other modal), the menu
+    // has to stack above the modal backdrop instead of hiding behind it.
+    if (trigger.closest?.('.modal-backdrop')) node.classList.add('popover-over-modal');
     trigger.setAttribute('aria-expanded', 'true');
 
     let outsideTarget = null;
@@ -9249,8 +9304,14 @@ You can start with a more structured option: one script, short captions, and a c
         options[options.length - 1].focus();
       }
     };
+    const onScroll = (event) => {
+      if (!activePopover || activePopover.node !== node) return;
+      if (node.contains(event.target)) return;
+      closePopover(false);
+    };
     document.addEventListener('pointerdown', onOutside, true);
     document.addEventListener('keydown', onKey, true);
+    document.addEventListener('scroll', onScroll, true);
     // Async content (connectors, gateway status) grows the popover after
     // the first layout: keep it anchored to the trigger so an upward
     // popover grows upward instead of spilling over the composer.
@@ -9261,8 +9322,11 @@ You can start with a more structured option: one script, short captions, and a c
       });
       resizeObserver.observe(node);
     }
-    activePopover = { node, trigger, onOutside, onKey, onClose, resizeObserver };
+    activePopover = { node, trigger, onOutside, onKey, onScroll, onClose, resizeObserver };
     positionPopover(node, trigger, placement);
+    window.requestAnimationFrame(() => {
+      if (activePopover && activePopover.node === node) positionPopover(node, trigger, placement);
+    });
     window.requestAnimationFrame(() => {
       if (!activePopover || activePopover.node !== node) return;
       const preferred = initialFocus && initialFocus.isConnected ? initialFocus : node.querySelector('[data-popover-autofocus]')
@@ -12421,12 +12485,10 @@ You can start with a more structured option: one script, short captions, and a c
         el('div', { class: 'claude-connectors-top-actions' },
           el('button', {
             class: 'button button-small button-quiet', type: 'button',
-            onclick: () => { void openConnectorConfigAction(); }
+            // Opens the file and says so: the header already sits inside the
+            // Settings window, so no second modal is stacked on top of it.
+            onclick: () => { void openConnectorConfig(); }
           }, iconEl('file'), el('span', { text: 'Edit mcp.json' })),
-          el('button', {
-            class: 'button button-small button-quiet', type: 'button',
-            onclick: () => { openPresetsConnectorModal(); }
-          }, iconEl('grid-plus'), el('span', { text: 'Official presets' })),
           el('button', {
             class: 'button button-small button-primary', type: 'button',
             onclick: (event) => { openAddMcpPopover(event.currentTarget); }
@@ -14239,6 +14301,15 @@ You can start with a more structured option: one script, short captions, and a c
     });
   }
 
+  async function openMcpJsonEditor() {
+    // One shared action for "Edit mcp.json": open the file in the system
+    // editor and show what to do next. (The settings header button used to
+    // call a name that no longer existed, so it silently did nothing.)
+    const path = await openConnectorConfig({ silent: true });
+    if (path) openConnectorJsonOpenedModal(path);
+    return path;
+  }
+
   function openAddMcpPopover(trigger) {
     // The old "Add MCP server" modal is gone: Add MCP is a compact popover
     // in the very same style as the composer "+" menu.
@@ -14257,138 +14328,10 @@ You can start with a more structured option: one script, short captions, and a c
       desc: 'Opens ~/.arena-personal/mcp.json in the system editor; add mcpServers and save',
       icon: 'braces',
       iconRight: true,
-      onClick: () => {
-        closePopover();
-        void (async () => {
-          const path = await openConnectorConfig({ silent: true });
-          if (path) openConnectorJsonOpenedModal(path);
-        })();
-      }
+      onClick: () => { closePopover(); void openMcpJsonEditor(); }
     }));
     content.appendChild(list);
     openPopover(trigger, { title: 'Add MCP', menu: true, role: 'listbox', content });
-  }
-
-  function openPresetsConnectorModal() {
-    const wrap = el('div', { class: 'mcp-modern-body' });
-    const render = () => {
-      clear(wrap);
-      wrap.appendChild(el('p', { class: 'mcp-modern-copy', text: 'Ready-made local MCP servers. Arena Desktop writes them into mcp.json and starts them for the local Agent.' }));
-      const grid = el('div', { class: 'connector-preset-grid' });
-      const presets = connectorPresetsList();
-      if (!presets.length) {
-        grid.appendChild(el('div', { class: 'connector-empty', text: state.connectorsLoading ? "Loading MCP list…" : (state.connectorsError || "MCP preset list not available.") }));
-      }
-      presets.forEach((preset) => {
-        const installed = Boolean(preset.installed || connectorServersList().some((server) => server.preset_id === preset.id || server.name === preset.id));
-        const docs = safeUrl(preset.docs || '');
-        const main = el('div', { class: 'connector-preset-main' },
-          el('div', { class: 'connector-preset-title', text: `${preset.name}${preset.vendor ? ` · ${preset.vendor}` : ''}` }),
-          el('p', { class: 'connector-preset-desc', text: preset.description || '' }),
-          preset.requirements ? el('p', { class: 'connector-preset-desc', text: `Required: ${preset.requirements}` }) : null,
-          docs ? el('a', { href: docs, target: '_blank', rel: 'noopener noreferrer', text: "Documentation" }) : null
-        );
-        const button = el('button', {
-          class: 'button button-small', type: 'button', disabled: installed,
-          onclick: () => openPresetConnectorModal(preset)
-        }, el('span', { text: installed ? "Added" : "Connect" }));
-        grid.appendChild(el('div', { class: `connector-preset${installed ? ' is-configured' : ''}` }, main, button));
-      });
-      wrap.appendChild(grid);
-      if (state.connectors?.config_path) {
-        wrap.appendChild(el('p', { class: 'mcp-modern-path', text: `Configuration file: ${state.connectors.config_path}` }));
-      }
-      wrap.appendChild(el('div', { class: 'setting-actions' },
-        el('button', {
-          class: 'button button-small button-quiet', type: 'button',
-          onclick: async () => { await loadConnectors({ reload: true }); render(); toast("MCP configuration reloaded.", 'success'); }
-        }, iconEl('refresh'), el('span', { text: "Reload mcp.json" }))
-      ));
-    };
-    addConnectorModalRender = render;
-    render();
-    mountModal({
-      title: 'Ready local MCP servers',
-      subtitle: 'Official presets installed into your mcp.json',
-      size: 'large',
-      className: 'modal-mcp-modern',
-      content: wrap,
-      actions: [{ label: 'Close', variant: 'primary', autofocus: true }]
-    });
-    if (!state.connectors) void loadConnectors({ silent: true }).then(render);
-  }
-
-  function connectorFieldInput(field) {
-    const type = String(field?.type || 'text');
-    if (type === 'checkbox') {
-      return el('input', { type: 'checkbox', checked: field.default !== false });
-    }
-    return el('input', {
-      class: `input${type === 'password' || field.key === 'path' ? ' mono' : ''}`,
-      type: type === 'password' ? 'password' : 'text',
-      value: field.default ?? '',
-      autocomplete: type === 'password' ? 'new-password' : 'off',
-      spellcheck: 'false'
-    });
-  }
-
-  function openPresetConnectorModal(preset) {
-    const Fields = Array.isArray(preset.Fields) ? preset.Fields : (Array.isArray(preset.fields) ? preset.fields : []);
-    const refs = {};
-    const wrap = el('div', { class: 'mcp-modern-body' },
-      el('p', { class: 'mcp-modern-copy', text: preset.description || '' }),
-      preset.requirements ? el('div', { class: 'mcp-modern-warn' }, iconEl('info'), el('span', { text: `Before connecting, the following must be installed: ${preset.requirements}. Arena Desktop does not install Node.js, uv, or Docker automatically.` })) : null
-    );
-    Fields.forEach((field) => {
-      const input = connectorFieldInput(field);
-      refs[field.key] = { field, input };
-      const id = `connector-field-${preset.id}-${field.key}`;
-      input.id = id;
-      if (field.type === 'checkbox') {
-        wrap.appendChild(el('label', { class: 'field-label', for: id }, input, el('span', { text: ` ${field.label || field.key}` })));
-      } else {
-        wrap.append(
-          el('label', { class: 'field-label', for: id, text: field.label || field.key }),
-          input,
-          field.help ? el('p', { class: 'field-help', text: field.help }) : null
-        );
-      }
-    });
-    if (preset.id === 'github') {
-      wrap.appendChild(el('div', { class: 'note-box is-warning' }, iconEl('lock'), el('span', {
-        text: "If you insert the token here, it will be saved locally in ~/.arena-personal/mcp.json in plain text. It is safer to leave the field blank and set the system variable GITHUB_PERSONAL_ACCESS_TOKEN."
-      })));
-    }
-    const connectNow = el('input', { type: 'checkbox', checked: true, id: `connector-connect-${preset.id}` });
-    wrap.appendChild(el('label', { class: 'field-label', for: connectNow.id }, connectNow, el('span', { text: " Connect and check immediately" })));
-    mountModal({
-      title: preset.name,
-      subtitle: preset.vendor ? `Ready local MCP · ${preset.vendor}` : "Ready local MCP",
-      size: 'medium',
-      className: 'modal-mcp-modern',
-      content: wrap,
-      actions: [
-        { label: "Cancel", variant: 'quiet' },
-        {
-          label: "Add", variant: 'primary', icon: 'plug', autofocus: !Fields.length,
-          onClick: async () => {
-            const values = {};
-            for (const [key, ref] of Object.entries(refs)) {
-              const value = ref.field.type === 'checkbox' ? Boolean(ref.input.checked) : String(ref.input.value || '').trim();
-              if (ref.field.required && !value) throw new ApiError(`Fill in the field "${ref.field.label || key}».`);
-              values[key] = value;
-            }
-            const payload = await API.installConnectorPreset(preset.id, values, Boolean(connectNow.checked));
-            applyConnectorsPayload(payload);
-            setWorkspacePanelOpen(true, { focusConnectors: true, load: false });
-            const server = payload?.server;
-            if (connectNow.checked && server?.status === 'error') toast(server.error || "Server added, but did not start.", 'warning', preset.name);
-            else if (connectNow.checked) toast(`Connector ${preset.name} connected.`, 'success');
-            else toast(`Connector ${preset.name} added. Click 'Connect' when you are ready.`, 'success');
-          }
-        }
-      ]
-    });
   }
 
   function openCliConnectorModal() {

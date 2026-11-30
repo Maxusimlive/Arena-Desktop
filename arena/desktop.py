@@ -505,9 +505,19 @@ def main():
                                      min_size=(860, 600), background_color="#242422", text_select=True,
                                      js_api=bridge, hidden=background)
     bridge._window = main_win
-    engine_win = webview.create_window("arena.ai - Arena Desktop", contracts.ORIGIN, width=1000, height=760, x=120, y=120,
-                                       hidden=True, background_color="#242422", js_api=ENGINE.bridge())
-    ENGINE.attach(engine_win, main_win)
+    def create_engine_window():
+        """One arena.ai window, at startup and again after the user closes it.
+
+        The verification window is allowed to die: the engine rebuilds it on
+        the next call, which is what keeps the app from freezing or losing
+        votes, sends and cookie reads after the window is closed.
+        """
+        return webview.create_window("arena.ai - Arena Desktop", contracts.ORIGIN, width=1000, height=760,
+                                     x=120, y=120, hidden=True, background_color="#242422",
+                                     js_api=ENGINE.bridge())
+
+    ENGINE.set_window_factory(create_engine_window)
+    ENGINE.attach(create_engine_window(), main_win)
     # Keep the Arena WebView as a genuine top-level window. Login, OAuth and
     # human checks need a separate window rather than a reparented child view.
     ENGINE.dock = None

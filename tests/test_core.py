@@ -4193,3 +4193,99 @@ def test_native_input_only_question_does_not_wait_for_end_of_open_stream(web, mo
         assert appends
     finally:
         closed.set()
+
+
+def test_engine_close_does_not_block_the_gui_thread_and_rebuilds():
+    """Closing the arena.ai window must never freeze the app.
+
+    The old handler cancelled the close and hid the window from a timer:
+    both operations are blocking calls onto the GUI thread, which was the
+    one thread waiting for the handler to return. The window is now allowed
+    to die and the engine rebuilds one on the next call.
+    """
+    class FakeEvent:
+        def __init__(self):
+            self.handlers = []
+
+        def __iadd__(self, handler):
+            self.handlers.append(handler)
+            return self
+
+    class Events:
+        def __init__(self):
+            self.loaded = FakeEvent()
+            self.closing = FakeEvent()
+            self.closed = FakeEvent()
+
+    class FakeWin:
+        def __init__(self):
+            self.events = Events()
+            self.hidden = False
+            self.on_top = False
+
+        def hide(self):
+            self.hidden = True
+
+        def show(self):
+            self.hidden = False
+
+        def restore(self):
+            pass
+
+        def resize(self, *a):
+            pass
+
+        def move(self, *a):
+            pass
+
+    eng = BrowserEngine()
+    first = FakeWin()
+    built = []
+
+    def factory():
+        win = FakeWin()
+        built.append(win)
+        return win
+
+    eng.set_window_factory(factory)
+    eng.attach(first, None)
+    assert eng.window_alive()
+
+    # The close is allowed to proceed: returning False is what cancelled it
+    # and deadlocked the GUI thread.
+    assert eng._on_closing() is None
+    assert eng._after_close_pane is not None  # hiding happens off-thread
+
+    eng._on_closed()
+    assert not eng.window_alive() and not eng.loaded
+
+    # The next call rebuilds a window instead of talking to a dead one.
+    assert eng.ensure_window() and eng.window is built[0]
+    assert eng.window_alive()
+
+
+def test_save_chat_survives_a_locked_chat_file(web, monkeypatch):
+    """Windows lets antivirus/indexers hold chat.json: the save must retry.
+
+    The field log showed `PermissionError: [WinError 5] chat.json.tmp ->
+    chat.json`, which lost the whole turn.
+    """
+    import os
+
+    appmod, c, *_ = web
+    chat_id = "55555555-5555-4555-8555-555555555556"
+    calls = {"n": 0}
+    real_replace = os.replace
+
+    def flaky_replace(src, dst):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise PermissionError(13, "Access is denied")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(appmod.os, "replace", flaky_replace)
+    appmod._save_chat(chat_id, title="Locked", messages=[{"role": "user", "text": "Привет"}])
+    saved = appmod._load_chat(chat_id)
+    assert saved and saved["messages"][0]["text"] == "Привет"
+    assert calls["n"] >= 2
+    assert not (appmod.CHATS_DIR / chat_id / "chat.json.tmp").exists()

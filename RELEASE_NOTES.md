@@ -1,3 +1,16 @@
+## Arena Desktop v6.1.0
+
+### New in 6.1.0
+
+- **Add MCP is a popover, not a modal.** The old "Add MCP server" window is gone: `Add MCP` now opens the same compact dropdown as the composer `+` menu with `Add with CLI command` and `Add with mcp.json`; both child dialogs (and the preset installer) are redesigned in the modern `#20201e` dark style with numbered steps, mono path boxes and clean field groups. Official presets moved to their own `Official presets` button in Settings → Connectors.
+- **Photos send again.** Image-only messages (no text) are accepted end to end; Agent uploads that hit Arena's content-addressed dedupe (`alreadyExists`, no PUT URL) now succeed instead of erroring; when Python's HTTP stack cannot reach Arena storage, the same presigned PUT is retried through the arena.ai WebView2 window; native Agent file parts normalise absolute `https://arena.ai/…` CAS URLs to the relative form the website sends.
+- **Battle voting works again.** Three compounding bugs fixed: unrevealed Battle replies no longer persist an "Arena model" placeholder (the UI read it as "already revealed" and hid the vote bar), a fresh reveal overwrites stale placeholder names on every pair of the session, and the injected vote probe now discovers the Turbopack module that exports `createServerReference` from the live chunks (with a Next.js Server-Action `Next-Action` flight-POST fallback) instead of trusting one hard-coded module id that Arena rotates on redeploy. The same discovery now backs the cx module and the archive action.
+- **Model reveal after picking an Agent image.** Attribution is parsed from both snake_case and camelCase Arena shapes, reveal chunks match by `requestNodeId` as well as tool-call id, and when the stream carries no reveal chunk the app backfills it from the session snapshot (`GET /api/chat/:id`) and pushes the updated card live. The image/voice choice card is redesigned: modern dark surface, status chip, per-option model chips with reveal-pending state.
+- **Tool cards show real durations and separate COMMAND / STDOUT.** A finished tool result no longer overwrites the recorded command: cards keep the input box (`COMMAND`, `FILE`, `EDIT`, `QUERY`, `URL`…) and a separate `STDOUT`/`OUTPUT` box, with the execution time (`228ms`) right of the green ✓ and a red `exit N` badge on failures. Durations are taken from the backend when present and measured client-side otherwise.
+- **Agent tools are no longer "all bash".** Connector/Gateway/MCP calls executed through bash are titled by the connector tool (plug icon), and read/write/edit/search/web/image/voice/plan/sub-agent calls get their own names and icons in both the native Arena Agent stream and local Agent loop; the POSIX shell now prefers bash so distro profiles stop polluting stderr.
+
+Arena Desktop is an unofficial MIT-licensed fork; Arena controls model availability, quotas and the behaviour of its online services.
+
 ## Arena Desktop v6.0.0
 
 Major release rolling up everything since 5.0 (full changelog below). Arena Desktop is an unofficial MIT-licensed fork; Arena controls model availability, quotas and the behaviour of its online services.

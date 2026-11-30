@@ -14,3 +14,6 @@ data/
 
 # release binary rides along for one-command gh release, never committed
 Arena-Desktop.exe
+
+# local test virtualenv
+.venv/

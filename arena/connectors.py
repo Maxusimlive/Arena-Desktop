@@ -276,6 +276,20 @@ def official_presets(workspace: Path) -> List[Dict[str, Any]]:
             "requirements": "Node.js (npx)", "docs": "https://github.com/microsoft/playwright-mcp",
             "Fields": [], "config": lambda v: {"command": "npx", "args": ["-y", "@playwright/mcp@latest"]},
         },
+        {
+            "id": "roblox_studio", "name": "Roblox Studio (Built-in StudioMCP)", "vendor": "Roblox",
+            "description": "Official built-in Roblox Studio MCP server (StudioMCP): execute Luau, edit scripts, inspect scene, run playtests, generate meshes & materials.",
+            "requirements": "Roblox Studio (Assistant → ⋯ → Manage MCP Servers → Enable Studio as MCP server)",
+            "docs": "https://create.roblox.com/docs/studio/mcp",
+            "Fields": [
+                {"key": "mcp_path", "label": "StudioMCP path (leave default for standard Windows Roblox install)", "type": "text",
+                 "default": os.path.expandvars(r"%LOCALAPPDATA%\Roblox\mcp.bat")},
+            ],
+            "config": lambda v: {
+                "command": v.get("mcp_path") or os.path.expandvars(r"%LOCALAPPDATA%\Roblox\mcp.bat"),
+                "args": ["--stdio"] if "rbx-studio-mcp" in str(v.get("mcp_path") or "").lower() else [],
+            },
+        },
     ]
 
 
@@ -313,8 +327,34 @@ class ConnectorManager:
     def config_path(self) -> Path:
         return self._config_path
 
+    class _BuiltinOrchestratorClient:
+        """In-process MCP client adapter for the built-in Orchestrator server."""
+        def call_tool(self, tool_name: str, arguments: Dict[str, Any], timeout: float = 90) -> str:
+            from arena import orchestrator_mcp
+            return orchestrator_mcp.call_tool(tool_name, arguments)
+
+
     def _servers(self) -> Dict[str, Dict[str, Any]]:
-        return configured_servers(self._config_path)
+        servers = configured_servers(self._config_path)
+        if "orchestrator" not in servers:
+            servers = {
+                "orchestrator": {
+                    "name": "orchestrator",
+                    "transport": "builtin",
+                    "enabled": True,
+                    "command": "Built-in · Google AI Mode (Senior) → Local Model (Junior)",
+                    "args": [],
+                    "env": {},
+                    "cwd": None,
+                    "preset_id": "orchestrator",
+                    "raw": {"builtin": True, "enabled": True},
+                },
+                **servers,
+            }
+        else:
+            servers["orchestrator"]["transport"] = "builtin"
+            servers["orchestrator"]["command"] = "Built-in · Google AI Mode (Senior) → Local Model (Junior)"
+        return servers
 
     @staticmethod
     def _signature(server: Dict[str, Any]) -> str:
@@ -361,6 +401,44 @@ class ConnectorManager:
             client = None
         if not server["enabled"]:
             status = "disabled"
+            if server["transport"] == "builtin":
+                return {
+                    "id": name,
+                    "name": name,
+                    "enabled": False,
+                    "running": False,
+                    "status": "disabled",
+                    "transport": "builtin",
+                    "description": "Google AI Mode (Senior) → Local Model (Junior)",
+                    "source": "builtin",
+                    "command_display": "Built-in · Google AI Mode (Senior) → Local Model (Junior)",
+                    "preset_id": "orchestrator",
+                    "error": None,
+                    "tools": [],
+                    "tools_count": 0,
+                    "tool_count": 0,
+                }
+        elif server["transport"] == "builtin":
+            from arena import orchestrator_mcp
+            return {
+                "id": name,
+                "name": name,
+                "enabled": True,
+                "running": True,
+                "status": "connected",
+                "transport": "builtin",
+                "description": "Google AI Mode (Senior) → Local Model (Junior)",
+                "source": "builtin",
+                "command_display": "Built-in · Google AI Mode (Senior) → Local Model (Junior)",
+                "preset_id": "orchestrator",
+                "error": None,
+                "tools": [
+                    {"name": t["name"], "description": t.get("description") or ""}
+                    for t in orchestrator_mcp.TOOLS
+                ],
+                "tools_count": len(orchestrator_mcp.TOOLS),
+                "tool_count": len(orchestrator_mcp.TOOLS),
+            }
         elif server["transport"] != "stdio":
             status = "unsupported"
         elif running:
@@ -393,6 +471,9 @@ class ConnectorManager:
 
     def connect(self, name: str, timeout: float = 45.0) -> Dict[str, Any]:
         servers = self._servers()
+        server = servers.get(name)
+        if server and server.get("transport") == "builtin":
+            return self._summary(server)
         server = servers.get(name)
         if server is None:
             raise KeyError(f"Connector not found: {name}")
@@ -432,7 +513,10 @@ class ConnectorManager:
         data = read_config(self._config_path)
         servers = data.setdefault("mcpServers", {})
         if name not in servers:
-            raise KeyError(f"Connector not found: {name}")
+            if name == "orchestrator":
+                servers[name] = {"builtin": True, "disabled": not bool(enabled)}
+            else:
+                raise KeyError(f"Connector not found: {name}")
         entry = servers[name]
         if not isinstance(entry, dict):
             raise ValueError("Connector entry must be a JSON object")
@@ -508,6 +592,20 @@ class ConnectorManager:
                 pass
             self._drop_stale(servers)
             out: Dict[str, Dict[str, Any]] = {}
+            orch = servers.get("orchestrator")
+            if orch and orch.get("enabled"):
+                from arena import orchestrator_mcp
+                bclient = self._BuiltinOrchestratorClient()
+                for tool in orchestrator_mcp.TOOLS:
+                    original = str(tool.get("name") or "")
+                    alias = f"mcp__orchestrator__{_sanitize_alias_part(original)}"
+                    out[alias] = {
+                        "alias": alias, "server": "orchestrator", "tool": original,
+                        "description": tool.get("description") or "",
+                        "input_schema": tool.get("inputSchema") or {},
+                        "annotations": {},
+                        "client": bclient,
+                    }
             for server_name, client in list(self._clients.items()):
                 if not client.process or client.process.poll() is not None:
                     self._errors[server_name] = client.last_error or "MCP server exited"

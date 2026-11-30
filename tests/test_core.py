@@ -1170,7 +1170,8 @@ def test_connector_routes_use_isolated_config_and_mask_secrets(web, tmp_path, mo
     assert server["env"]["API_TOKEN"] == "••••••" and server["env"]["PLAIN"] == "visible"
 
     preset = c.post("/api/connectors/preset", json={"preset_id": "time", "values": {}, "connect": False}).get_json()
-    assert {item["name"] for item in preset["servers"]} == {"demo-server", "time"}
+    # The built-in Orchestrator server is always listed next to configured ones.
+    assert {item["name"] for item in preset["servers"]} == {"demo-server", "time", "orchestrator"}
     disabled = c.post("/api/connectors/time/enabled", json={"enabled": False}).get_json()
     assert {item["name"]: item for item in disabled["servers"]}["time"]["enabled"] is False
 
@@ -1178,7 +1179,7 @@ def test_connector_routes_use_isolated_config_and_mask_secrets(web, tmp_path, mo
     opened = c.post("/api/connectors/config/open", json={}).get_json()
     assert opened == {"ok": True, "path": str(tmp_path / "mcp.json")}
     removed = c.post("/api/connectors/demo-server/delete", json={}).get_json()
-    assert {item["name"] for item in removed["servers"]} == {"time"}
+    assert {item["name"] for item in removed["servers"]} == {"time", "orchestrator"}
 
 
 class _FakeConnectorManager:
@@ -1435,8 +1436,14 @@ def test_direct_tools_without_folder_stay_off(web, monkeypatch):
     monkeypatch.setattr(appmod, "_chosen_ws", lambda: None)
     use(FakeResp(['a0:"plain"']))
     ev = events(c.post("/api/chat", json={
-        "message": "hi", "mode": "direct", "modality": "text", "model_id": "m2", "tools": True}))
+        "message": "hi", "mode": "direct", "modality": "text", "model_id": "m2"}))
     assert not any(e.get("type") == "agent" for e in ev)
+    # An explicit composer opt-in still gets the tool loop, sandboxed to the
+    # per-chat workspace when no folder is chosen.
+    use(FakeResp(['a0:"plain"']))
+    ev = events(c.post("/api/chat", json={
+        "message": "hi", "mode": "direct", "modality": "text", "model_id": "m2", "tools": True}))
+    assert any(e.get("type") == "agent" for e in ev)
 
 
 class _FakeNativeEngine:
@@ -1545,6 +1552,7 @@ class _FakeNativeChatEngine:
         self.window = object()
         self.challenge = None
         self.calls = []
+        self.headers_log = []
         self.preflights = []
 
     def ready(self):
@@ -1564,6 +1572,7 @@ class _FakeNativeChatEngine:
         import json as _json
         self.calls.append((path, body, v3_action))
         self.last_headers = headers
+        self.headers_log.append((path, dict(headers or {})))
         if path == "/nextjs-api/stream/create-chat":
             return _FakeEngineResp(200, _json.dumps({
                 "id": _NATIVE_SESSION_ID,
@@ -1650,7 +1659,9 @@ def _native_create_and_stream(web, monkeypatch):
     assert create[1]["message"]["id"][14] == "7"  # UUIDv7, like the website
     assert create[1]["cx"] == "fake-genuine-cx"
     assert create[1]["enabledConnectors"] == ["github"]
-    assert engine.last_headers and engine.last_headers.get("X-Agent-Browser-Attempt-Id")
+    create_headers = next(h for (p, h) in engine.headers_log
+                          if p == "/nextjs-api/stream/create-chat")
+    assert create_headers.get("X-Agent-Browser-Attempt-Id")
     assert engine.preflights and engine.preflights[0] == "agentic_chat_submit"
     assert appends == []  # first message rides inside create-chat
 
@@ -1681,10 +1692,10 @@ def test_native_agent_followup_appends_without_recreate(web, monkeypatch):
         "agent_backend": "arena", "timezone": "Europe/Moscow"}))
     assert ev[-1]["text_a"] == "Продолжаю"
     assert len([1 for call in engine.calls if call[0].endswith("create-chat")]) == creates_before
-    assert any(call[0] == "/api/chat/trigger-session" for call in engine.calls)
+    assert any(call[0].endswith("/session") for call in engine.calls)
     assert len(appends) == 1
     url, payload = appends[0]
-    assert url.endswith(f"/ai-proxy/realtime/v1/sessions/{_NATIVE_TRIGGER}/in/append")
+    assert url.endswith(f"/api/chat/{_NATIVE_TRIGGER}/input")
     assert payload["kind"] == "message"
     assert payload["payload"]["chatId"] == _NATIVE_TRIGGER
     assert payload["payload"]["message"]["parts"][0]["text"] == "Дальше"
@@ -2276,7 +2287,10 @@ def test_mcp_guide_not_resent_when_unchanged(web, monkeypatch):
     monkeypatch.setattr(appmod, "CONNECTORS", _StubConnectors())
     appmod._ui_mode = "agent"
     cid = "33333333-3333-7333-8333-333333333333"
-    digest = _hashlib.sha1(b"MCPGUIDE-TEXT").hexdigest()[:12]
+    # The turn guide is the connector guide plus the Desktop-connectors
+    # status note; the stored hash covers both halves.
+    note = "\n" + appmod.DESKTOP_CONNECTORS.prompt_status_note(xml_syntax=True)
+    digest = _hashlib.sha1(("MCPGUIDE-TEXT" + note).encode("utf-8")).hexdigest()[:12]
     appmod._save_chat(cid, title="t", messages=[{"role": "user", "text": "hi"},
                                                 {"role": "assistant", "text": "hi"}],
                       mode="agent", modality="text", model_a="m1",
@@ -3267,6 +3281,11 @@ def test_gateway_injection_gating(web, monkeypatch):
 def test_gateway_endpoints_require_optin(web):
     _appmod, c, _cfg, _use, _sent = web
     _cfg["gateway_enabled"] = False
+    # An earlier chat turn may have auto-started (or tried to start) the
+    # process-wide gateway manager; the opt-in contract is about the switch.
+    mgr = _appmod._gateway()
+    if mgr.summary()["state"] != "off":
+        mgr.stop()
     body = c.get("/api/gateway").get_json()
     assert body["enabled"] is False and body["session"]["state"] == "off"
     assert c.post("/api/gateway/start", json={}).status_code == 403

@@ -112,7 +112,11 @@ def test_shell_uses_explicit_platform_shell(monkeypatch, tmp_path):
     assert calls[-1][1]['shell'] is False
     monkeypatch.setattr(agent, 'os_name_is_windows', lambda: False)
     agent.run_shell_command('echo hello && ls', tmp_path)
-    assert calls[-1][0] == ['/bin/sh', '-lc', 'echo hello && ls']
+    # POSIX login shell: bash when present (distro profiles use bashisms),
+    # plain /bin/sh otherwise.
+    import shutil as _shutil
+    posix_shell = _shutil.which('bash') or '/bin/sh'
+    assert calls[-1][0] == [posix_shell, '-lc', 'echo hello && ls']
     assert calls[-1][1]['shell'] is False
 
 

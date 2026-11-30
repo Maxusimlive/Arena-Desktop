@@ -228,6 +228,29 @@ def _media_tools_from_parts(parts: Any, known_inputs: Optional[Dict[str, Any]] =
     return tools
 
 
+def agentic_media_tools(session: Any) -> List[Dict[str, Any]]:
+    """Settled image/voice choices (with attribution) from a session snapshot.
+
+    The live .out stream does not always carry the ``data-image-battle-reveal``
+    chunk after a human-in-the-loop pick; the stored snapshot is the other
+    place Arena keeps the revealed model names, so the desktop backfills
+    missing reveals from here.
+    """
+    container = _agentic_container(session)
+    raw_messages = container.get("messages")
+    if not isinstance(raw_messages, list):
+        return []
+    tools: List[Dict[str, Any]] = []
+    known_inputs: Dict[str, Any] = {}
+    for raw in raw_messages:
+        if not isinstance(raw, dict):
+            continue
+        parts = raw.get("parts")
+        if isinstance(parts, list):
+            tools.extend(_media_tools_from_parts(parts, known_inputs))
+    return tools
+
+
 def agentic_messages(session: Any) -> List[Dict[str, Any]]:
     """Best-effort local messages for one cloud Arena Agent (agentic) session.
 

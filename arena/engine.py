@@ -11,6 +11,7 @@ Rotation resilience: only endpoint paths from arena.contracts are used, and the
 reCAPTCHA key is read from the live page's <script src="...render=KEY"> tag.
 """
 
+import base64
 import json
 import logging
 import queue
@@ -31,19 +32,49 @@ _FETCH_JS = r"""
   var seq = 0;
   function push(kind, data) { window.pywebview.api.push(rid, seq++, kind, data); }
   function wait(ms) { return new Promise(function (ok) { setTimeout(ok, ms); }); }
-  function installCx() {
+  function cxIdFromChunk(text) {
+    if (!text || text.indexOf('"programmatic"') === -1 || text.indexOf('"enter"') === -1) return null;
+    var re = /(?:^|[,\[])\s*(\d{2,9})\s*,\s*(?:function|\([^)]*\)\s*=>)/g, hit;
+    var best = null, idx = text.indexOf('"programmatic"');
+    while ((hit = re.exec(text))) {
+      if (hit.index < idx && idx - hit.index < 12000) best = parseInt(hit[1], 10);
+      if (hit.index > idx) break;
+    }
+    return best;
+  }
+  async function discoverCxModuleId() {
+    if (window.__arenaCxModId) return window.__arenaCxModId;
+    var seen = {}, urls = [];
+    function add(u) {
+      if (u && u.indexOf('/chunks/') !== -1 && u.slice(-3) === '.js' && !seen[u]) { seen[u] = 1; urls.push(u); }
+    }
+    try { performance.getEntriesByType('resource').forEach(function (e) { add(e.name); }); } catch (e) {}
+    try { Array.prototype.forEach.call(document.scripts, function (s) { add(s.src); }); } catch (e) {}
+    for (var i = 0; i < urls.length; i++) {
+      try {
+        var txt = await (await fetch(urls[i])).text();
+        var id = cxIdFromChunk(txt);
+        if (id) { window.__arenaCxModId = id; return id; }
+      } catch (e) {}
+    }
+    return null;
+  }
+  function installCx(modId) {
     var T = globalThis.TURBOPACK;
     if (!T || Array.isArray(T) || typeof T.push !== 'function') return;
     var PID = 987654321;
+    var targetId = modId || window.__arenaCxModId || cxModuleId;
     try {
       T.push(['arena-personal-probe', PID, function (ctx) {
         try {
           window.__arenaCxCtx = ctx;
-          window.__arenaCx = function () {
-            var imp = typeof ctx.i === 'function' ? ctx.i : ctx.r;
-            var m = imp.call(ctx, cxModuleId);
-            return m.a(m.k());
-          };
+          var imp = typeof ctx.i === 'function' ? ctx.i : ctx.r;
+          var m = imp.call(ctx, targetId);
+          if (m && typeof m.a === 'function' && typeof m.k === 'function') {
+            window.__arenaCx = function () { return m.a(m.k()); };
+          } else {
+            window.__arenaCxErr = 'invalid_cx_mod:' + targetId;
+          }
         } catch (e) { window.__arenaCxErr = String(e); }
       }]);
       T.push(['arena-personal-probe', {otherChunks: [], runtimeModuleIds: [PID]}]);
@@ -51,8 +82,15 @@ _FETCH_JS = r"""
   }
   async function acquireCx() {
     if (typeof window.__arenaCx !== 'function') {
-      installCx();
-      for (var i = 0; i < 25 && typeof window.__arenaCx !== 'function'; i++) await wait(200);
+      installCx(cxModuleId);
+      for (var i = 0; i < 15 && typeof window.__arenaCx !== 'function'; i++) await wait(150);
+    }
+    if (typeof window.__arenaCx !== 'function') {
+      var dynId = await discoverCxModuleId();
+      if (dynId && dynId !== cxModuleId) {
+        installCx(dynId);
+        for (var j = 0; j < 15 && typeof window.__arenaCx !== 'function'; j++) await wait(150);
+      }
     }
     if (typeof window.__arenaCx !== 'function') return null;
     try {
@@ -217,21 +255,51 @@ _PREFLIGHT_JS = r"""
     } catch (e) { trace.push('token_err=' + String(e).slice(0, 80)); }
     return 0;
   }
-  function installCx() {
+  function cxIdFromChunk(text) {
+    if (!text || text.indexOf('"programmatic"') === -1 || text.indexOf('"enter"') === -1) return null;
+    var re = /(?:^|[,\[])\s*(\d{2,9})\s*,\s*(?:function|\([^)]*\)\s*=>)/g, hit;
+    var best = null, idx = text.indexOf('"programmatic"');
+    while ((hit = re.exec(text))) {
+      if (hit.index < idx && idx - hit.index < 12000) best = parseInt(hit[1], 10);
+      if (hit.index > idx) break;
+    }
+    return best;
+  }
+  async function discoverCxModuleId() {
+    if (window.__arenaCxModId) return window.__arenaCxModId;
+    var seen = {}, urls = [];
+    function add(u) {
+      if (u && u.indexOf('/chunks/') !== -1 && u.slice(-3) === '.js' && !seen[u]) { seen[u] = 1; urls.push(u); }
+    }
+    try { performance.getEntriesByType('resource').forEach(function (e) { add(e.name); }); } catch (e) {}
+    try { Array.prototype.forEach.call(document.scripts, function (s) { add(s.src); }); } catch (e) {}
+    for (var i = 0; i < urls.length; i++) {
+      try {
+        var txt = await (await fetch(urls[i])).text();
+        var id = cxIdFromChunk(txt);
+        if (id) { window.__arenaCxModId = id; trace.push('cx_mod=discovered:' + id); return id; }
+      } catch (e) {}
+    }
+    return null;
+  }
+  function installCx(modId) {
     var T = globalThis.TURBOPACK;
     if (!T) { trace.push('turbopack=absent'); return; }
     if (Array.isArray(T)) { trace.push('turbopack=array_pending'); return; }
     if (typeof T.push !== 'function') { trace.push('turbopack=no_push'); return; }
     var PID = 987654321;
+    var targetId = modId || window.__arenaCxModId || opts.moduleId;
     try {
       T.push(['arena-personal-probe', PID, function (ctx) {
         try {
           window.__arenaCxCtx = ctx;
-          window.__arenaCx = function () {
-            var imp = typeof ctx.i === 'function' ? ctx.i : ctx.r;
-            var m = imp.call(ctx, opts.moduleId);
-            return m.a(m.k());
-          };
+          var imp = typeof ctx.i === 'function' ? ctx.i : ctx.r;
+          var m = imp.call(ctx, targetId);
+          if (m && typeof m.a === 'function' && typeof m.k === 'function') {
+            window.__arenaCx = function () { return m.a(m.k()); };
+          } else {
+            window.__arenaCxErr = 'invalid_cx_mod:' + targetId;
+          }
         } catch (e) { window.__arenaCxErr = String(e); }
       }]);
       trace.push('probe_registered');
@@ -243,8 +311,15 @@ _PREFLIGHT_JS = r"""
   }
   async function acquireCx() {
     if (typeof window.__arenaCx !== 'function') {
-      installCx();
-      for (var i = 0; i < 25 && typeof window.__arenaCx !== 'function'; i++) await sleep(200);
+      installCx(opts.moduleId);
+      for (var i = 0; i < 15 && typeof window.__arenaCx !== 'function'; i++) await sleep(150);
+    }
+    if (typeof window.__arenaCx !== 'function') {
+      var dynId = await discoverCxModuleId();
+      if (dynId && dynId !== opts.moduleId) {
+        installCx(dynId);
+        for (var j = 0; j < 15 && typeof window.__arenaCx !== 'function'; j++) await sleep(150);
+      }
     }
     if (typeof window.__arenaCx !== 'function') {
       trace.push('cx_fn=missing' + (window.__arenaCxErr ? ':' + String(window.__arenaCxErr).slice(0, 80) : ''));
@@ -278,7 +353,8 @@ _VOTE_JS = r"""
   }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   async function mintToken() {
-    var tag = document.querySelector('script[src*="recaptcha"][src*="render="');
+    var tag = null;
+    try { tag = document.querySelector('script[src*="recaptcha"][src*="render="]'); } catch (e) {}
     var key = (tag && new URL(tag.src).searchParams.get('render')) || opts.v3key;
     if (!key) { trace.push('v3key=none'); return null; }
     if (!window.grecaptcha) {
@@ -298,14 +374,22 @@ _VOTE_JS = r"""
       return t || null;
     } catch (e) { trace.push('token_err=' + String(e).slice(0, 60)); return null; }
   }
-  function actionIdFromChunk(text) {
+  function actionInfoFromChunk(text) {
     // Turbopack wraps the binding: (0,s.createServerReference)("40ab…",
     // s.callServer,void 0,s.findSourceMapURL,"createPairwiseFeedback").
     // Older bundles called createServerReference("40ab…", …) directly.
     if (text.indexOf('createPairwiseFeedback') === -1) return null;
     var m = /createServerReference\)\("([0-9a-f]{32,64})"[^)]*?"createPairwiseFeedback"/.exec(text)
       || /createServerReference\("([0-9a-f]{32,64})"[^)]*?"createPairwiseFeedback"/.exec(text);
-    return m ? m[1] : null;
+    if (!m) return null;
+    var cands = [], seen = {};
+    function pushId(n) { var v = parseInt(n, 10); if (v && !seen[v]) { seen[v] = 1; cands.push(v); } }
+    var near = text.slice(Math.max(0, m.index - 1500), m.index + 300);
+    var rm = /\.\s*[ir]\((\d+)\)/g, hit;
+    while ((hit = rm.exec(near))) pushId(hit[1]);
+    var rmAll = /\.\s*[ir]\((\d+)\)/g;
+    while ((hit = rmAll.exec(text)) && cands.length < 30) pushId(hit[1]);
+    return {id: m[1], modCands: cands};
   }
   async function chunkUrls() {
     var seen = {}, urls = [];
@@ -327,6 +411,19 @@ _VOTE_JS = r"""
     } catch (e) { trace.push('html_chunks_err=' + String(e).slice(0, 40)); }
     return urls;
   }
+  async function ensureChunkScript(url) {
+    if (!url || !document || typeof document.createElement !== 'function' || !document.head) return;
+    try {
+      var exists = Array.prototype.some.call(document.scripts || [], function (s) { return s && s.src === url; });
+      if (exists) return;
+      await Promise.race([sleep(4000), new Promise(function (ok) {
+        var s = document.createElement('script');
+        s.src = url;
+        s.onload = ok; s.onerror = ok;
+        document.head.appendChild(s);
+      })]);
+    } catch (e) {}
+  }
   async function discoverActionId(force) {
     if (!force && window.__arenaVoteActionId) return window.__arenaVoteActionId;
     try {
@@ -334,17 +431,38 @@ _VOTE_JS = r"""
       for (var i = 0; i < urls.length; i++) {
         try {
           var text = await (await fetch(urls[i])).text();
-          var id = actionIdFromChunk(text);
-          if (id) {
-            window.__arenaVoteActionId = id;
+          var info = actionInfoFromChunk(text);
+          if (info && info.id) {
+            window.__arenaVoteActionId = info.id;
+            window.__arenaVoteModCands = info.modCands || [];
+            window.__arenaVoteChunkUrl = urls[i];
             trace.push('action=discovered');
-            return id;
+            return info.id;
           }
         } catch (e) {}
       }
     } catch (e) { trace.push('discover_err=' + String(e).slice(0, 60)); }
     trace.push('action=fallback');
     return opts.actionId;
+  }
+  function resolveServerRefModule(ctx) {
+    var imp = typeof ctx.i === 'function' ? ctx.i : ctx.r;
+    var ids = [opts.moduleId];
+    if (window.__arenaServerRefModId) ids.push(window.__arenaServerRefModId);
+    var extra = window.__arenaVoteModCands || [];
+    for (var i = 0; i < extra.length; i++) ids.push(extra[i]);
+    var lastErr = null;
+    for (var j = 0; j < ids.length; j++) {
+      try {
+        var m = imp.call(ctx, ids[j]);
+        if (m && typeof m.createServerReference === 'function') {
+          window.__arenaServerRefModId = ids[j];
+          return m;
+        }
+      } catch (e) { lastErr = e; }
+    }
+    if (lastErr) throw lastErr;
+    throw new Error('createServerReference module not found');
   }
   function installVote(actionId) {
     var T = globalThis.TURBOPACK;
@@ -353,8 +471,7 @@ _VOTE_JS = r"""
     try {
       T.push(['arena-personal-vote-probe', PID, function (ctx) {
         try {
-          var imp = typeof ctx.i === 'function' ? ctx.i : ctx.r;
-          var m = imp.call(ctx, opts.moduleId);
+          var m = resolveServerRefModule(ctx);
           var ref = m.createServerReference(actionId, m.callServer, undefined,
                                             m.findSourceMapURL, 'createPairwiseFeedback');
           window.__arenaVote = function (args) { return ref(args); };
@@ -364,6 +481,43 @@ _VOTE_JS = r"""
       trace.push('vote_probe_pushed');
     } catch (e) { trace.push('install_err=' + String(e).slice(0, 80)); }
   }
+  async function callFlightAction(actionId, argList) {
+    var target = (typeof location !== 'undefined' && location.pathname) ? location.pathname : '/';
+    var res = await fetch(target, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Accept': 'text/x-component',
+        'Next-Action': actionId,
+        'Content-Type': 'text/plain;charset=UTF-8'
+      },
+      body: JSON.stringify(argList)
+    });
+    var raw = await res.text();
+    if (res.status >= 400) {
+      throw new Error('HTTP ' + res.status + ': ' + String(raw || '').slice(0, 200));
+    }
+    var lines = String(raw || '').split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      var colon = line.indexOf(':');
+      if (colon <= 0) continue;
+      var tag = line.slice(0, colon);
+      var payload = line.slice(colon + 1);
+      if (tag === '1' || tag === '0') {
+        try {
+          var parsed = JSON.parse(payload);
+          if (parsed && typeof parsed === 'object' && ('success' in parsed || 'data' in parsed || 'error' in parsed)) {
+            return parsed;
+          }
+        } catch (e) {}
+      }
+      if (payload.indexOf('UnrecognizedAction') !== -1 || payload.indexOf('was not found on the server') !== -1) {
+        throw new Error('UnrecognizedActionError: ' + payload.slice(0, 160));
+      }
+    }
+    throw new Error('Unparsed flight reply: ' + String(raw || '').slice(0, 180));
+  }
   function isStaleAction(text) {
     return /UnrecognizedAction|was not found on the server|failed-to-find-server-action/.test(String(text || ''));
   }
@@ -372,21 +526,35 @@ _VOTE_JS = r"""
     if (typeof window.__arenaVote !== 'function' || window.__arenaVoteIdFor !== actionId) {
       installVote(actionId);
       window.__arenaVoteIdFor = actionId;
-      for (var i = 0; i < 25 && typeof window.__arenaVote !== 'function'; i++) await sleep(200);
-    }
-    if (typeof window.__arenaVote !== 'function') {
-      return {error: 'vote_fn_missing' + (window.__arenaVoteErr ? ':' + String(window.__arenaVoteErr).slice(0, 100) : '')};
+      for (var i = 0; i < 15 && typeof window.__arenaVote !== 'function'; i++) await sleep(150);
+      if (typeof window.__arenaVote !== 'function' && window.__arenaVoteChunkUrl) {
+        await ensureChunkScript(window.__arenaVoteChunkUrl);
+        installVote(actionId);
+        for (var j = 0; j < 12 && typeof window.__arenaVote !== 'function'; j++) await sleep(150);
+      }
     }
     var token = null;
     try { token = await mintToken(); } catch (e) { trace.push('mint_outer=' + String(e).slice(0, 60)); }
     var args = {};
     for (var k in opts.args) args[k] = opts.args[k];
+    if (args.didInspectBothMobileHorizontalResponses === undefined) {
+      args.didInspectBothMobileHorizontalResponses = false;
+    }
     args.recaptchaV3Token = token || null;
+    if (typeof window.__arenaVote === 'function') {
+      try {
+        var res = await window.__arenaVote(args);
+        return {res: res};
+      } catch (e) {
+        return {error: String(e).slice(0, 300)};
+      }
+    }
+    trace.push('vote_via=flight_fetch');
     try {
-      var res = await window.__arenaVote(args);
-      return {res: res};
-    } catch (e) {
-      return {error: String(e).slice(0, 300)};
+      var fres = await callFlightAction(actionId, [args]);
+      return {res: fres};
+    } catch (fe) {
+      return {error: 'vote_fn_missing' + (window.__arenaVoteErr ? ':' + String(window.__arenaVoteErr).slice(0, 80) : '') + '|' + String(fe).slice(0, 200)};
     }
   }
   (async function () {
@@ -411,14 +579,15 @@ _VOTE_JS = r"""
         slim.success = !!(res && res.success);
         slim.error = res && res.error ? String(res.error).slice(0, 200) : null;
         if (res && res.data) {
-          slim.modelAId = res.data.modelAId || null;
-          slim.modelBId = res.data.modelBId || null;
-          slim.arenaId = res.data.arenaId || null;
-          if (Array.isArray(res.data.revealedModels)) {
-            slim.revealed = res.data.revealedModels.slice(0, 8).map(function (mm) {
-              return {id: mm && (mm.id || mm.model_id) || null,
-                      name: mm && mm.name || null,
-                      org: mm && (mm.organization || mm.org_display || mm.org) || null};
+          slim.modelAId = res.data.modelAId || res.data.model_a_id || null;
+          slim.modelBId = res.data.modelBId || res.data.model_b_id || null;
+          slim.arenaId = res.data.arenaId || res.data.arena_id || null;
+          var revList = res.data.revealedModels || res.data.revealed_models || res.data.models;
+          if (Array.isArray(revList)) {
+            slim.revealed = revList.slice(0, 8).map(function (mm) {
+              return {id: mm && (mm.id || mm.model_id || mm.modelId) || null,
+                      name: mm && (mm.name || mm.model_name || mm.modelName || mm.displayName) || null,
+                      org: mm && (mm.organization || mm.org_display || mm.org || mm.provider) || null};
             });
           }
         }
@@ -440,11 +609,17 @@ _ARCHIVE_JS = r"""
     try { window.pywebview.api.drive_event('archive', JSON.stringify(obj)); } catch (e) {}
   }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-  function actionIdFromChunk(text) {
+  function actionInfoFromChunk(text) {
     if (text.indexOf(opts.actionName) === -1) return null;
     var m = new RegExp('createServerReference\\)\\("([0-9a-f]{32,64})"[^)]*?"' + opts.actionName + '"').exec(text)
       || new RegExp('createServerReference\\("([0-9a-f]{32,64})"[^)]*?"' + opts.actionName + '"').exec(text);
-    return m ? m[1] : null;
+    if (!m) return null;
+    var cands = [], seen = {};
+    function pushId(n) { var v = parseInt(n, 10); if (v && !seen[v]) { seen[v] = 1; cands.push(v); } }
+    var near = text.slice(Math.max(0, m.index - 1500), m.index + 300);
+    var rm = /\.\s*[ir]\((\d+)\)/g, hit;
+    while ((hit = rm.exec(near))) pushId(hit[1]);
+    return {id: m[1], modCands: cands};
   }
   async function chunkUrls() {
     var seen = {}, urls = [];
@@ -468,13 +643,37 @@ _ARCHIVE_JS = r"""
       for (var i = 0; i < urls.length; i++) {
         try {
           var text = await (await fetch(urls[i])).text();
-          var id = actionIdFromChunk(text);
-          if (id) { window[cacheKey] = id; trace.push('action=discovered'); return id; }
+          var info = actionInfoFromChunk(text);
+          if (info && info.id) {
+            window[cacheKey] = info.id;
+            window.__arenaArchiveModCands = info.modCands || [];
+            trace.push('action=discovered');
+            return info.id;
+          }
         } catch (e) {}
       }
     } catch (e) { trace.push('discover_err=' + String(e).slice(0, 60)); }
     trace.push('action=fallback');
     return opts.actionId;
+  }
+  function resolveServerRefModule(ctx) {
+    var imp = typeof ctx.i === 'function' ? ctx.i : ctx.r;
+    var ids = [opts.moduleId];
+    if (window.__arenaServerRefModId) ids.push(window.__arenaServerRefModId);
+    var extra = window.__arenaArchiveModCands || [];
+    for (var i = 0; i < extra.length; i++) ids.push(extra[i]);
+    var lastErr = null;
+    for (var j = 0; j < ids.length; j++) {
+      try {
+        var m = imp.call(ctx, ids[j]);
+        if (m && typeof m.createServerReference === 'function') {
+          window.__arenaServerRefModId = ids[j];
+          return m;
+        }
+      } catch (e) { lastErr = e; }
+    }
+    if (lastErr) throw lastErr;
+    throw new Error('createServerReference module not found');
   }
   function install(actionId) {
     var T = globalThis.TURBOPACK;
@@ -483,8 +682,7 @@ _ARCHIVE_JS = r"""
     try {
       T.push(['arena-personal-archive-probe', PID, function (ctx) {
         try {
-          var imp = typeof ctx.i === 'function' ? ctx.i : ctx.r;
-          var m = imp.call(ctx, opts.moduleId);
+          var m = resolveServerRefModule(ctx);
           var ref = m.createServerReference(actionId, m.callServer, undefined,
                                             m.findSourceMapURL, opts.actionName);
           window.__arenaArchive = function (sessionId) { return ref(sessionId); };
@@ -494,6 +692,25 @@ _ARCHIVE_JS = r"""
       trace.push('archive_probe_pushed');
     } catch (e) { trace.push('install_err=' + String(e).slice(0, 80)); }
   }
+  async function callFlightAction(actionId, argList) {
+    var target = (typeof location !== 'undefined' && location.pathname) ? location.pathname : '/';
+    var res = await fetch(target, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Accept': 'text/x-component',
+        'Next-Action': actionId,
+        'Content-Type': 'text/plain;charset=UTF-8'
+      },
+      body: JSON.stringify(argList)
+    });
+    var raw = await res.text();
+    if (res.status >= 400) throw new Error('HTTP ' + res.status);
+    if (raw.indexOf('UnrecognizedAction') !== -1 || raw.indexOf('was not found on the server') !== -1) {
+      throw new Error('UnrecognizedActionError');
+    }
+    return {success: true};
+  }
   function isStaleAction(text) {
     return /UnrecognizedAction|was not found on the server|failed-to-find-server-action/.test(String(text || ''));
   }
@@ -502,13 +719,16 @@ _ARCHIVE_JS = r"""
     if (typeof window.__arenaArchive !== 'function' || window.__arenaArchiveIdFor !== actionId) {
       install(actionId);
       window.__arenaArchiveIdFor = actionId;
-      for (var i = 0; i < 25 && typeof window.__arenaArchive !== 'function'; i++) await sleep(200);
+      for (var i = 0; i < 15 && typeof window.__arenaArchive !== 'function'; i++) await sleep(150);
     }
-    if (typeof window.__arenaArchive !== 'function') {
-      return {error: 'archive_fn_missing' + (window.__arenaArchiveErr ? ':' + String(window.__arenaArchiveErr).slice(0, 100) : '')};
+    if (typeof window.__arenaArchive === 'function') {
+      try { return {res: await window.__arenaArchive(opts.sessionId)}; }
+      catch (e) { return {error: String(e).slice(0, 300)}; }
     }
-    try { return {res: await window.__arenaArchive(opts.sessionId)}; }
-    catch (e) { return {error: String(e).slice(0, 300)}; }
+    try { return {res: await callFlightAction(actionId, [opts.sessionId])}; }
+    catch (fe) {
+      return {error: 'archive_fn_missing' + (window.__arenaArchiveErr ? ':' + String(window.__arenaArchiveErr).slice(0, 80) : '') + '|' + String(fe).slice(0, 200)};
+    }
   }
   (async function () {
     try {
@@ -865,7 +1085,9 @@ class BrowserEngine:
         if self.challenge == "recaptcha":
             self.challenge = None
         self.login_open = False
-        threading.Thread(target=self.hide, daemon=True).start()
+        t = threading.Timer(0.08, self.hide)
+        t.daemon = True
+        t.start()
 
     def _after_load(self):
         try:
@@ -936,16 +1158,20 @@ class BrowserEngine:
 
     def hide(self):
         self.visible = False
-        if self.window:
-            try:
-                self.window.on_top = False
-            except Exception:
-                pass
         dock = getattr(self, "dock", None)
         if dock is not None and dock.visible:
             dock.hide()
         elif self.window:
-            self.window.hide()
+            try:
+                # Release the always-on-top pin set for human checks so the
+                # hidden window never steals focus again.
+                self.window.on_top = False
+            except Exception:
+                pass
+            try:
+                self.window.hide()
+            except Exception:
+                pass
 
     def open_login(self):
         self.login_open = True
@@ -1239,6 +1465,50 @@ class BrowserEngine:
             return None
         finally:
             self._drive_queue = None
+
+    # -- presigned storage PUT via WebView2 ---------------------------------
+    def put_bytes(self, upload_url: str, data: bytes, media_type: str,
+                  headers: Optional[Dict[str, str]] = None, timeout: float = 90) -> dict:
+        """PUT binary bytes to a presigned storage URL using WebView2's Chromium stack.
+
+        Used as a fallback when Python's urllib3/OpenSSL cannot reach R2/S3
+        directly (e.g. system proxy or TLS inspection differences).
+        """
+        if not self.window or self.login_open or not self.wait_ready(20):
+            return {"ok": False, "status": 0, "error": "engine_unavailable"}
+        b64 = base64.b64encode(data).decode("ascii")
+        hdrs = dict(headers or {})
+        hdrs["Content-Type"] = media_type
+        js = (
+            "(function(opts){"
+            "function push(o){try{window.pywebview.api.drive_event('put_bytes',JSON.stringify(o));}catch(e){}}"
+            "(async function(){"
+            "try{"
+            "var bin=atob(opts.b64),len=bin.length,u8=new Uint8Array(len);"
+            "for(var i=0;i<len;i++)u8[i]=bin.charCodeAt(i);"
+            "var r=await fetch(opts.url,{method:'PUT',headers:opts.headers,body:u8,credentials:'omit'});"
+            "push({ok:r.status>=200&&r.status<300,status:r.status,error:null});"
+            "}catch(e){push({ok:false,status:0,error:String(e).slice(0,200)});}"
+            "})();return 1;})("
+            + json.dumps({"url": upload_url, "b64": b64, "headers": hdrs})
+            + ")"
+        )
+        with self._drive_lock:
+            q: "queue.Queue" = queue.Queue()
+            self._drive_queue = q
+            try:
+                self.run_script(js)
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    try:
+                        kind, payload = q.get(timeout=2)
+                    except queue.Empty:
+                        continue
+                    if kind == "put_bytes" and isinstance(payload, dict):
+                        return payload
+                return {"ok": False, "status": 0, "error": "timeout"}
+            finally:
+                self._drive_queue = None
 
     # -- chat archive --------------------------------------------------------
     def archive_evaluation(self, session_id: str, timeout: float = 40) -> dict:

@@ -6980,11 +6980,21 @@ You can start with a more structured option: one script, short captions, and a c
     else if (attachmentCompatibilityIssue()) disabledReason = attachmentCompatibilityIssue();
     else if (noAuth && state.track !== 'google') disabledReason = "First, log in in a separate window or using cookies";
     else if (!text && !readyAttachments().length) disabledReason = "Enter a message or attach a file";
+    else if (!text && readyAttachments().length && state.track !== 'google') disabledReason = "Add a text to the file: Arena refuses an attachment without a word";
     else if (state.track !== 'google' && !requiredModelsReady()) disabledReason = state.modelsLoading ? "Loading models"
       : state.modelsError ? "Models unavailable"
         : "Select a model";
     else if (state.pendingPermissions.some((item) => !item.chatId || String(item.chatId) === String(state.activeChatId))) disabledReason = "First, resolve the permission request in this chat";
     else if (state.generating) disabledReason = "Generation in progress";
+
+    // The empty field says what is missing while a file waits for a text.
+    if (els.prompt) {
+      const wantsText = !text && readyAttachments().length > 0 && state.track !== 'google';
+      const base = (TRACK_COPY[state.track === 'google' ? 'google' : 'arena'] || {}).placeholder || 'Ask anything…';
+      els.prompt.placeholder = wantsText
+        ? 'Add a few words to the file — Arena refuses a photo without a text…'
+        : base;
+    }
 
     const send = els.sendButton;
     if (send) {
@@ -8770,6 +8780,7 @@ You can start with a more structured option: one script, short captions, and a c
       chip.appendChild(remove);
       strip.appendChild(chip);
     });
+    updateComposerState();
   }
   function removeAttachment(id) {
     const index = state.attachments.findIndex((item) => item.id === id);
@@ -8948,9 +8959,18 @@ You can start with a more structured option: one script, short captions, and a c
       return;
     }
     const text = els.prompt?.value.trim() || '';
-    // A photo-only message is a valid Arena request: attachments alone must
-    // be sendable (Arena's own composer works exactly like this).
     if (!text && !readyAttachments().length) {
+      focusComposer();
+      updateComposerState();
+      return;
+    }
+    // Arena refuses an attachment with an empty text (ZodError "User message
+    // is invalid" on userMessage — see the field log of 2026-11-30 and
+    // arena.ai's own explanation of it). The file stays attached; only a few
+    // words are missing.
+    if (!text && state.track !== 'google') {
+      toast('Arena does not accept a file without a text. Write at least one word '
+            + '(for example “what is this?”) — the file stays attached.', 'warning', 'Add a text to the file');
       focusComposer();
       updateComposerState();
       return;
@@ -9271,10 +9291,17 @@ You can start with a more structured option: one script, short captions, and a c
     if (trigger.closest?.('.modal-backdrop')) node.classList.add('popover-over-modal');
     trigger.setAttribute('aria-expanded', 'true');
 
-    let outsideTarget = null;
     const onOutside = (event) => {
       if (!activePopover || activePopover.node !== node) return;
-      if (node.contains(event.target) || trigger.contains(event.target) || event.target.closest?.('.modal-backdrop')) return;
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      // Inside the menu or on its own trigger: leave it open.
+      if (node.contains(target)) return;
+      if (trigger.isConnected && trigger.contains(target)) return;
+      // Anything else closes it — including a click anywhere in the Settings
+      // window it was raised from. Exempting .modal-backdrop here used to keep
+      // the Add MCP menu open until Settings itself was closed, so the menu
+      // outlived the click that should have dismissed it.
       closePopover(false);
     };
     const onKey = (event) => {
@@ -14314,6 +14341,9 @@ You can start with a more structured option: one script, short captions, and a c
     // The old "Add MCP server" modal is gone: Add MCP is a compact popover
     // in the very same style as the composer "+" menu.
     if (!trigger) return;
+    // Pressing the button again closes the menu (the click-outside handler
+    // deliberately ignores the trigger it belongs to).
+    if (activePopover && activePopover.trigger === trigger) { closePopover(); return; }
     const content = el('div', { class: 'attach-menu-wrap' });
     const list = el('div', { class: 'popover-list attach-menu-list', role: 'listbox', 'aria-label': 'Add MCP' });
     list.appendChild(popoverOption({

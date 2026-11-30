@@ -288,7 +288,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.2.0"
+APP_VERSION = "6.2.1"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -3970,16 +3970,19 @@ def api_arena_chat_archive(session_id):
 
 
 def _evaluation_pair_message_ids(eval_id, pair_pos):
-    """Assistant message ids (a, b) of one dual turn from the Arena session.
+    """(messageAId, messageBId, modelAId, modelBId) of one dual turn.
 
     Used for chats saved before message ids were stored locally: the
-    session groups assistant messages by their parent user message.
+    session groups assistant messages by their parent user message.  The
+    two model ids come from the same records — Battle hides the names, but
+    the session already carries the arena model id of each lane, and the
+    vote's Server Action expects both of them next to the message ids.
     """
     session, error, _ = _arena_get_json(
         contracts.PATHS["evaluation"].format(
             eval_id=urllib.parse.quote(str(eval_id))), timeout=35)
     if error or not isinstance(session, dict):
-        return None, None
+        return None, None, None, None
     raw = [m for m in (session.get("messages") or [])
            if isinstance(m, dict) and str(m.get("role") or "").lower() == "assistant"]
     indexed = list(enumerate(raw))
@@ -3995,12 +3998,18 @@ def _evaluation_pair_message_ids(eval_id, pair_pos):
         lane = "b" if str(msg.get("participantPosition") or "a").lower() == "b" else "a"
         if msg.get("id"):
             pairs[key][lane] = str(msg["id"])
+        model_id = msg.get("modelId") or msg.get("model_id")
+        if model_id and not pairs[key].get(f"model_{lane}"):
+            pairs[key][f"model_{lane}"] = str(model_id)
     complete = [pairs[key] for key in order if pairs[key].get("a") and pairs[key].get("b")]
+    chosen = None
     if isinstance(pair_pos, int) and 0 <= pair_pos < len(complete):
-        return complete[pair_pos]["a"], complete[pair_pos]["b"]
-    if complete:
-        return complete[-1]["a"], complete[-1]["b"]
-    return None, None
+        chosen = complete[pair_pos]
+    elif complete:
+        chosen = complete[-1]
+    if not chosen:
+        return None, None, None, None
+    return chosen["a"], chosen["b"], chosen.get("model_a"), chosen.get("model_b")
 
 
 _VOTE_VALUES = ("model_a", "model_b", "tie", "both_bad")
@@ -4063,8 +4072,16 @@ def api_chat_vote(chat_id):
                         "vote": msg.get("vote"), "names": msg.get("names")}), 409
     ids = msg.get("arena_message_ids") or {}
     a_id, b_id = ids.get("a") or req_a, ids.get("b") or req_b
+    # The action's own argument list carries the arena model id of each lane
+    # (a Battle chat does not store them locally before the reveal).
+    lane_models = msg.get("arena_model_ids") or {}
+    model_a_lane = lane_models.get("a") or chat.get("model_a")
+    model_b_lane = lane_models.get("b") or chat.get("model_b")
     if not (a_id and b_id):
-        a_id, b_id = _evaluation_pair_message_ids(eval_id, dual_indexes.index(target))
+        s_a, s_b, s_ma, s_mb = _evaluation_pair_message_ids(eval_id, dual_indexes.index(target))
+        a_id, b_id = a_id or s_a, b_id or s_b
+        model_a_lane = model_a_lane or s_ma
+        model_b_lane = model_b_lane or s_mb
     if not (a_id and b_id):
         return jsonify({"error": "Could not identify the Arena messages for the vote.",
                         "code": "arena_history"}), 422
@@ -4080,8 +4097,23 @@ def api_chat_vote(chat_id):
     LOG.info("vote: chat %s value=%s eval=%s pair=%s/%s a=%s b=%s engine=%s",
              chat_id[:8], value, str(eval_id)[:12], target, len(dual_indexes),
              str(a_id)[:12], str(b_id)[:12], engine_state)
-    res = ENGINE.pairwise_vote({"evaluationSessionId": eval_id,
-                                "messageAId": a_id, "messageBId": b_id, "value": value})
+    if not (model_a_lane and model_b_lane):
+        # Only now (the vote is going out anyway): one session read to learn
+        # which arena model sits in each lane. Missing ids are not fatal —
+        # the submission goes out without them and the trace says so.
+        _s_a, _s_b, s_ma, s_mb = _evaluation_pair_message_ids(eval_id, dual_indexes.index(target))
+        model_a_lane = model_a_lane or s_ma
+        model_b_lane = model_b_lane or s_mb
+    vote_args = {"evaluationSessionId": eval_id,
+                 "messageAId": a_id, "messageBId": b_id, "value": value}
+    if model_a_lane:
+        vote_args["modelAId"] = model_a_lane
+    if model_b_lane:
+        vote_args["modelBId"] = model_b_lane
+    LOG.info("vote args: eval=%s a=%s b=%s modelA=%s modelB=%s value=%s",
+             str(eval_id)[:12], str(a_id)[:12], str(b_id)[:12],
+             str(model_a_lane)[:12], str(model_b_lane)[:12], value)
+    res = ENGINE.pairwise_vote(vote_args)
     result = (res or {}).get("result") or {}
     if not res or not res.get("ok") or not result.get("success"):
         detail = str(result.get("error") or (res or {}).get("error") or "unknown error")
@@ -4109,6 +4141,11 @@ def api_chat_vote(chat_id):
              "b": revealed.get(str(model_b_id)) or _model_name(model_b_id)}
     msg["vote"] = value
     msg.setdefault("arena_message_ids", {"a": a_id, "b": b_id})
+    if model_a_id or model_b_id:
+        # Remember the lane → arena model ids: the next vote in this chat then
+        # needs no session round-trip to build its argument list.
+        for i in dual_indexes:
+            messages[i]["arena_model_ids"] = {"a": model_a_id, "b": model_b_id}
     if names["a"] or names["b"]:
         # One pair of models serves the whole session: reveal everywhere.
         # A fresh reveal wins over anything stored before it (older builds
@@ -10565,9 +10602,19 @@ def _api_chat_impl():
     # Work out the track once per request; helpers below read it.
     _set_track("google" if data.get("track") == "google" else "arena")
     message = (data.get("message") or "").strip()
-    # A photo-only turn is a normal Arena request: attachments alone count
-    # as a message (the website's composer sends exactly that).
     has_attachments = bool(isinstance(data.get("attachments"), list) and data.get("attachments"))
+    if not message and has_attachments and data.get("track") != "google":
+        # Proven by the field log of 2026-11-30 and by arena.ai's own answer
+        # to it: a file with an empty text is rejected with
+        # ZodError "User message is invalid" (path ["userMessage"]), whatever
+        # the mode. The website's composer always carries at least one word,
+        # so the app must not offer a send that Arena cannot accept.
+        # (The Google track has no such rule: its own API takes an image part
+        # with no text.)
+        return jsonify({
+            "error": "Arena does not accept a file without a text: add at least one word "
+                     "(for example “what is this?”) and send again. The file stays attached.",
+            "code": "text_required"}), 400
     if not message and not has_attachments:
         return jsonify({"error": "Empty message"}), 400
     client = get_client()

@@ -1,3 +1,16 @@
+## Arena Desktop v6.2.1
+
+Evidence-driven release: both Arena-side failures from 6.2.0 were reproduced from
+your `desktop-11.log` and from a browser capture (HAR) of a real arena.ai session,
+so the fixes below follow the website's own wire format instead of guessing at it.
+
+### Fixed in 6.2.1
+
+- **Battle voting is submitted the way the website submits it.** The capture shows the vote is a Next.js Server Action posted to the *chat route* — `POST /c/<evaluationSessionId>` with `next-action`, `next-router-state-tree`, `accept: text/x-component` and a JSON **array** of arguments — while the app was posting it to whatever page the hidden window happened to sit on. That page answered `{}`, which is exactly what React turns into "An unexpected response was received from the server". The probe now: skips the page's own `callServer` when the window is not on the chat route and posts straight to `/c/<session>` with the router state tree; repeats the post with the deployment headers (`x-arena-web-deployment` / `x-deployment-id`, discovered from an RSC prefetch) when the first answer is empty; and, if that still is not accepted, opens the chat page in the hidden arena.ai window and casts the vote once more through the page's own action. The argument list also carries `modelAId`/`modelBId` now (read from the evaluation session, remembered on the chat after the reveal), and revealed model names are taken from `publicName`/`displayName` as the reply actually spells them.
+- **A photo without a text no longer dies with "User message is invalid".** The rejected request in the log had `userMessage.content: ""` next to a correct R2 attachment (`name`/`contentType`/`url`) — arena.ai refuses that combination in every mode, and its own model says the same in the capture: at least one word is required even with a file. The composer now says so before sending (button tooltip + a toast, the file stays attached), and the local server refuses the doomed request with the same explanation instead of forwarding it.
+- **Add MCP closes on any click outside it — Settings still open.** The click-outside handler exempted everything inside `.modal-backdrop`, which is precisely where the menu lives when it is raised from Settings → Connectors, so the menu survived until Settings itself was closed. Any click outside the menu now dismisses it, and pressing `Add MCP` again toggles it.
+- **The `Invalid uuid` appends in the older part of the log are explained.** They came from the `agent-runner:<session>` prefix reaching the `/api/chat/<id>/input` route, whose path parameter Arena validates as a bare uuid (`ZodError: Invalid uuid`, path `["id"]`). The current code strips that prefix before building the address, and the Agent appends later in the same log return HTTP 200; a test now pins the stripping so it cannot regress.
+
 ## Arena Desktop v6.2.0
 
 ### Fixed in 6.2.0

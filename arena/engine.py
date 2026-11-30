@@ -210,8 +210,23 @@ _CX_MODULE_ID = 385144  # client-interaction module in arena.ai's bundle
 # makes, token minted in-page — and reports the decoded result
 # ({success, data:{modelAId, modelBId, revealedModels}}).
 _VOTE_MODULE_ID = 29948  # React flight client module (createServerReference)
-_VOTE_ACTION_ID = "40afa19157c4ee2a95868929c0392d3083ffb127df"  # fallback; probe rediscovers it
+_VOTE_ACTION_ID = "40410101b9fb1de8f7427f592c96885daf01b02445"  # fallback; probe rediscovers it
 _VOTE_RECAPTCHA_ACTION = "pairwise_feedback"
+# The vote is a Server Action on the chat route: the website POSTs to
+# /c/<evaluationSessionId> with its router state tree attached. Dispatching it
+# against whatever page the hidden window sits on answers "{}" (field log of
+# 2026-11-30) and the page's own callServer then raises "An unexpected response
+# was received from the server". Tree captured from a real accepted vote.
+_VOTE_PATH = "/c/{session_id}"
+_VOTE_ROUTER_TREE = (
+    "%5B%22%22%2C%7B%22children%22%3A%5B%5B%22locale%22%2C%22en%22%2C%22d%22%2Cnull%5D%2C%7B"
+    "%22children%22%3A%5B%22(app)%22%2C%7B%22children%22%3A%5B%22(chat-shell)%22%2C%7B%22"
+    "children%22%3A%5B%22(with-sidebar)%22%2C%7B%22children%22%3A%5B%22(fade)%22%2C%7B%22"
+    "children%22%3A%5B%22(evaluation)%22%2C%7B%22children%22%3A%5B%22__PAGE__%22%2C%7B%7D"
+    "%2Cnull%2Cnull%2C49312%5D%7D%2Cnull%2Cnull%2C49248%5D%7D%2Cnull%2Cnull%2C49248%5D%7D"
+    "%2Cnull%2Cnull%2C49248%5D%7D%2Cnull%2Cnull%2C49216%5D%7D%2Cnull%2Cnull%2C49200%5D%7D"
+    "%2Cnull%2Cnull%2C49264%5D%7D%2Cnull%2Cnull%2C49232%5D"
+)
 # Archiving a chat in Arena's own sidebar calls the archiveEvaluationSession
 # Server Action with the session id (no reCAPTCHA); agentic sessions use
 # POST /api/chat/{id}/archive instead (see contracts.PATHS["chat_archive"]).
@@ -481,16 +496,55 @@ _VOTE_JS = r"""
       trace.push('vote_probe_pushed');
     } catch (e) { trace.push('install_err=' + String(e).slice(0, 80)); }
   }
-  async function callFlightAction(actionId, argList) {
-    var target = (typeof location !== 'undefined' && location.pathname) ? location.pathname : '/';
+  function routerStateTree() {
+    // The website sends its own router state tree with every Server Action.
+    // Read the live one when this page really is the chat route; otherwise use
+    // the captured tree for /c/<id>, which is identical for every session.
+    try {
+      var tree = window.next && window.next.router && window.next.router.state && window.next.router.state.tree;
+      if (tree) {
+        var encoded = encodeURIComponent(JSON.stringify(tree));
+        if (encoded.indexOf('(evaluation)') !== -1) return encoded;
+      }
+    } catch (e) { trace.push('tree_read_err=' + String(e).slice(0, 60)); }
+    return opts.routerTree || '';
+  }
+  async function deploymentId() {
+    // Every request the website makes carries the deployment it was served
+    // from; a Server Action answered by another deployment is not recognised.
+    // The id is not in the HTML, but any RSC prefetch answers with it.
+    if (window.__arenaDeploymentId) return window.__arenaDeploymentId;
+    try {
+      var probe = await fetch((opts.votePath || '/') + '?_rsc=' +
+                              Math.random().toString(36).slice(2, 14), {
+        credentials: 'include', headers: {'RSC': '1', 'Next-Router-Prefetch': '1'}
+      });
+      var id = probe.headers.get('x-nextjs-deployment-id');
+      if (id) { window.__arenaDeploymentId = id; return id; }
+      trace.push('deployment=absent');
+    } catch (e) { trace.push('deployment_err=' + String(e).slice(0, 60)); }
+    return null;
+  }
+  async function callFlightAction(actionId, argList, withDeployment) {
+    var target = opts.votePath || ((typeof location !== 'undefined' && location.pathname) ? location.pathname : '/');
+    var headers = {
+      'Accept': 'text/x-component',
+      'Next-Action': actionId,
+      'Content-Type': 'text/plain;charset=UTF-8'
+    };
+    var tree = routerStateTree();
+    if (tree) headers['Next-Router-State-Tree'] = tree;
+    if (withDeployment) {
+      var dep = await deploymentId();
+      if (dep) { headers['x-arena-web-deployment'] = dep; headers['x-deployment-id'] = dep; }
+      trace.push('flight_deployment=' + (dep || 'none'));
+    }
+    trace.push('flight_target=' + target + '; tree_len=' + (tree ? tree.length : 0) +
+               '; page=' + (typeof location !== 'undefined' ? location.pathname : '?'));
     var res = await fetch(target, {
       method: 'POST',
       credentials: 'include',
-      headers: {
-        'Accept': 'text/x-component',
-        'Next-Action': actionId,
-        'Content-Type': 'text/plain;charset=UTF-8'
-      },
+      headers: headers,
       body: JSON.stringify(argList)
     });
     var raw = await res.text();
@@ -524,6 +578,11 @@ _VOTE_JS = r"""
         throw new Error('UnrecognizedActionError: ' + payload.slice(0, 160));
       }
     }
+    if (String(raw || '').trim() === '{}') {
+      var err = new Error('Route answered {} instead of a flight stream: the action did not run on ' + target);
+      err.emptyReply = true;
+      throw err;
+    }
     throw new Error('Unparsed flight reply: ' + String(raw || '').slice(0, 180));
   }
   function isStaleAction(text) {
@@ -554,6 +613,7 @@ _VOTE_JS = r"""
     trace.push('args=' + JSON.stringify({
       evaluationSessionId: args.evaluationSessionId || null,
       messageAId: args.messageAId || null, messageBId: args.messageBId || null,
+      modelAId: args.modelAId || null, modelBId: args.modelBId || null,
       value: args.value || null,
       didInspectBothMobileHorizontalResponses:
         args.didInspectBothMobileHorizontalResponses === undefined ? null : !!args.didInspectBothMobileHorizontalResponses,
@@ -563,7 +623,12 @@ _VOTE_JS = r"""
                '; mod_cands=' + ((window.__arenaVoteModCands || []).slice(0, 12).join(',') || 'none') +
                '; chunk=' + String(window.__arenaVoteChunkUrl || 'none').slice(-60) +
                '; install_err=' + String(window.__arenaVoteErr || 'none').slice(0, 80));
-    if (typeof window.__arenaVote === 'function') {
+    var here = (typeof location !== 'undefined' && location.pathname) || '/';
+    var onVoteRoute = !opts.votePath || here === opts.votePath;
+    // The website's own callServer posts to the page it runs on. Off the chat
+    // route that always answers "{}", so there is nothing to gain by trying it
+    // first: post straight to /c/<session> instead (and say why in the trace).
+    if (typeof window.__arenaVote === 'function' && onVoteRoute) {
       try {
         var res = await window.__arenaVote(args);
         trace.push('vote_via=page_ref');
@@ -576,21 +641,32 @@ _VOTE_JS = r"""
         var msg = String((e && e.message) || e);
         trace.push('page_ref_err=' + ((e && e.name) || 'Error') + ':' + msg.slice(0, 140));
         trace.push('vote_via=flight_fetch_after_page_ref_err');
-        try {
-          var dres = await callFlightAction(actionId, [args]);
-          return {res: dres};
-        } catch (fe2) {
-          return {error: 'page_ref:' + msg.slice(0, 140) + '|flight:' + String((fe2 && fe2.message) || fe2).slice(0, 200)};
-        }
+        return flightAttempts(actionId, args, 'page_ref:' + msg.slice(0, 140));
       }
     }
-    trace.push('vote_via=flight_fetch');
-    try {
-      var fres = await callFlightAction(actionId, [args]);
-      return {res: fres};
-    } catch (fe) {
-      return {error: 'vote_fn_missing' + (window.__arenaVoteErr ? ':' + String(window.__arenaVoteErr).slice(0, 80) : '') + '|' + String(fe).slice(0, 200)};
+    if (!onVoteRoute) trace.push('vote_via=flight_fetch (page is ' + here + ', not ' + opts.votePath + ')');
+    else trace.push('vote_via=flight_fetch' + (typeof window.__arenaVote === 'function' ? '' :
+                    ' (vote_fn_missing' + (window.__arenaVoteErr ? ':' + String(window.__arenaVoteErr).slice(0, 80) : '') + ')'));
+    return flightAttempts(actionId, args, null);
+  }
+  async function flightAttempts(actionId, args, prefix) {
+    // 1) the chat route with the router state tree, exactly like the website;
+    // 2) the same post with the deployment headers, in case another
+    //    deployment served this window and does not know the action id.
+    var last = null;
+    for (var pass = 0; pass < 2; pass++) {
+      try {
+        var parsed = await callFlightAction(actionId, [args], pass === 1);
+        return {res: parsed};
+      } catch (fe) {
+        last = fe;
+        trace.push('flight_pass' + (pass + 1) + '_err=' + String((fe && fe.message) || fe).slice(0, 160));
+        if (!fe || !fe.emptyReply) break;  // a real answer or a hard error: stop
+      }
     }
+    var text = String((last && last.message) || last || 'flight failed').slice(0, 200);
+    return {error: (prefix ? prefix + '|' : '') + (prefix === null && typeof window.__arenaVote !== 'function'
+                    ? 'vote_fn_missing:' : '') + text};
   }
   var __arenaVoteSettled = false;
   setTimeout(function () {
@@ -631,7 +707,9 @@ _VOTE_JS = r"""
           if (Array.isArray(revList)) {
             slim.revealed = revList.slice(0, 8).map(function (mm) {
               return {id: mm && (mm.id || mm.model_id || mm.modelId) || null,
-                      name: mm && (mm.name || mm.model_name || mm.modelName || mm.displayName) || null,
+                      name: mm && (mm.name || mm.publicName || mm.public_name
+                                   || mm.displayName || mm.display_name
+                                   || mm.model_name || mm.modelName) || null,
                       org: mm && (mm.organization || mm.org_display || mm.org || mm.provider) || null};
             });
           }
@@ -1581,11 +1659,17 @@ class BrowserEngine:
     def pairwise_vote(self, args: dict, timeout: float = 45) -> dict:
         """Submit one Battle pairwise vote through the arena.ai page.
 
-        The page's own Server Action (createPairwiseFeedback) is called
-        with a reCAPTCHA v3 token the page mints for the
-        "pairwise_feedback" action — the exact submission the website's
-        vote bar performs.  ``args`` carries evaluationSessionId,
-        messageAId, messageBId and value (model_a|model_b|tie|both_bad).
+        The page's own Server Action (createPairwiseFeedback) is called with
+        a reCAPTCHA v3 token the page mints for the "pairwise_feedback"
+        action — the exact submission the website's vote bar performs.
+        ``args`` carries evaluationSessionId, messageAId, messageBId,
+        modelAId, modelBId and value (model_a|model_b|tie|both_bad).
+
+        The action belongs to the chat route, so it is dispatched against
+        ``/c/<session>`` with the router state tree the website sends.  When
+        the answer still is not a flight stream, the hidden window is
+        navigated to that very chat page and the vote retried once from
+        there: the page then owns the route, the tree and the deployment.
 
         Returns {"ok": bool, "result": {success, error, modelAId,
         modelBId, arenaId, revealed:[{id, name, org}]} | None,
@@ -1600,8 +1684,29 @@ class BrowserEngine:
         if self.login_open:
             result["error"] = "login_open"
             return result
+        session_id = str(args.get("evaluationSessionId") or "")
+        vote_path = _VOTE_PATH.format(session_id=session_id) if session_id else None
+        # Split the budget: the first dispatch usually answers in a couple of
+        # seconds, and a retry from the chat page still needs room to run.
+        first_budget = max(12.0, timeout * 0.55)
         with self._drive_lock:
-            data = self._run_vote_probe(args, timeout)
+            data = self._run_vote_probe(args, first_budget, vote_path=vote_path)
+            accepted = (data is not None and data.get("ok")
+                        and isinstance(data.get("result"), dict)
+                        and data["result"].get("success"))
+            if data is not None and not accepted and vote_path and self._vote_worth_navigating(data):
+                first = data
+                LOG.info("vote: dispatch was not accepted (%s); opening %s and retrying",
+                         str(first.get("error") or (first.get("result") or {}).get("error"))[:120],
+                         vote_path)
+                if self._navigate_for_vote(vote_path, timeout):
+                    retry = self._run_vote_probe(args, max(12.0, timeout - first_budget),
+                                                 vote_path=vote_path)
+                    if retry is not None:
+                        retry["trace"] = (["retry_after_navigating_to_chat_page"]
+                                          + [str(t) for t in (first.get("trace") or [])]
+                                          + [str(t) for t in (retry.get("trace") or [])])
+                        data = retry
             if data is None:
                 result["error"] = "probe_no_answer"
                 return result
@@ -1611,7 +1716,53 @@ class BrowserEngine:
             result["trace"] = [str(t) for t in (data.get("trace") or [])]
             return result
 
-    def _run_vote_probe(self, args: dict, timeout: float) -> Optional[dict]:
+    @staticmethod
+    def _vote_worth_navigating(data: dict) -> bool:
+        """Is this a failure that standing on the right page could fix?"""
+        if data.get("ok") and isinstance(data.get("result"), dict):
+            # The action ran and answered; a business error (already voted,
+            # unknown session) will not change on another page.
+            return False
+        text = str(data.get("error") or "")
+        if not text or text in ("vote_timeout", "probe_no_answer", "no_window", "login_open"):
+            return False
+        if "UnrecognizedAction" in text or "not found on the server" in text:
+            return False  # a rotated action id: navigating does not help
+        return True
+
+    def _safe_path(self) -> str:
+        try:
+            return str(self.run_script("location.pathname") or "?")
+        except Exception:
+            return "?"
+
+    def _navigate_for_vote(self, vote_path: str, timeout: float) -> bool:
+        """Put the hidden window on the chat page the vote belongs to.
+
+        Never done while the person is looking at that window: they may be
+        mid-login or mid-check there, and a visible navigation would yank the
+        page away. A visible window that already sits on the chat route is
+        served by the page's own callServer anyway.
+        """
+        if not self.window_alive():
+            return False
+        if self.visible:
+            LOG.info("vote: not navigating — the arena.ai window is visible (%s)", self._safe_path())
+            return False
+        try:
+            if self._safe_path() == vote_path:
+                return self.wait_ready(15)
+            self.loaded = False
+            self.window.load_url(contracts.ORIGIN + vote_path)
+        except Exception:
+            LOG.exception("vote: could not open %s", vote_path)
+            return False
+        ready = self.wait_ready(max(10.0, min(timeout, 30.0)))
+        LOG.info("vote: chat page %s ready=%s", vote_path, ready)
+        return ready
+
+    def _run_vote_probe(self, args: dict, timeout: float,
+                        vote_path: Optional[str] = None) -> Optional[dict]:
         if not self.wait_ready(30):
             return None
         q: "queue.Queue" = queue.Queue()
@@ -1620,6 +1771,7 @@ class BrowserEngine:
             opts = json.dumps({"args": args, "v3key": contracts.KEYS["v3"],
                                "moduleId": _VOTE_MODULE_ID, "actionId": _VOTE_ACTION_ID,
                                "recaptchaAction": _VOTE_RECAPTCHA_ACTION,
+                               "votePath": vote_path, "routerTree": _VOTE_ROUTER_TREE,
                                "timeoutMs": max(5000, int((timeout - 5) * 1000))})
             self.run_script(_VOTE_JS.replace("__ARENA_OPTS__", opts))
             deadline = time.time() + timeout

@@ -1933,6 +1933,19 @@ def test_battle_vote_reveals_models_and_persists(web, monkeypatch):
     engine = _FakeVoteEngine()
     monkeypatch.setattr(appmod, "ENGINE", engine)
     _save_battle_chat(appmod)
+    # The action's argument list carries the arena model id of each lane next
+    # to the message ids (as the website's own vote request does); a Battle
+    # chat does not store them locally before the reveal, so they are read
+    # from the evaluation session.
+    monkeypatch.setattr(appmod, "_arena_get_json", lambda path, timeout=30: (
+        {"messages": [
+            {"id": "msg-a", "role": "assistant", "participantPosition": "a",
+             "parentMessageIds": ["u1"], "createdAt": "2026-01-01T00:00:01Z",
+             "content": "A", "modelId": "lane-model-a"},
+            {"id": "msg-b", "role": "assistant", "participantPosition": "b",
+             "parentMessageIds": ["u1"], "createdAt": "2026-01-01T00:00:02Z",
+             "content": "B", "modelId": "lane-model-b"},
+        ]}, None, 200))
     r = c.post(f"/api/chats/{_BATTLE_CHAT_ID}/vote", json={
         "value": "model_a", "pair_index": 0, "message_a_id": "msg-a", "message_b_id": "msg-b"})
     assert r.status_code == 200
@@ -1941,14 +1954,33 @@ def test_battle_vote_reveals_models_and_persists(web, monkeypatch):
     assert body["names"] == {"a": "Alpha Model", "b": "Beta Model"}
     assert body["model_a"] == "mid-a" and body["model_b"] == "mid-b"
     assert engine.votes == [{"evaluationSessionId": _BATTLE_EVAL_ID,
-                             "messageAId": "msg-a", "messageBId": "msg-b", "value": "model_a"}]
+                             "messageAId": "msg-a", "messageBId": "msg-b",
+                             "modelAId": "lane-model-a", "modelBId": "lane-model-b",
+                             "value": "model_a"}]
     saved = appmod._load_chat(_BATTLE_CHAT_ID)
     assert saved["messages"][1]["vote"] == "model_a"
     assert saved["messages"][1]["names"] == {"a": "Alpha Model", "b": "Beta Model"}
+    assert saved["messages"][1]["arena_model_ids"] == {"a": "mid-a", "b": "mid-b"}
     assert saved["model_a"] == "mid-a" and saved["model_b"] == "mid-b"
     again = c.post(f"/api/chats/{_BATTLE_CHAT_ID}/vote", json={"value": "tie", "pair_index": 0})
     assert again.status_code == 409
     assert len(engine.votes) == 1
+
+
+def test_battle_vote_still_submits_without_lane_model_ids(web, monkeypatch):
+    """An unreachable session must not stop the vote: ids simply stay out."""
+    appmod, c, *_ = web
+    engine = _FakeVoteEngine()
+    monkeypatch.setattr(appmod, "ENGINE", engine)
+    _save_battle_chat(appmod)
+    monkeypatch.setattr(appmod, "_arena_get_json",
+                        lambda path, timeout=30: (None, "arena.ai is offline", 0))
+    r = c.post(f"/api/chats/{_BATTLE_CHAT_ID}/vote", json={
+        "value": "model_b", "pair_index": 0, "message_a_id": "msg-a", "message_b_id": "msg-b"})
+    assert r.status_code == 200
+    assert engine.votes == [{"evaluationSessionId": _BATTLE_EVAL_ID,
+                             "messageAId": "msg-a", "messageBId": "msg-b",
+                             "value": "model_b"}]
 
 
 def test_battle_vote_resolves_message_ids_from_session(web, monkeypatch):
@@ -4289,3 +4321,103 @@ def test_save_chat_survives_a_locked_chat_file(web, monkeypatch):
     assert saved and saved["messages"][0]["text"] == "Привет"
     assert calls["n"] >= 2
     assert not (appmod.CHATS_DIR / chat_id / "chat.json.tmp").exists()
+
+
+def test_photo_without_text_is_refused_before_it_reaches_arena(web):
+    """arena.ai rejects a file with an empty text: ZodError on userMessage.
+
+    Field log of 2026-11-30 (desktop-11.log): the app posted
+    ``userMessage.content == ""`` with one image attachment and Arena
+    answered HTTP 400 "User message is invalid". The composer must say so
+    instead of sending a request that cannot succeed.
+    """
+    appmod, c, *_ = web
+    attachment = [{"name": "image.png", "contentType": "image/png",
+                   "url": "https://messages-prod.r2.cloudflarestorage.com/x/image.png"}]
+    r = c.post("/api/chat", json={"message": "   ", "attachments": attachment})
+    assert r.status_code == 400
+    body = r.get_json()
+    assert body["code"] == "text_required"
+    assert "at least one word" in body["error"]
+    # Nothing was sent anywhere: no chat appeared.
+    assert not (appmod.CHATS_DIR / (body.get("chat_id") or "-")).exists()
+    # The Google track has no such rule (its API accepts an image part alone).
+    g = c.post("/api/chat", json={"message": "", "track": "google",
+                                  "chat_id": "g-1", "attachments": attachment})
+    assert g.get_json().get("code") != "text_required"
+
+
+def test_vote_probe_targets_the_chat_route_with_the_router_tree():
+    """The action is dispatched against /c/<session>, like the website does.
+
+    Posting it to whatever page the hidden window sits on answers "{}" and
+    React then raises "An unexpected response was received from the server".
+    """
+    eng = BrowserEngine()
+    eng.loaded = True
+    seen = {}
+
+    def fake_run_script(js):
+        seen["js"] = js
+        eng._drive_queue.put(("vote", {"ok": True, "result": {"success": True},
+                                       "error": None, "trace": ["vote_via=flight_fetch"]}))
+        return True
+
+    eng.run_script = fake_run_script
+    eng.wait_ready = lambda timeout=0: True
+    out = eng._run_vote_probe({"evaluationSessionId": "S1"}, 5, vote_path="/c/S1")
+    assert out and out["ok"]
+    js = seen["js"]
+    assert '"votePath": "/c/S1"' in js
+    assert "Next-Router-State-Tree" in js
+    assert "%22(evaluation)%22" in js  # the captured router state tree
+    assert "x-nextjs-deployment-id" in js  # deployment headers on the retry
+
+
+def test_pairwise_vote_retries_from_the_chat_page():
+    eng = BrowserEngine()
+    eng.login_open = False
+    eng.ensure_window = lambda: True
+    calls = []
+    navigated = []
+
+    def probe(args, timeout, vote_path=None):
+        calls.append((vote_path, args.get("value")))
+        if len(calls) == 1:
+            return {"ok": False, "result": None, "trace": ["flight_pass1_err=Route answered {}"],
+                    "error": "Route answered {} instead of a flight stream: the action did not run on /c/S9"}
+        return {"ok": True, "result": {"success": True, "modelAId": "a", "modelBId": "b"},
+                "error": None, "trace": ["vote_via=page_ref"]}
+
+    eng._run_vote_probe = probe
+    eng._navigate_for_vote = lambda path, timeout: navigated.append(path) or True
+    res = eng.pairwise_vote({"evaluationSessionId": "S9", "value": "tie"})
+    assert res["ok"] and res["result"]["success"]
+    assert navigated == ["/c/S9"]
+    assert calls == [("/c/S9", "tie"), ("/c/S9", "tie")]
+    assert res["trace"][0] == "retry_after_navigating_to_chat_page"
+
+
+def test_pairwise_vote_does_not_navigate_when_the_first_try_works():
+    eng = BrowserEngine()
+    eng.login_open = False
+    eng.ensure_window = lambda: True
+    calls = []
+    eng._run_vote_probe = lambda args, timeout, vote_path=None: (
+        calls.append(vote_path) or
+        {"ok": True, "result": {"success": True}, "error": None, "trace": ["vote_via=flight_fetch"]})
+    eng._navigate_for_vote = lambda path, timeout: pytest.fail("must not navigate")
+    res = eng.pairwise_vote({"evaluationSessionId": "S2", "value": "model_a"})
+    assert res["ok"] and calls == ["/c/S2"]
+
+
+@pytest.mark.parametrize("data,worth", [
+    ({"ok": False, "error": "Route answered {} instead of a flight stream"}, True),
+    ({"ok": False, "error": "page_ref:An unexpected response was received|flight:{}"}, True),
+    ({"ok": False, "error": "UnrecognizedActionError: …"}, False),
+    ({"ok": False, "error": "vote_timeout"}, False),
+    ({"ok": False, "error": None}, False),
+    ({"ok": True, "result": {"success": False, "error": "already voted"}}, False),
+])
+def test_vote_worth_navigating(data, worth):
+    assert BrowserEngine._vote_worth_navigating(data) is worth

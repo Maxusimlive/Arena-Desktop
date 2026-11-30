@@ -1497,3 +1497,42 @@ def test_v57_voice_choice_stats_and_saved_summary_order(site):
         assert 'Played 1×' in card.inner_text()
         assert not errors, errors
         browser.close()
+
+
+def test_add_mcp_popover_closes_on_a_click_inside_settings(site):
+    """The menu must die on any click outside it — Settings still open.
+
+    Reported from the field: after pressing "Add MCP" in the Settings window
+    the menu stayed on screen until Settings itself was closed and something
+    else was clicked. The click-outside handler used to exempt everything
+    inside .modal-backdrop, which is exactly where the menu lives.
+    """
+    sync_api = pytest.importorskip('playwright.sync_api')
+    with sync_api.sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, args=['--no-sandbox'])
+        page = browser.new_page(viewport={'width': 1500, 'height': 950})
+        errors = []
+        page.on('pageerror', lambda err: errors.append(str(err)))
+        page.goto(site + '/?demo=1', wait_until='networkidle')
+        page.locator('[data-action="settings"]').first.click()
+        page.locator('#settings-tab-connectors').click()
+        add = page.locator('.modal-backdrop button', has_text='Add MCP').first
+        add.wait_for(timeout=10000)
+        add.click()
+        popover = page.locator('.popover[data-popover="1"]')
+        popover.wait_for(timeout=10000)
+        assert 'CLI command' in popover.inner_text()
+        # A click on the Settings window itself (outside the menu) closes the
+        # menu and leaves the Settings window open.
+        page.locator('.modal-backdrop .modal-head h2').first.click()
+        page.wait_for_function("() => !document.querySelector('.popover[data-popover=\"1\"]')",
+                               timeout=5000)
+        assert page.locator('.modal-backdrop').count() >= 1
+        # Pressing the trigger again toggles the menu closed, not open-again.
+        add.click()
+        popover.wait_for(timeout=10000)
+        add.click()
+        page.wait_for_function("() => !document.querySelector('.popover[data-popover=\"1\"]')",
+                               timeout=5000)
+        assert not errors
+        browser.close()

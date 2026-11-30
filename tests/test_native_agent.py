@@ -601,3 +601,20 @@ def test_history_merge_does_not_duplicate_the_tail_after_a_refresh():
     # The same transcript twice in a row changes nothing.
     again, added_again = history_sync.merge_messages(merged, remote)
     assert added_again == 0 and len(again) == len(merged)
+
+
+def test_agent_urls_strip_the_trigger_address_prefix():
+    """Arena's /api/chat/<id>/… routes validate a bare uuid path parameter.
+
+    The field log of 2026-11-28 shows the prefixed form reaching the network
+    (`/api/chat/agent-runner%3A01a22139-…/input`) and Arena answering
+    `ZodError: Invalid uuid` for path `["id"]`.
+    """
+    address = "agent-runner:01a22139-bc42-75af-be16-ed447a74ae73"
+    bare = "01a22139-bc42-75af-be16-ed447a74ae73"
+    assert na.chat_input_url("https://arena.ai", address).endswith(f"/api/chat/{bare}/input")
+    assert na.chat_events_url("https://arena.ai", address).endswith(f"/api/chat/{bare}/events")
+    assert na.chat_session_path(address) == f"/api/chat/{bare}/session"
+    # A bare uuid (and a plain session id) pass through untouched.
+    assert na.chat_input_url("https://arena.ai", bare).endswith(f"/api/chat/{bare}/input")
+    assert "%3A" not in na.chat_input_url("https://arena.ai", address)

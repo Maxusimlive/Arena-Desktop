@@ -73,7 +73,7 @@ def main(path: str) -> int:
     app = modules["arena.web.app"]
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.3.0", b"6.3.0" in app))
+    checks.append(("app: APP_VERSION 6.4.0", b"6.4.0" in app))
     checks.append(("app: native create direct with genuine-cx ladder",
                    b"genuine-cx+connectors" in app and b"_native_drive" not in app))
     checks.append(("app: turn-complete record detection + drain resume",
@@ -131,6 +131,37 @@ def main(path: str) -> int:
                    and b".assistant-lane.is-winner" in style_css and b".lane-tools" in style_css
                    and b".lane-collapsed-note" in style_css and b".thought-summary" in style_css
                    and b'body[data-mode="battle"] .message-list' in style_css))
+
+    google_m = modules["arena.google_http"]
+    checks.append(("6.4.0 google_http: Lens upload channel (protobuf, signed, vsrid)",
+                   b"LENS_UPLOAD_URL" in google_m and b"/v1/crupload" in google_m
+                   and b"/v1/gsessionid" in google_m and b"X-Goog-Api-Key" in google_m
+                   and b"def sapisid_authorization" in google_m and b"SAPISID1PHASH" in google_m
+                   and b"def build_crupload_request" in google_m and b"def build_upload_meta" in google_m
+                   and b"def vsrid_from_meta" in google_m and b"def parse_crupload_response" in google_m
+                   and b"def upload_image" in google_m))
+    checks.append(("6.4.0 google_http: the picture travels on /async/folif",
+                   b"FOLIF_URL" in google_m and b"def folif_params" in google_m
+                   and b'"vit": "img"' in google_m and b"def image_query_url" in google_m
+                   and b"def ask(self, query: str, image: Optional[dict] = None)" in google_m
+                   and b"IMAGE_VED" in google_m))
+    checks.append(("6.4.0 app: a Google turn uploads the picture before asking",
+                   b"_google_download_image" in app and b"_google_split_files" in app
+                   and b"client.upload_image(blob, declared)" in app
+                   and b"_google_ask_with_deadline(client, effective, image=image_ref)" in app
+                   and b"Sending the picture to Google" in app
+                   and b"google_http.image_query_url(effective, hl, image_ref)" in app))
+    checks.append(("6.4.0 app: documents are refused, not silently dropped",
+                   b"takes pictures, not documents" in app and b"google_no_files" in app))
+    checks.append(("6.4.0 app.js: Google composer refuses documents only",
+                   b"googleBlockedAttachments" in app_js
+                   and b"Google AI mode: pictures only" in app_js))
+    checks.append(("6.4.0 app.js: a token no longer rebuilds the whole chat",
+                   b"function patchStreamingLanes" in app_js
+                   and b"function laneStructureSignature" in app_js
+                   and b"function collectLaneNodes" in app_js
+                   and b"data-lane-body" in app_js and b"data-lane-key" in app_js
+                   and b".stream-cursor" in app_js))
 
     history_sync = modules["arena.history_sync"]
     checks.append(("history_sync: snapshot lastEventId cursor",

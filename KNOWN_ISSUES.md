@@ -12,7 +12,9 @@ Things that are broken or unfinished in Arena Desktop. Fixes and pull requests a
 
 ## Google AI mode
 
-- **Files are not sent to Google.** This build talks to Google AI mode over its `/async/folwr` HTTPS protocol: a text query plus the page tokens (`_xsrf`, `at`), with the hidden-window fallback loading a search URL. Neither path has an upload channel, and Google's own composer uploads through endpoints that need the live page session — so an attachment would reach Google as text only and it would answer "there is no image in your message" (reported 2026-11-30). Since 6.3.0 the composer and the local server refuse such a turn with that explanation instead of silently dropping the file; the chip stays in the transcript. Sending pictures to Google needs a real upload path (Google's lens/upload endpoints from inside the window) — not built yet.
+- **Documents are not sent to Google — pictures are.** Since 6.4.0 a picture travels through Google's own Lens channel (`/v1/gsessionid` → `/v1/crupload` → `/async/folif?…&vsrid=…&vit=img`), reconstructed from a browser capture. A PDF or any other document has no such channel in that capture, so the composer and the server refuse it with "Google AI mode takes pictures, not documents" and keep the file in the chat; Arena modes still send both.
+- **One picture per Google turn.** The recorded image query carries a single `vsrid`; with several attachments the first is sent and the card says how many stayed behind. Multi-image queries are not reverse-engineered yet.
+- **Google rate-limits this session often.** The field log shows `google http turn failed: throttled` on nearly every turn: Google answers the plain HTTPS request with its JavaScript interstitial. The turn then falls back to the Google window (which renders AI mode for real) and, since 6.4.0, opens the image query there when a picture was uploaded. Nothing to fix in the app — it is Google's pacing of the account/network.
 - **No conversation memory on Google's side.** Each turn is composed locally from the last couple of messages (`_google_compose_query`), so Google sees one query, not a thread.
 
 ## Chats

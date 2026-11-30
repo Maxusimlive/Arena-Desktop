@@ -21,9 +21,12 @@ it the module reports ``signed_out`` instead of pretending.
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import html as _html
 import json
 import logging
+import os
 import re
 import time
 import urllib.parse
@@ -34,6 +37,22 @@ LOG = logging.getLogger("arena.google.http")
 
 SEARCH_URL = "https://www.google.com/search"
 FOLWR_URL = "https://www.google.com/async/folwr"
+FOLIF_URL = "https://www.google.com/async/folif"
+
+# A picture goes to AI mode through Google's Lens front end, not through the
+# search URL. Captured from a real AI mode turn with an image attached
+# (www.google.com HAR, 2026-11-30 11:24:09-11:24:17):
+#   GET  lensfrontend-pa.clients6.google.com/v1/gsessionid   → sessionId + routing
+#   POST lensfrontend-pa.clients6.google.com/v1/crupload     → vsrid + gwsSessionId
+#   GET  www.google.com/async/folif?...&q=<text>&vsrid=...&gsessionid=...&vit=img
+# and Google then answered about the picture itself, so this is the channel.
+LENS_ORIGIN = "https://lensfrontend-pa.clients6.google.com"
+LENS_SESSION_URL = LENS_ORIGIN + "/v1/gsessionid"
+LENS_UPLOAD_URL = LENS_ORIGIN + "/v1/crupload"
+LENS_API_KEY = "AIzaSyBwQcjgmXUAsw5r4FZXO5t8_EZ_aUm_TGE"
+GOOGLE_ORIGIN = "https://www.google.com"
+IMAGE_VED = "1t:244952"          # the ved AI mode sends with an image query
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
 THREADS_URL = "https://www.google.com/httpservice/web/AimThreadsService/ListThreads"
 HOME_URL = "https://www.google.com/"
 
@@ -100,6 +119,283 @@ def has_auth_cookie(raw: str) -> bool:
 def _clean_cookie_header(raw: str) -> str:
     """Keep only the pairs, so a pasted header never carries stray text."""
     return "; ".join(f"{k}={v}" for k, v in cookie_pairs(raw))
+
+
+# --------------------------------------------------------------------------
+# the Lens upload: a hand-rolled protobuf (no dependency in the frozen build)
+# --------------------------------------------------------------------------
+def _read_varint(blob: bytes, index: int) -> Tuple[int, int]:
+    result = 0
+    shift = 0
+    while True:
+        byte = blob[index]
+        index += 1
+        result |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return result, index
+        shift += 7
+
+
+def _pb_varint(value: int) -> bytes:
+    value = int(value)
+    if value < 0:
+        value += 1 << 64
+    out = bytearray()
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        out.append(byte | 0x80 if value else byte)
+        if not value:
+            return bytes(out)
+
+
+def _pb_field_varint(field: int, value: int) -> bytes:
+    return _pb_varint((field << 3) | 0) + _pb_varint(value)
+
+
+def _pb_field_bytes(field: int, payload: bytes) -> bytes:
+    return _pb_varint((field << 3) | 2) + _pb_varint(len(payload)) + bytes(payload)
+
+
+def _pb_field_str(field: int, text: str) -> bytes:
+    return _pb_field_bytes(field, str(text if text is not None else "").encode("utf-8"))
+
+
+def _pb_fields(payload: bytes):
+    """Yield ``(field, wire_type, value)`` for one level of a protobuf message."""
+    index = 0
+    total = len(payload)
+    while index < total:
+        try:
+            tag, index = _read_varint(payload, index)
+        except IndexError:
+            return
+        field, wire = tag >> 3, tag & 7
+        if field == 0:
+            return
+        try:
+            if wire == 0:
+                value, index = _read_varint(payload, index)
+            elif wire == 2:
+                length, index = _read_varint(payload, index)
+                value = payload[index:index + length]
+                index += length
+            elif wire == 5:
+                value = payload[index:index + 4]
+                index += 4
+            elif wire == 1:
+                value = payload[index:index + 8]
+                index += 8
+            else:
+                return
+        except IndexError:
+            return
+        yield field, wire, value
+
+
+def _pb_read(payload: bytes, *path: int):
+    """First value at a nested field path (``2, 7, 1`` → field 2 → 7 → 1).
+
+    A varint comes back as ``int``, a length-delimited field as ``bytes``.
+    """
+    current = bytes(payload or b"")
+    for field in path:
+        found = None
+        for candidate, _wire, value in _pb_fields(current):
+            if candidate == field:
+                found = value
+                break
+        if found is None or not isinstance(found, bytes):
+            return found
+        current = found
+    return current
+
+
+def _pb_text(payload: bytes, *path: int) -> str:
+    value = _pb_read(payload, *path)
+    if isinstance(value, bytes):
+        try:
+            return value.decode("utf-8")
+        except UnicodeDecodeError:
+            return ""
+    return ""
+
+
+def sapisid_authorization(cookie: str, origin: str = GOOGLE_ORIGIN,
+                          ts: Optional[int] = None) -> str:
+    """The ``Authorization`` header Google's own front end sends to Lens.
+
+    Three labels, one digest: all of ``SAPISIDHASH``, ``SAPISID1PHASH`` and
+    ``SAPISID3PHASH`` carry ``<unix seconds>_<sha1(seconds SP SAPISID SP
+    origin)>`` over the same ``SAPISID`` cookie — checked token for token
+    against the capture of 2026-11-30.
+    """
+    secret = dict(cookie_pairs(cookie)).get("SAPISID") or ""
+    if not secret:
+        raise GoogleHTTPError(
+            "no_sapisid",
+            "The saved Google cookies have no SAPISID value, so a picture cannot be "
+            "signed for upload. Copy the whole Cookie request header again "
+            "(DevTools → Network → any google.com request → Request Headers → Cookie).")
+    stamp = int(ts if ts is not None else time.time())
+    digest = hashlib.sha1(f"{stamp} {secret} {origin}".encode("utf-8")).hexdigest()
+    token = f"{stamp}_{digest}"
+    return f"SAPISIDHASH {token} SAPISID1PHASH {token} SAPISID3PHASH {token}"
+
+
+def image_mime(data: bytes, declared: str = "") -> str:
+    """The mime Google should be told about, read from the bytes themselves."""
+    blob = bytes(data or b"")[:12]
+    if blob[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if blob[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if blob[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if blob[:4] == b"RIFF" and blob[8:12] == b"WEBP":
+        return "image/webp"
+    if blob[:2] == b"BM":
+        return "image/bmp"
+    if blob[:4] == b"\x00\x00\x01\x00":
+        return "image/x-icon"
+    if blob[:4] == b"\x00\x00\x00" and blob[4:8] not in (b"",):
+        return "image/avif" if b"ftypavif" in bytes(data or b"")[:16] else ""
+    media = str(declared or "").split(";", 1)[0].strip().lower()
+    return media if media.startswith("image/") else ""
+
+
+# Whole-hour offsets get a real city zone (that is what a browser reports);
+# anything else falls back to the IANA Etc/GMT names, whose signs are inverted.
+_OFFSET_ZONES = {
+    -8: "America/Los_Angeles", -7: "America/Denver", -6: "America/Chicago",
+    -5: "America/New_York", -4: "America/Halifax", -3: "America/Sao_Paulo",
+    0: "Europe/London", 1: "Europe/Paris", 2: "Europe/Berlin",
+    3: "Europe/Moscow", 4: "Asia/Baku", 5: "Asia/Tashkent",
+    6: "Asia/Almaty", 7: "Asia/Bangkok", 8: "Asia/Shanghai",
+    9: "Asia/Tokyo", 10: "Australia/Sydney", 12: "Pacific/Auckland",
+}
+
+
+def _iana_timezone() -> str:
+    """An IANA zone name for the local offset (UTC+3 → ``Europe/Moscow``)."""
+    try:
+        seconds = -(time.altzone if time.daylight else time.timezone)
+    except Exception:  # pragma: no cover - platform oddity
+        seconds = 0
+    hours = int(round(seconds / 3600.0))
+    if hours in _OFFSET_ZONES:
+        return _OFFSET_ZONES[hours]
+    if hours == 0:
+        return "Etc/UTC"
+    return f"Etc/GMT{-hours:+d}"
+
+
+_LOCALES = {"ru": ("ru-RU", "RU"), "en": ("en-US", "US"), "uk": ("uk-UA", "UA"),
+            "de": ("de-DE", "DE"), "fr": ("fr-FR", "FR"), "es": ("es-ES", "ES"),
+            "pt": ("pt-BR", "BR"), "pl": ("pl-PL", "PL"), "tr": ("tr-TR", "TR"),
+            "kk": ("kk-KZ", "KZ"), "be": ("be-BY", "BY")}
+
+
+def locale_pair(hl: str) -> Tuple[str, str]:
+    language = str(hl or "ru").split("-", 1)[0].split("_", 1)[0].strip().lower()
+    if language in _LOCALES:
+        return _LOCALES[language]
+    if len(language) == 2:
+        return f"{language}-{language.upper()}", language.upper()
+    return "ru-RU", "RU"
+
+
+def build_upload_meta(routing: Optional[dict], mime: str, *, hl: str = "ru",
+                      timezone: Optional[str] = None,
+                      request_id: Optional[int] = None,
+                      nonce: Optional[bytes] = None,
+                      ts_micros: Optional[int] = None) -> bytes:
+    """The upload descriptor: routing echo, random ids, timestamp, mime.
+
+    This exact message is what AI mode then quotes back as the ``vsrid`` of the
+    query (``base64url(meta)`` — verified byte for byte against the capture),
+    so it is built once and used for both the upload and the question.
+    """
+    routing = routing or {}
+    lro = routing.get("multimodalUnderstandingLroToken") or {}
+    backend = lro.get("backend") or {}
+    cache = routing.get("cacheOptions") or {}
+    route = (_pb_field_str(4, routing.get("cell"))
+             + _pb_field_varint(5, int(routing.get("task") or 0))
+             + _pb_field_bytes(8, _pb_field_str(1, lro.get("id"))
+                               + _pb_field_bytes(2, _pb_field_str(1, backend.get("bnsAddress"))))
+             + _pb_field_bytes(11, _pb_field_str(1, cache.get("cacheServerCell"))))
+    return (_pb_field_varint(1, request_id if request_id is not None
+                             else int.from_bytes(os.urandom(8), "big"))
+            + _pb_field_varint(2, 1)
+            + _pb_field_varint(3, 1)
+            + _pb_field_bytes(4, nonce if nonce is not None else os.urandom(16))
+            + _pb_field_bytes(6, route)
+            + _pb_field_varint(7, ts_micros if ts_micros is not None
+                               else int(time.time() * 1000000))
+            + _pb_field_varint(10, 0)
+            + _pb_field_str(13, mime))
+
+
+def vsrid_from_meta(meta: bytes) -> str:
+    """``vsrid`` as AI mode spells it: unpadded base64url of the descriptor."""
+    return base64.urlsafe_b64encode(bytes(meta or b"")).decode("ascii").rstrip("=")
+
+
+def build_crupload_request(routing: Optional[dict], image: bytes, mime: str, *,
+                           hl: str = "ru", meta: Optional[bytes] = None,
+                           timezone: Optional[str] = None,
+                           request_id: Optional[int] = None,
+                           nonce: Optional[bytes] = None,
+                           ts_micros: Optional[int] = None) -> bytes:
+    """The ``application/x-protobuf`` body of ``POST /v1/crupload``.
+
+    Field for field the request the browser sent in the capture: the upload
+    descriptor, the locale triple, then the picture itself.
+    """
+    if meta is None:
+        meta = build_upload_meta(routing, mime, hl=hl, timezone=timezone,
+                                 request_id=request_id, nonce=nonce,
+                                 ts_micros=ts_micros)
+    locale, country = locale_pair(hl)
+    client = (_pb_field_varint(1, 3) + _pb_field_varint(2, 38)
+              + _pb_field_bytes(4, _pb_field_str(1, locale) + _pb_field_str(2, country)
+                                + _pb_field_str(3, timezone or _iana_timezone())))
+    media = (_pb_field_bytes(1, _pb_field_bytes(1, image))
+             + _pb_field_bytes(3, _pb_field_bytes(6, _pb_field_varint(1, 1))))
+    inner = (_pb_field_bytes(1, _pb_field_bytes(3, meta) + _pb_field_bytes(4, client))
+             + _pb_field_bytes(3, media)
+             + _pb_field_str(4, ""))
+    return _pb_field_bytes(1, inner)
+
+
+def parse_crupload_response(body) -> Dict[str, str]:
+    """``vsrid`` and the session id AI mode quotes back, out of the reply.
+
+    The reply is base64 because the request asks for
+    ``X-Goog-Encode-Response-If-Executable: base64``; a raw protobuf answer is
+    accepted too, so either transport keeps working.
+    """
+    text = body if isinstance(body, str) else bytes(body or b"").decode("ascii", "replace")
+    candidates = []
+    stripped = text.strip()
+    if stripped:
+        try:
+            candidates.append(base64.b64decode(stripped, validate=False))
+        except Exception:
+            pass
+    if isinstance(body, bytes):
+        candidates.append(body)
+    for blob in candidates:
+        session = _pb_text(blob, 2, 7, 2)
+        if session:
+            # Field 2.7.2 is the session id AI mode quotes back on /async/folif
+            # (it is *not* the gwsSessionId of the first reply); 2.7.1 is the
+            # storage reference Google keeps for itself.
+            return {"gsessionid": session,
+                    "blobref": _pb_text(blob, 2, 7, 1),
+                    "cell": _pb_text(blob, 2, 7, 6, 4)}
+    return {}
 
 
 # --------------------------------------------------------------------------
@@ -445,6 +741,11 @@ def _attr(html: str, name: str) -> Optional[str]:
     return match.group(1) if match else None
 
 
+def _first_group(pattern: str, text: str) -> Optional[str]:
+    match = re.search(pattern, text or "")
+    return match.group(1) if match else None
+
+
 def page_tokens(html: str) -> Dict[str, Optional[str]]:
     """Everything ``/async/folwr`` needs, taken from the search page itself."""
     plain = _html.unescape(html or "")
@@ -455,6 +756,11 @@ def page_tokens(html: str) -> Dict[str, Optional[str]]:
         "mlros": _attr(plain, "data-lro-signature"),
         "srtst": _attr(plain, "data-srtst"),
         "xsrf": _attr(plain, "data-xsrf-folwr-token"),
+        # The image query (/async/folif) quotes three more page tokens. They
+        # are optional: folif_params drops whatever the page did not carry.
+        "mstk": _attr(plain, "data-mstk") or _first_group(r"mstk=(AUtExf[A-Za-z0-9_\-]{40,})", plain),
+        "sca_esv": _first_group(r"sca_esv=([0-9a-f]{8,32})", plain),
+        "elrc": _attr(plain, "data-elrc") or _first_group(r"elrc=([A-Za-z0-9_\-]{20,})", plain),
     }
 
 
@@ -474,6 +780,54 @@ def folwr_params(query: str, tokens: Dict[str, Optional[str]], hl: str) -> Dict[
         "async": "_fmt:adl,_xsrf:" + (tokens.get("xsrf") or ""),
     }
     return {k: v for k, v in params.items() if v}
+
+
+def folif_params(query: str, tokens: Dict[str, Optional[str]], hl: str,
+                 image: Dict[str, str]) -> Dict[str, str]:
+    """``/async/folif`` — the AI mode query that carries a picture.
+
+    Parameter set from the capture: the page tokens, the question, and the
+    three image fields (``vsrid``, ``gsessionid``, ``vit=img``).
+    """
+    image = image or {}
+    params = {
+        "srtst": tokens.get("srtst") or "",
+        "ei": tokens.get("ei") or "",
+        "q": query,
+        "yv": "3",
+        "hl": hl,
+        "udm": "50",
+        "aep": "1",
+        "cs": "1",
+        "lns_mode": "cvst",
+        "sca_esv": tokens.get("sca_esv") or "",
+        "stkp": "0",
+        "csuir": "0",
+        "elrc": tokens.get("elrc") or "",
+        "mstk": tokens.get("mstk") or "",
+        "ved": IMAGE_VED,
+        "vsrid": image.get("vsrid") or "",
+        "gsessionid": image.get("gsessionid") or "",
+        "vit": "img",
+        "async": "_fmt:adl,_xsrf:" + (tokens.get("xsrf") or ""),
+    }
+    return {k: v for k, v in params.items() if v}
+
+
+def image_query_url(query: str, hl: str, image: Dict[str, str]) -> str:
+    """A search URL that opens the same image turn in a real browser window.
+
+    Used when HTTPS is rate-limited: the window renders AI mode itself, and
+    these three parameters are what makes it an image question.
+    """
+    image = image or {}
+    params = {"q": query, "udm": "50", "hl": hl or "ru"}
+    if image.get("vsrid"):
+        params["vsrid"] = image["vsrid"]
+    if image.get("gsessionid"):
+        params["gsessionid"] = image["gsessionid"]
+        params["vit"] = "img"
+    return SEARCH_URL + "?" + urllib.parse.urlencode(params)
 
 
 # --------------------------------------------------------------------------
@@ -540,6 +894,97 @@ class GoogleHTTP:
             raise GoogleHTTPError("network", f"Google did not answer: {type(exc).__name__}: {exc}")
         return response
 
+    def _post(self, url: str, *, params=None, headers=None, data=None):
+        merged = dict(BASE_HEADERS)
+        merged["Cookie"] = self.cookie
+        merged.update(headers or {})
+        try:
+            response = self.session.post(url, params=params, headers=merged, data=data,
+                                         timeout=self.timeout)
+        except Exception as exc:
+            raise GoogleHTTPError("network", f"Google did not answer: {type(exc).__name__}: {exc}")
+        return response
+
+    def _lens_headers(self, content_type: str = "") -> Dict[str, str]:
+        """Headers of a browser call to the Lens front end (same-origin: google.com)."""
+        headers = dict(ASYNC_HEADERS)
+        headers.update({
+            "Accept": "*/*",
+            "Origin": GOOGLE_ORIGIN,
+            "Referer": GOOGLE_ORIGIN + "/",
+            "Sec-Fetch-Site": "same-site",
+            "X-Goog-Api-Key": LENS_API_KEY,
+            "X-Goog-AuthUser": "0",
+            "X-Goog-Encode-Response-If-Executable": "base64",
+            "Authorization": sapisid_authorization(self.cookie),
+        })
+        if content_type:
+            headers["Content-Type"] = content_type
+        return headers
+
+    def upload_image(self, image: bytes, mime: str = "") -> dict:
+        """Put a picture where AI mode can see it.
+
+        ``GET /v1/gsessionid`` → routing, ``POST /v1/crupload`` → the session
+        id the query quotes back, and the ``vsrid`` is the base64url of the
+        descriptor we built for the upload (all three verified against the
+        capture). Returns ``{"vsrid", "gsessionid", "mime", "bytes"}``.
+        """
+        blob = bytes(image or b"")
+        if not blob:
+            raise GoogleHTTPError("empty_image", "The picture is empty.")
+        if len(blob) > MAX_IMAGE_BYTES:
+            raise GoogleHTTPError(
+                "image_too_big",
+                f"The picture is {len(blob) // (1024 * 1024)} MB; Google AI mode takes "
+                f"up to {MAX_IMAGE_BYTES // (1024 * 1024)} MB per image.")
+        media = image_mime(blob, mime)
+        if not media:
+            raise GoogleHTTPError(
+                "not_an_image",
+                "That file is not a picture Google AI mode can read (jpeg, png, gif, "
+                "webp, bmp). Send it to an Arena mode instead.")
+        started = time.time()
+        reply = self._get(LENS_SESSION_URL, headers=self._lens_headers())
+        if reply.status_code != 200:
+            raise GoogleHTTPError(
+                "lens_session_http_%d" % reply.status_code,
+                f"Google's upload service answered HTTP {reply.status_code} when asked "
+                "for an upload session.")
+        try:
+            info = reply.json()
+        except ValueError:
+            raise GoogleHTTPError(
+                "lens_session",
+                "Google's upload service did not return a session (the cookies may be "
+                "signed out for lensfrontend-pa.clients6.google.com).")
+        session_id = str(info.get("sessionId") or "")
+        routing = info.get("routingInfo") or {}
+        if not session_id:
+            raise GoogleHTTPError("lens_session", "Google's upload service returned no session id.")
+        meta = build_upload_meta(routing, media, hl=self.hl)
+        body = build_crupload_request(routing, blob, media, hl=self.hl, meta=meta)
+        upload = self._post(LENS_UPLOAD_URL, params={"gsessionid": session_id},
+                            headers=self._lens_headers("application/x-protobuf"), data=body)
+        if upload.status_code != 200:
+            raise GoogleHTTPError(
+                "upload_http_%d" % upload.status_code,
+                f"Google refused the picture upload with HTTP {upload.status_code}"
+                + (f": {(upload.text or '')[:160]}" if upload.status_code >= 400 else "."))
+        parsed = parse_crupload_response(upload.text if upload.text else upload.content)
+        query_session = parsed.get("gsessionid") or str(info.get("gwsSessionId") or "")
+        if not query_session:
+            raise GoogleHTTPError(
+                "upload_no_session",
+                "Google accepted the upload but returned no session for the question, "
+                "so the picture cannot be attached to it.")
+        result = {"vsrid": vsrid_from_meta(meta), "gsessionid": query_session,
+                  "mime": media, "bytes": len(blob),
+                  "elapsed": round(time.time() - started, 1)}
+        LOG.info("google image uploaded: %s bytes as %s in %ss",
+                 result["bytes"], result["mime"], result["elapsed"])
+        return result
+
     # -- public ----------------------------------------------------------
     def account(self) -> dict:
         """Who is signed in, according to Google itself (no window needed)."""
@@ -552,8 +997,13 @@ class GoogleHTTP:
             info.update(_account_label(body))
         return info
 
-    def ask(self, query: str) -> dict:
-        """One AI mode answer: ``{"text", "sources", "chars", "elapsed"}``."""
+    def ask(self, query: str, image: Optional[dict] = None) -> dict:
+        """One AI mode answer: ``{"text", "sources", "chars", "elapsed"}``.
+
+        With ``image`` (as returned by :meth:`upload_image`) the question goes
+        to ``/async/folif`` and carries the picture; without it, to
+        ``/async/folwr`` exactly as before.
+        """
         query = _squash(query)
         if not query:
             raise GoogleHTTPError("empty", "The message is empty.")
@@ -588,8 +1038,13 @@ class GoogleHTTP:
                 "no_tokens",
                 "Google returned a page without AI mode tokens — it may be showing "
                 "a consent or 'unusual traffic' check for this session.")
-        stream = self._get(FOLWR_URL, params=folwr_params(query, tokens, self.hl),
-                           headers=ASYNC_HEADERS)
+        if image and image.get("vsrid"):
+            url, params = FOLIF_URL, folif_params(query, tokens, self.hl, image)
+        else:
+            url, params = FOLWR_URL, folwr_params(query, tokens, self.hl)
+        LOG.info("google ask: %s (%s params, image=%s)",
+                 url.rsplit("/", 1)[-1], len(params), bool(image and image.get("vsrid")))
+        stream = self._get(url, params=params, headers=ASYNC_HEADERS)
         body = stream.text or ""
         text = answer_markdown(body)
         if not text:
@@ -610,6 +1065,7 @@ class GoogleHTTP:
             "chars": len(text),
             "elapsed": round(time.time() - started, 1),
             "query": query,
+            "image": bool(image and image.get("vsrid")),
         }
 
     def threads(self, limit: int = 40) -> List[dict]:

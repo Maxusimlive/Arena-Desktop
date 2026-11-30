@@ -1,3 +1,21 @@
+## Arena Desktop v6.4.0
+
+Built from the two artefacts you sent: a browser capture of a **real Google AI mode
+turn with a picture attached** (`www.google.com` HAR of 2026-11-30 11:24) and
+`desktop-12.log`. The capture turned out to contain the whole upload channel, so
+pictures now really go to Google — and the log confirmed the 6.2.1 vote fix works.
+
+### New in 6.4.0
+
+- **Pictures are sent to Google AI mode.** The capture shows AI mode attaching an image through Google's Lens front end, in three calls: `GET lensfrontend-pa.clients6.google.com/v1/gsessionid` (routing for the upload, signed with `SAPISIDHASH`/`SAPISID1PHASH`/`SAPISID3PHASH` over the `SAPISID` cookie and the public Lens API key), `POST /v1/crupload` with an `application/x-protobuf` body carrying the picture, and then the question itself on `GET www.google.com/async/folif?…&q=<text>&vsrid=<descriptor>&gsessionid=<session>&vit=img`. All three are implemented from the capture: the protobuf request body is built field by field and was verified **byte for byte** against the recorded one, the `vsrid` is the unpadded base64url of that same descriptor (which is what the recording proves — decoding the captured `vsrid` gives exactly the descriptor Google was sent), and the `gsessionid` the question quotes is the one from the *upload* reply, not from the first call. In the recording Google answered "Да, я вижу это изображение" and described the screenshot, so this is the channel that works. In the app: attach a picture in Google AI mode, and the turn shows "Sending the picture to Google…", then asks with it. A second picture in the same turn is reported as not sent (the recorded query carries one `vsrid`), and if the upload is refused the turn says so in the card and still asks the question as text instead of failing. When HTTPS is rate-limited (your log shows `google http turn failed: throttled` on every turn), the Google window now opens the *image* query URL, so the picture is on the page it renders.
+- **Documents are refused, not dropped.** Google's image channel takes pictures; a PDF or other file has no equivalent in the capture, so the composer and the server say "Google AI mode takes pictures, not documents" and keep the file in the chat. Arena modes still send both.
+
+### Fixed in 6.4.0
+
+- **The chat no longer flickers while an answer streams.** Every token used to rebuild the entire message list: the text blinked, the three "wave" dots next to `Generating…` lost most of their frames because their animation restarted on each rebuild, and the cursor stuttered. A token now rewrites only the body of the lane that is streaming — the card, its header, the dots and the blinking cursor stay in the DOM — and a full rebuild happens only when something structural changes (a source arrived, a tool card updated, the vote came in, a lane collapsed…) or, for Agent turns with live tool cards, at most every 2 s as a safety valve. Plain text turns can stay on the fast path indefinitely.
+- **Battle voting: confirmed in the field.** `desktop-12.log` records three successful votes through the 6.2.1 path — `vote: ok=True success=True` for `tie` (10:33), `model_a` (11:15) and `both_bad` (11:16), each returning the revealed model ids. No change was needed; the earlier failures in the same log (08:54, 09:41) are from the build before it.
+- **Photos in Battle reach arena.ai.** The log shows two battle turns with an image attachment returning `HTTP 200` — the 6.2.1 "a file needs a text" rule holds and the attachment shape is accepted.
+
 ## Arena Desktop v6.3.0
 
 Two things from your report of 2026-11-30: pictures never reached **Google AI mode**,

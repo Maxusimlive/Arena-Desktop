@@ -5251,6 +5251,7 @@ You can start with a more structured option: one script, short captions, and a c
       class: `message-assistant assistant-lane${lane.streaming ? ' is-streaming' : ''}`
         + `${isWinner ? ' is-winner' : ''}${lane.collapsed ? ' is-collapsed' : ''}`
         + `${lane.expanded ? ' is-expanded' : ''}`,
+      'data-lane-key': `${uiKey || `turn:${turn.msgEnd ?? 'live'}`}:${key}`,
       'aria-label': `${lane.modelName || (key === 'b' ? "Model B" : "Model A")}, response`
     });
     laneCardRefs.set(card, { lane, turn, key });
@@ -5390,6 +5391,7 @@ You can start with a more structured option: one script, short captions, and a c
 
     const markdown = el('div', {
       class: `markdown${hasWorkTimeline ? ' markdown-summary' : ''}${lane.collapsed ? ' markdown-collapsed' : ''}`,
+      'data-lane-body': baseKey,
       ...(hasWorkTimeline ? { 'data-lane-summary': baseKey } : {})
     });
     if (visibleText) markdown.appendChild(renderMarkdown(visibleText));
@@ -6496,6 +6498,104 @@ You can start with a more structured option: one script, short captions, and a c
   let _renderRaf = 0;
   let _renderTimer = 0;
   let _lastRenderAt = 0;
+  // While an answer streams in, rebuilding the whole list per token made the
+  // text blink and restarted every CSS animation (the three "wave" dots lost
+  // most of their frames). So a token only rewrites the body of the lane that
+  // is actually streaming; the card, its header and the dots stay in the DOM.
+  let _laneNodes = new Map();
+  let _lastStructureSig = '';
+  let _lastFullRenderAt = 0;
+
+  function laneStructureSignature() {
+    const parts = [];
+    state.messages.forEach((turn, turnIndex) => {
+      if (turn.divider) { parts.push(`d${turnIndex}:${turn.divider.length}`); return; }
+      const uiKey = `${state.activeChatId || 'new'}:${turn.msgEnd ?? turn.id ?? turnIndex}`;
+      parts.push(`t${uiKey}:u=${(turn.user?.content || '').length}`
+        + `:f=${(turn.user?.attachments || []).length}:v=${turn.vote || ''}`
+        + `:r=${turn.revealed ? 1 : 0}:e=${turn.error ? (turn.error.length || 1) : 0}`
+        + `:n=${(turn.notices || []).length}:ck=${turn.checkpoints ? (turn.checkpoints.length || 1) : 0}`);
+      Object.keys(turn.lanes || {}).sort().forEach((key) => {
+        const lane = turn.lanes[key] || {};
+        parts.push(`L${uiKey}:${key}:s=${lane.streaming ? 1 : 0}:d=${lane.done ? 1 : 0}`
+          + `:er=${lane.error ? 1 : 0}:${(lane.errors || []).length}:st=${lane.stopped ? 1 : 0}`
+          + `:m=${lane.modelName || ''}:o=${lane.modelOrg || ''}:id=${lane.modelId || ''}`
+          + `:nt=${(lane.notices || []).length}:ac=${(lane.activities || []).length}`
+          + `:ag=${(lane.agentStages || []).length}:sc=${(lane.sources || []).length}`
+          + `:md=${(lane.media || []).length}:mc=${(lane.mediaChoices || []).length}`
+          + `:pm=${(lane.permissions || []).length}:ar=${(lane.artifacts || []).length}`
+          + `:c=${lane.collapsed ? 1 : 0}:w=${lane.expanded ? 1 : 0}:rz=${lane.reasoning ? 1 : 0}`);
+      });
+    });
+    // Blocks that live outside a turn must not be starved by the fast path.
+    const todos = activeTodos();
+    parts.push(`x:${(state.pendingPermissions || []).length}:${(state.pendingQuestions || []).length}`
+      + `:${(state.pendingMediaChoices || []).length}:${(state.nativeSubagents || []).length}`
+      + `:${todos.length}:${todos.filter((it) => it.status === 'done').length}`
+      + `:${state.historyLoading ? 1 : 0}:${state.historyError ? 1 : 0}`
+      + `:${state.generating ? 1 : 0}:${state.messages.length}`);
+    return parts.join('|');
+  }
+
+  function collectLaneNodes() {
+    _laneNodes = new Map();
+    if (!els.messageList) return;
+    els.messageList.querySelectorAll('.assistant-lane[data-lane-key]').forEach((card) => {
+      _laneNodes.set(card.getAttribute('data-lane-key'), {
+        card,
+        body: card.querySelector('[data-lane-body]'),
+        reasoning: card.querySelector('.reasoning-content'),
+        text: null,
+        reasoningText: null
+      });
+    });
+  }
+
+  function lanesCarryWorkTimeline() {
+    return state.messages.some((turn) => Object.values(turn.lanes || {}).some((lane) => (
+      (lane.activities || []).length || (lane.agentStages || []).length
+      || (lane.media || []).length || (lane.mediaChoices || []).length
+      || (lane.artifacts || []).length || (lane.permissions || []).length
+    )));
+  }
+
+  function patchStreamingLanes() {
+    let patched = 0;
+    state.messages.forEach((turn, turnIndex) => {
+      const uiKey = `${state.activeChatId || 'new'}:${turn.msgEnd ?? turn.id ?? turnIndex}`;
+      Object.keys(turn.lanes || {}).forEach((key) => {
+        const lane = turn.lanes[key];
+        if (!lane || !lane.streaming) return;
+        const ref = _laneNodes.get(`${uiKey}:${key}`);
+        if (!ref || !ref.card.isConnected) return;
+        if (ref.body) {
+          const text = visibleLaneText(lane);
+          if (ref.text !== text) {
+            // The blinking cursor stays in the DOM on purpose: removing and
+            // re-adding it would restart its animation on every token, which
+            // is exactly the stutter this path exists to remove.
+            const cursor = ref.body.querySelector('.stream-cursor');
+            Array.from(ref.body.childNodes).forEach((node) => { if (node !== cursor) node.remove(); });
+            const fragment = document.createDocumentFragment();
+            if (text) fragment.appendChild(renderMarkdown(text));
+            else fragment.appendChild(el('span', { class: 'loading-block' },
+              el('span', { class: 'loading-spinner' }),
+              el('span', { text: "Waiting for response text…" })));
+            ref.body.insertBefore(fragment, cursor || null);
+            if (!cursor && text) ref.body.appendChild(el('span', { class: 'stream-cursor', 'aria-hidden': 'true' }));
+            ref.text = text;
+          }
+        }
+        if (ref.reasoning && lane.reasoning && ref.reasoningText !== lane.reasoning) {
+          ref.reasoning.textContent = lane.reasoning;
+          ref.reasoningText = lane.reasoning;
+        }
+        patched += 1;
+      });
+    });
+    return patched > 0;
+  }
+
   function renderMessages({ preserveScroll = true, immediate = false } = {}) {
     if (!els.messageList) return;
     // The lane layout is mode-aware (Battle/Side by Side get a wider reading
@@ -6517,6 +6617,26 @@ You can start with a more structured option: one script, short captions, and a c
     const content = els.content;
     const previousScroll = content?.scrollTop || 0;
     const wasNearBottom = content ? content.scrollHeight - content.scrollTop - content.clientHeight < 140 : true;
+
+    // A token arrived and nothing else changed: rewrite the streaming body
+    // only. A full rebuild is forced at least every 2s as a safety valve, so
+    // a missed structural change can never stay missed for long.
+    // Plain text turns can stay on the fast path for a long time; Agent/tool
+    // turns mutate cards in place (status, output), so they get a full rebuild
+    // every 2s as a safety valve.
+    const valveMs = lanesCarryWorkTimeline() ? 2000 : 20000;
+    if (state.streaming && _laneNodes.size && performance.now() - _lastFullRenderAt < valveMs) {
+      const signature = laneStructureSignature();
+      if (signature === _lastStructureSig && patchStreamingLanes()) {
+        if (content && (!preserveScroll || wasNearBottom)) {
+          content.scrollTop = content.scrollHeight;
+        } else if (content) {
+          content.scrollTop = previousScroll;
+        }
+        return;
+      }
+    }
+
     const uiSnapshot = captureMessageUiState();
     clear(els.messageList);
 
@@ -6612,6 +6732,9 @@ You can start with a more structured option: one script, short captions, and a c
     const todos = renderUnattachedTodos();
     if (todos) els.messageList.appendChild(todos);
     restoreMessageUiState(uiSnapshot);
+    _lastStructureSig = laneStructureSignature();
+    _lastFullRenderAt = performance.now();
+    collectLaneNodes();
 
     if (content) {
       if (!preserveScroll || wasNearBottom) {
@@ -7076,7 +7199,7 @@ You can start with a more structured option: one script, short captions, and a c
     else if (noAuth && state.track !== 'google') disabledReason = "First, log in in a separate window or using cookies";
     else if (!text && !readyAttachments().length) disabledReason = "Enter a message or attach a file";
     else if (!text && readyAttachments().length && state.track !== 'google') disabledReason = "Add a text to the file: Arena refuses an attachment without a word";
-    else if (readyAttachments().length && state.track === 'google') disabledReason = "Google AI mode does not receive files: remove them (×) or switch to Arena";
+    else if (googleBlockedAttachments().length) disabledReason = "Google AI mode takes pictures, not documents: remove the file (×) or switch to Arena";
     else if (state.track !== 'google' && !requiredModelsReady()) disabledReason = state.modelsLoading ? "Loading models"
       : state.modelsError ? "Models unavailable"
         : "Select a model";
@@ -7089,8 +7212,8 @@ You can start with a more structured option: one script, short captions, and a c
       const base = (TRACK_COPY[state.track === 'google' ? 'google' : 'arena'] || {}).placeholder || 'Ask anything…';
       els.prompt.placeholder = wantsText
         ? 'Add a few words to the file — Arena refuses a photo without a text…'
-        : (readyAttachments().length && state.track === 'google'
-          ? 'Google AI mode does not receive files — remove them (×) or switch to Arena…'
+        : (googleBlockedAttachments().length
+          ? 'Google AI mode takes pictures, not documents — remove the file (×) or switch to Arena…'
           : base);
     }
 
@@ -8849,6 +8972,13 @@ You can start with a more structured option: one script, short captions, and a c
   function readyAttachments() {
     return state.attachments.filter((item) => item.status === 'ready' && item.result);
   }
+  // Pictures travel to Google AI mode through its Lens upload; a document has
+  // no such channel, so only those are refused on the Google track.
+  function googleBlockedAttachments() {
+    if (state.track !== 'google') return [];
+    return readyAttachments().filter((item) => !String(item.mediaType || item.result?.contentType || '')
+      .toLowerCase().startsWith('image/'));
+  }
   function attachmentMetaText(item) {
     if (item.status === 'error') return item.error || 'Upload failed';
     const image = item.imageMeta || {};
@@ -9092,10 +9222,10 @@ You can start with a more structured option: one script, short captions, and a c
       updateComposerState();
       return;
     }
-    if (readyAttachments().length && state.track === 'google') {
-      toast('Google AI mode does not receive files in this build — its protocol is text-only. '
-            + 'Remove the file (×) to send the text, or ask with the photo in an Arena mode.',
-            'warning', 'Google AI mode: no files');
+    if (googleBlockedAttachments().length) {
+      toast('Google AI mode takes pictures, not documents. Remove that file (×) to send the text, '
+            + 'or ask in an Arena mode, which does send files.',
+            'warning', 'Google AI mode: pictures only');
       focusComposer();
       updateComposerState();
       return;

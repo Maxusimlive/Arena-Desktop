@@ -85,10 +85,14 @@ def test_client_refuses_cookies_without_a_session():
 
 
 # -- tokens ----------------------------------------------------------------
-def test_page_tokens_reads_the_six_attributes():
+def test_page_tokens_reads_the_folwr_attributes():
     tokens = gh.page_tokens(SEARCH_PAGE)
     assert tokens == {"ei": "EI123", "garc": "GARC123", "mlro": "TOKEN",
-                      "mlros": "SIG", "srtst": "SRT:123", "xsrf": "FWR:1"}
+                      "mlros": "SIG", "srtst": "SRT:123", "xsrf": "FWR:1",
+                      # The image query (/async/folif) quotes three more page
+                      # tokens; a plain search shell carries none of them, and
+                      # folif_params drops whatever is empty.
+                      "mstk": None, "sca_esv": None, "elrc": None}
 
 
 def test_folwr_params_keep_the_async_header():

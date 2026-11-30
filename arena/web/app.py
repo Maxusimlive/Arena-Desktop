@@ -288,7 +288,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.3.0"
+APP_VERSION = "6.4.0"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -9687,7 +9687,7 @@ class _GoogleDeadline(RuntimeError):
     """The turn spent its whole budget without an answer."""
 
 
-def _google_ask_with_deadline(client, query: str, budget: float = None):
+def _google_ask_with_deadline(client, query: str, budget: float = None, image=None):
     """``client.ask`` with a hard ceiling on wall-clock time.
 
     ``requests`` timeouts bound a single socket operation, not a whole turn:
@@ -9701,7 +9701,7 @@ def _google_ask_with_deadline(client, query: str, budget: float = None):
 
     def work():
         try:
-            box["result"] = client.ask(query)
+            box["result"] = client.ask(query, image=image) if image else client.ask(query)
         except BaseException as exc:  # handed back to the caller below
             box["error"] = exc
 
@@ -9720,6 +9720,48 @@ def _google_ask_with_deadline(client, query: str, budget: float = None):
     if isinstance(result, dict):
         result.setdefault("elapsed", round(time.time() - started, 1))
     return result
+
+
+def _google_split_files(files):
+    """(pictures, everything else) — AI mode takes pictures, not documents."""
+    images, docs = [], []
+    for item in files or []:
+        media = str(item.get("contentType") or item.get("mediaType") or "").split(";", 1)[0].strip().lower()
+        (images if media.startswith("image/") else docs).append(item)
+    return images, docs
+
+
+def _google_download_image(item, limit: int = None):
+    """Bytes of an attached picture, fetched from its upload link.
+
+    The attachment the composer produced is an arena.ai storage URL; Google
+    needs the picture itself, so it is downloaded here (bounded, once) and
+    handed to the Lens upload.
+    """
+    cap = int(limit if limit is not None else google_http.MAX_IMAGE_BYTES)
+    url = str(item.get("url") or "")
+    if not url.startswith("https://"):
+        raise google_http.GoogleHTTPError(
+            "image_no_url", "That picture has no https upload link, so it cannot be "
+                            "forwarded to Google. Attach it again.")
+    try:
+        response = requests.get(url, timeout=90, stream=True,
+                                headers={"User-Agent": f"Arena-Desktop/{APP_VERSION}"})
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        raise google_http.GoogleHTTPError(
+            "image_download", f"The picture could not be read back from storage: {exc}")
+    blob = b""
+    for chunk in response.iter_content(1 << 16):
+        blob += chunk
+        if len(blob) > cap:
+            raise google_http.GoogleHTTPError(
+                "image_too_big",
+                f"The picture is larger than {cap // (1024 * 1024)} MB, which Google AI "
+                "mode does not take.")
+    if not blob:
+        raise google_http.GoogleHTTPError("empty_image", "The picture arrived empty.")
+    return blob, str(item.get("contentType") or "")
 
 
 def _google_track_stream(chat_id, message, attachments=None):
@@ -9743,22 +9785,19 @@ def _google_track_stream(chat_id, message, attachments=None):
     LOG.info("google turn: chat %s first=%s (%s chars, %s file(s))",
              chat_id[:8], first, len(message), len(files))
 
-    if files:
-        # Google AI mode's transport here is the /async/folwr HTTPS protocol:
-        # a text query plus page tokens. It has no file channel we can
-        # authenticate (the site's composer uploads through Google's own
-        # lens/upload endpoints, which need the page's live session), so a
-        # turn with a file would reach Google as text only — exactly the
-        # "I don't see any image" answer the field report showed. Say that
-        # instead of silently dropping the file, and keep it in the chat.
+    pictures, documents = _google_split_files(files)
+    if documents:
+        # A picture travels through Google's Lens upload (see google_http);
+        # a document has no such channel in this build, and asking anyway
+        # would produce the "I see no file" answer from the field report.
         def _no_files():
             yield _sse({"type": "chat", "chat_id": chat_id})
+            names = ", ".join(str(item.get("name") or "file") for item in documents[:3])
             yield _sse({"type": "error", "code": "google_no_files",
-                        "message": "Google AI mode did not receive the file: this build talks to it "
-                                   "over its text-only HTTPS protocol, which has no channel for "
-                                   "images. The file stays in this chat — remove it (×) and send the "
-                                   "text alone, or ask the same question with the photo in an Arena "
-                                   "mode, which does send attachments.",
+                        "message": "Google AI mode takes pictures, not documents: "
+                                   f"{names} cannot be sent to it. The file stays in this "
+                                   "chat — remove it (×) and send the text alone, or ask "
+                                   "in an Arena mode, which does send files.",
                         "retry": False})
         return Response(
             stream_with_context(_sse_wrap(_no_files(), chat_id=chat_id)),
@@ -9781,6 +9820,7 @@ def _google_track_stream(chat_id, message, attachments=None):
         answer = ""
         sources = []
         http_error = None
+        image_ref = None
 
         # Plain HTTPS first: the answer lives in /async/folwr, so no window is
         # needed for a normal turn.
@@ -9791,13 +9831,40 @@ def _google_track_stream(chat_id, message, attachments=None):
                 "No Google session is saved yet. Add one with 'Use cookies' or by "
                 "signing in to the Google window.")
         else:
-            yield _sse({"type": "agent", "stage": "Google AI mode is writing…"})
             effective = _google_compose_query(message, messages[:-1], hl)
+            if pictures:
+                # Upload first: /async/folif needs the vsrid and the session id
+                # that the upload returns, so the picture has to be in Google's
+                # hands before the question is asked.
+                yield _sse({"type": "agent", "stage": "Sending the picture to Google…"})
+                try:
+                    blob, declared = _google_download_image(pictures[0])
+                    image_ref = client.upload_image(blob, declared)
+                    LOG.info("google image ready: %s bytes %s vsrid=%s…",
+                             image_ref.get("bytes"), image_ref.get("mime"),
+                             str(image_ref.get("vsrid"))[:16])
+                    if len(pictures) > 1:
+                        yield _sse({"type": "notice", "model": "a",
+                                    "text": f"Google AI mode was sent the first picture only "
+                                            f"({len(pictures) - 1} more stayed in the chat)."})
+                except google_http.GoogleHTTPError as exc:
+                    LOG.info("google image upload failed: %s", exc.code)
+                    image_ref = None
+                    yield _sse({"type": "notice", "model": "a",
+                                "text": f"The picture did not reach Google ({exc.message}) "
+                                        "— the question was sent as text only."})
+                except Exception as exc:
+                    LOG.exception("google image upload crashed")
+                    image_ref = None
+                    yield _sse({"type": "notice", "model": "a",
+                                "text": f"The picture did not reach Google "
+                                        f"({type(exc).__name__}) — the question was sent as text only."})
+            yield _sse({"type": "agent", "stage": "Google AI mode is writing…"})
             # A turn must never be able to sit here forever: the browser shows
             # a spinning card until *something* arrives, so the wait is bounded
             # and its expiry is reported like any other Google error.
             try:
-                result = _google_ask_with_deadline(client, effective)
+                result = _google_ask_with_deadline(client, effective, image=image_ref)
             except google_http.GoogleHTTPError as exc:
                 LOG.info("google http turn failed: %s", exc.code)
                 http_error = exc
@@ -9849,7 +9916,10 @@ def _google_track_stream(chat_id, message, attachments=None):
                 yield _sse({"type": "agent", "stage": "Google AI mode (WebView)…"})
                 w_text = ""
                 try:
-                    target_url = engine.search_url(effective, hl)
+                    # With an uploaded picture the window has to open the image
+                    # query, or Google would answer the text alone again.
+                    target_url = (google_http.image_query_url(effective, hl, image_ref)
+                                  if image_ref else engine.search_url(effective, hl))
                     LOG.info("[google-fallback] start: url_len=%d window=%s ready=%s",
                              len(target_url), bool(engine.window),
                              getattr(engine, "_ready", None))
@@ -9908,7 +9978,8 @@ def _google_track_stream(chat_id, message, attachments=None):
             elif has_window and code == "human_check":
                 # Only a person can clear this: put the page in front of them
                 # instead of waiting for an answer that will not come.
-                engine.load(engine.search_url(effective, hl))
+                engine.load(google_http.image_query_url(effective, hl, image_ref)
+                            if image_ref else engine.search_url(effective, hl))
                 engine.show()
                 yield _sse({"type": "error", "code": code,
                             "message": (http_error.message if http_error else "")

@@ -4347,37 +4347,111 @@ def test_photo_without_text_is_refused_before_it_reaches_arena(web):
     assert g.get_json().get("code") != "text_required"
 
 
-def test_google_track_says_the_file_did_not_travel(web):
-    """Google AI mode must not pretend it saw a photo it never received.
+def test_google_track_refuses_a_document_it_cannot_send(web):
+    """Google AI mode takes pictures; a document must not be dropped silently.
 
-    Field report of 2026-11-30 (image-70.png): the person attached a picture
-    in Google AI mode, and Google answered "there are no images in your
-    message". The Google transport here is /async/folwr — a text query plus
-    page tokens — and google_http.py has no upload channel, so a file was
-    silently dropped while the UI showed it as attached. The turn now says so
-    out loud, keeps the file in the transcript, and never asks Google a
-    question that cannot include it.
+    Field report of 2026-11-30 (image-70.png): the person attached a file in
+    Google AI mode and Google answered "there are no images in your message",
+    because the file never left the app. Pictures now travel through Google's
+    own Lens upload (see test_google_track_sends_the_picture_to_google), but a
+    document has no such channel — so the turn says so instead of asking
+    Google a question that cannot contain the file, and keeps it in the chat.
     """
     appmod, c, *_ = web
     chat_id = "77777777-7777-4777-8777-777777777777"
+    attachment = [{"name": "report.pdf", "contentType": "application/pdf",
+                   "url": "https://messages-prod.r2.cloudflarestorage.com/x/report.pdf"}]
+    r = c.post("/api/chat", json={"message": "что в файле?", "track": "google",
+                                  "chat_id": chat_id, "attachments": attachment})
+    assert r.status_code == 200
+    body = r.get_data(as_text=True)
+    assert "google_no_files" in body
+    assert "takes pictures, not documents" in body
+    assert "report.pdf" in body
+    # The bubble the person sees keeps its chip: the file is in the transcript.
+    saved = appmod._load_chat(chat_id)
+    assert saved and saved["source"] == "google"
+    stored = saved["messages"][0]["attachments"][0]
+    assert stored == {"name": "report.pdf", "contentType": "application/pdf",
+                      "url": "https://messages-prod.r2.cloudflarestorage.com/x/report.pdf"}
+
+
+def test_google_track_sends_the_picture_to_google(web, monkeypatch):
+    """An attached picture is uploaded to Google and quoted in the question.
+
+    The capture of a real AI mode turn with an image (www.google.com HAR of
+    2026-11-30 11:24) shows the channel: ``GET lensfrontend…/v1/gsessionid`` →
+    ``POST lensfrontend…/v1/crupload`` → ``GET /async/folif?…&vsrid=…&vit=img``,
+    and Google then described the picture. The turn must therefore upload the
+    bytes and ask with the reference — never ask a text-only question while the
+    UI shows a picture attached.
+    """
+    appmod, c, *_ = web
+    chat_id = "88888888-8888-4888-8888-888888888888"
+    calls = {}
+
+    class FakeGoogle:
+        hl = "ru"
+
+        def upload_image(self, blob, mime=""):
+            calls["upload"] = (len(blob), mime)
+            return {"vsrid": "VS", "gsessionid": "GS", "mime": "image/png", "bytes": len(blob)}
+
+        def ask(self, query, image=None):
+            calls["ask"] = {"query": query, "image": image}
+            return {"text": "Да, я вижу изображение.", "sources": [], "chars": 24,
+                    "elapsed": 0.4, "query": query, "image": bool(image)}
+
+    monkeypatch.setattr(appmod, "_google_http_client", lambda hl="", cookie="": FakeGoogle())
+    monkeypatch.setattr(appmod, "_google_download_image",
+                        lambda item, limit=None: (b"\x89PNG fake bytes", "image/png"))
     attachment = [{"name": "photo.png", "contentType": "image/png",
                    "url": "https://messages-prod.r2.cloudflarestorage.com/x/photo.png"}]
     r = c.post("/api/chat", json={"message": "что на фото?", "track": "google",
                                   "chat_id": chat_id, "attachments": attachment})
     assert r.status_code == 200
     body = r.get_data(as_text=True)
-    assert "google_no_files" in body
-    assert "did not receive the file" in body
-    # The bubble the person sees keeps its chip: the file is in the transcript.
+    assert "google_no_files" not in body
+    assert "Sending the picture to Google" in body
+    assert "вижу изображение" in body
+    # The picture was uploaded, and the question quoted it.
+    assert calls["upload"] == (len(b"\x89PNG fake bytes"), "image/png")
+    assert calls["ask"]["image"] == {"vsrid": "VS", "gsessionid": "GS",
+                                     "mime": "image/png", "bytes": len(b"\x89PNG fake bytes")}
+    assert calls["ask"]["query"].startswith("что на фото?")
+    # The transcript keeps the chip the person saw while typing.
     saved = appmod._load_chat(chat_id)
-    assert saved and saved["source"] == "google"
-    stored = saved["messages"][0]["attachments"][0]
-    assert stored == {"name": "photo.png", "contentType": "image/png",
-                      "url": "https://messages-prod.r2.cloudflarestorage.com/x/photo.png"}
-    # A text-only Google turn still goes to Google (no refusal in the stream).
-    clean = c.post("/api/chat", json={"message": "привет", "track": "google",
-                                      "chat_id": chat_id})
-    assert "google_no_files" not in clean.get_data(as_text=True)
+    assert saved["messages"][0]["attachments"][0]["name"] == "photo.png"
+
+
+def test_google_track_answers_as_text_when_the_upload_fails(web, monkeypatch):
+    """A refused upload is a notice next to the answer, not a dead turn."""
+    appmod, c, *_ = web
+    from arena import google_http
+
+    class FakeGoogle:
+        hl = "ru"
+
+        def upload_image(self, blob, mime=""):
+            raise google_http.GoogleHTTPError("lens_session_http_403",
+                                              "Google's upload service answered HTTP 403.")
+
+        def ask(self, query, image=None):
+            assert image is None, "a failed upload must not be quoted as sent"
+            return {"text": "Ответ без картинки.", "sources": [], "chars": 18,
+                    "elapsed": 0.3, "query": query, "image": False}
+
+    monkeypatch.setattr(appmod, "_google_http_client", lambda hl="", cookie="": FakeGoogle())
+    monkeypatch.setattr(appmod, "_google_download_image",
+                        lambda item, limit=None: (b"\x89PNG bytes", "image/png"))
+    r = c.post("/api/chat", json={
+        "message": "что на фото?", "track": "google",
+        "chat_id": "99999999-9999-4999-8999-999999999999",
+        "attachments": [{"name": "photo.png", "contentType": "image/png",
+                         "url": "https://messages-prod.r2.cloudflarestorage.com/x/photo.png"}]})
+    body = r.get_data(as_text=True)
+    assert "did not reach Google" in body
+    assert "Ответ без картинки." in body
 
 
 def test_vote_probe_targets_the_chat_route_with_the_router_tree():

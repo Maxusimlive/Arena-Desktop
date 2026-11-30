@@ -71,7 +71,7 @@ def main(path: str) -> int:
                    and b"createPairwiseFeedback" in engine))
 
     app = modules["arena.web.app"]
-    checks.append(("app: APP_VERSION 6.0.0", b"6.0.0" in app))
+    checks.append(("app: APP_VERSION 6.2.1", b"6.2.1" in app))
     checks.append(("app: native create direct with genuine-cx ladder",
                    b"genuine-cx+connectors" in app and b"_native_drive" not in app))
     checks.append(("app: turn-complete record detection + drain resume",
@@ -93,6 +93,19 @@ def main(path: str) -> int:
     checks.append(("app: battle vote endpoint + id resolver",
                    b"_evaluation_pair_message_ids" in app and b"/vote" in app
                    and b"arena_message_ids" in app))
+    checks.append(("6.2.1 engine: vote dispatched on the chat route with the router tree",
+                   b"Next-Router-State-Tree" in engine and b"flightAttempts" in engine
+                   and b"(evaluation)" in engine and b"_navigate_for_vote" in engine
+                   and b"x-arena-web-deployment" in engine))
+    checks.append(("6.2.1 app: vote carries the lane model ids",
+                   b"arena_model_ids" in app and b"modelAId" in app))
+    checks.append(("6.2.1 app: a file without a text is refused locally",
+                   b"text_required" in app and b"does not accept a file without a text" in app))
+    checks.append(("6.2.1 app.js: composer asks for a text and the menu closes inside Settings",
+                   b"Add a text to the file" in app_js
+                   and b"refuses a photo without a text" in app_js
+                   and b"event.target.closest?.('.modal-backdrop')) return" not in app_js
+                   and b"activePopover.trigger === trigger" in app_js))
 
     history_sync = modules["arena.history_sync"]
     checks.append(("history_sync: snapshot lastEventId cursor",
@@ -131,7 +144,7 @@ def main(path: str) -> int:
     checks.append(("app.js: persistent resize + real icon helpers + local MCP Add",
                    b"setupLayoutResize" in app_js and b"arenaDesktop.layout.v1" in app_js
                    and b"ORG_LOGOS" in app_js and b"connectorLogoNode" in app_js
-                   and b"accountAvatarNode" in app_js and b"openAddConnectorModal('local')" in app_js))
+                   and b"accountAvatarNode" in app_js and b"openAddMcpPopover" in app_js))
     checks.append(("app.js: no composer agent switch",
                    b"agent-kind-btn" not in app_js))
     checks.append(("app.js: composer refresh syncs selection controls and models nav",

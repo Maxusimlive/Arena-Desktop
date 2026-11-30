@@ -293,3 +293,51 @@ def test_ask_without_a_picture_still_goes_to_folwr():
     result = client.ask("привет")
     assert result["image"] is False
     assert session.calls[1]["url"] == gh.FOLWR_URL
+
+
+# --------------------------------------------------------------------------
+# a picture the answering session cannot read (desktop-13.log, 2026-11-30 11:52)
+# --------------------------------------------------------------------------
+EXPIRED_EN = """
+<div data-sn-op="2"><div class="n6owBd awi2gc">The uploaded file expired or you don't have access to it.</div></div>
+<div class="n6owBd awi2gc">Try sending the picture again.</div>
+"""
+
+EXPIRED_RU = """
+<div data-sn-op="2"><div class="n6owBd awi2gc">Срок действия загруженного файла истёк, или у вас нет доступа к нему.</div></div>
+<div class="n6owBd awi2gc">Попробуйте отправить изображение ещё раз.</div>
+"""
+
+
+def test_expired_picture_card_is_recognised_in_both_languages():
+    """The card Google shows for a dead blob, in the two languages seen in the field."""
+    assert gh.image_ref_expired(gh.answer_markdown(EXPIRED_EN))
+    assert gh.image_ref_expired(gh.answer_markdown(EXPIRED_RU))
+    # An answer that merely talks about a file is not that card.
+    assert not gh.image_ref_expired("Файл загружен, я вижу изображение.")
+    assert not gh.image_ref_expired("")
+
+
+def test_ask_refuses_to_hand_back_the_expired_picture_card():
+    """Quoting a picture Google cannot read is an error, not an answer.
+
+    The turn has to be able to tell "Google described nothing" from "Google
+    answered with its expired-file card", because only the second one is fixed
+    by uploading again inside the session that answers.
+    """
+    session = FakeSession([FakeResponse(SEARCH_PAGE), FakeResponse(EXPIRED_EN)])
+    client = gh.GoogleHTTP(COOKIE, hl="ru", session=session)
+    with pytest.raises(gh.GoogleHTTPError) as err:
+        client.ask("что на фото?", image={"vsrid": "VS", "gsessionid": "GS"})
+    assert err.value.code == "image_ref_expired"
+    assert "another session" in err.value.message
+    assert session.calls[1]["url"] == gh.FOLIF_URL
+
+
+def test_ask_keeps_the_same_words_when_no_picture_was_quoted():
+    """A text-only turn may legitimately talk about an expired upload."""
+    session = FakeSession([FakeResponse(SEARCH_PAGE), FakeResponse(EXPIRED_EN)])
+    client = gh.GoogleHTTP(COOKIE, hl="ru", session=session)
+    result = client.ask("что случилось с файлом?")
+    assert "expired" in result["text"]
+    assert session.calls[1]["url"] == gh.FOLWR_URL

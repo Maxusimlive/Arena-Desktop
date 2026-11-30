@@ -4454,6 +4454,175 @@ def test_google_track_answers_as_text_when_the_upload_fails(web, monkeypatch):
     assert "Ответ без картинки." in body
 
 
+# --------------------------------------------------------------------------
+# Google AI mode with a picture when the *window* answers the turn
+# --------------------------------------------------------------------------
+GOOGLE_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24 + b"field-picture"
+
+GOOGLE_ROUTING = {
+    "cell": "lu",
+    "task": 39,
+    "multimodalUnderstandingLroToken": {
+        "id": "lfe-dummy:11111111-2222-3333-4444-555555555555",
+        "backend": {"bnsAddress": "/bns/lu/borg/lu/bns/lens-frontend-api/prod.lens-frontend-api/123"},
+    },
+    "cacheOptions": {"cacheServerCell": "lu"},
+}
+
+EXPIRED_CARD = "The uploaded file expired or you don't have access to it."
+
+
+class FakeGoogleWindow:
+    """The Google window, able to run both Lens calls from inside the page."""
+
+    hl = "ru"
+
+    def __init__(self, answers):
+        self.window = object()          # a live window: the fallback may use it
+        self.answers = list(answers)
+        self.loaded = []
+        self.shown = 0
+        self.sessions = 0
+        self.posts = []
+
+    def search_url(self, query, hl=""):
+        return "https://www.google.com/search?udm=50&q=" + str(query)
+
+    def load(self, url):
+        self.loaded.append(url)
+
+    def show(self):
+        self.shown += 1
+
+    def lens_session(self):
+        self.sessions += 1
+        return {"ok": True, "id": "WIN-UPLOAD-%d" % self.sessions, "gws": "GWS-1",
+                "routing": GOOGLE_ROUTING}
+
+    def lens_post(self, body, session_id=""):
+        from arena import google_http
+        import base64
+        self.posts.append((bytes(body), session_id))
+        reply = google_http._pb_field_bytes(2, google_http._pb_field_bytes(7, (
+            google_http._pb_field_str(1, "blob-%d" % len(self.posts))
+            + google_http._pb_field_str(2, "WIN-QUERY-%d" % len(self.posts)))))
+        return {"ok": True, "status": 200, "body": base64.b64encode(reply).decode()}
+
+    def _answer_text(self):
+        # The first read is the first answer; later reads see the last one.
+        return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+    def clean_answer(self, raw, query):
+        return str(raw or "").strip()
+
+
+class ThrottledGoogle:
+    """Plain HTTPS: the upload works, the question hits Google's JS interstitial."""
+
+    hl = "ru"
+
+    def upload_image(self, blob, mime=""):
+        return {"vsrid": "JAR-VSRID", "gsessionid": "JAR-SESSION", "mime": mime,
+                "bytes": len(blob), "via": "http"}
+
+    def ask(self, query, image=None):
+        from arena import google_http
+        raise google_http.GoogleHTTPError("throttled", "Google is showing its JS check.")
+
+
+def _google_window_turn(web, monkeypatch, answers):
+    """Run one Google AI mode turn with a picture that the window must answer."""
+    from arena import google_http
+    appmod, c, *_ = web
+    real_sleep = time.sleep
+    monkeypatch.setattr(appmod.time, "sleep", lambda seconds: real_sleep(0.05))
+    engine = FakeGoogleWindow(answers)
+    monkeypatch.setattr(appmod, "GOOGLE_ENGINE", engine)
+    monkeypatch.setattr(appmod, "_google_http_client",
+                        lambda hl="", cookie="": ThrottledGoogle())
+    monkeypatch.setattr(appmod, "_google_download_image",
+                        lambda item, limit=None: (GOOGLE_PNG, "image/png"))
+    chat_id = "aaaaaaaa-bbbb-4ccc-8ddd-%012d" % len(answers)
+    response = c.post("/api/chat", json={
+        "message": "что на фото?", "track": "google", "chat_id": chat_id,
+        "attachments": [{"name": "photo.png", "contentType": "image/png",
+                         "url": "https://messages-prod.r2.cloudflarestorage.com/x/photo.png"}]})
+    return appmod, engine, response.get_data(as_text=True), google_http
+
+
+def test_google_window_fallback_uploads_the_picture_inside_the_window(web, monkeypatch):
+    """A picture the window answers about must be uploaded by the window.
+
+    Field evidence of 2026-11-30 11:52 (desktop-13.log + image-78.png): the
+    upload ran over plain HTTPS with the saved cookie jar, the turn was then
+    throttled and answered by the Google *window* — another session — and
+    Google replied "The uploaded file expired or you don't have access to it".
+    Both Lens calls now happen inside the page, and the question quotes that
+    page's own session.
+    """
+    _appmod, engine, body, google_http = _google_window_turn(
+        web, monkeypatch, ["Да, я вижу это же изображение."])
+    assert "вижу это же изображение" in body
+    # One in-page session, one in-page upload carrying the real bytes.
+    assert engine.sessions == 1 and len(engine.posts) == 1
+    posted, session_id = engine.posts[0]
+    assert session_id == "WIN-UPLOAD-1"
+    assert google_http._pb_read(posted, 1, 3, 1, 1) == GOOGLE_PNG
+    # The window was sent to the image turn of *its own* session, not the jar's.
+    assert len(engine.loaded) == 1
+    url = engine.loaded[0]
+    assert "vit=img" in url and "gsessionid=WIN-QUERY-1" in url
+    assert "JAR-VSRID" not in url and "JAR-SESSION" not in url
+    assert EXPIRED_CARD not in body
+
+
+def test_google_window_uploads_again_when_the_page_quotes_a_dead_picture(web, monkeypatch):
+    """The expired-file card is a signal to re-upload, never an answer."""
+    _appmod, engine, body, _gh = _google_window_turn(
+        web, monkeypatch, [EXPIRED_CARD, "Теперь вижу: на фото кот."])
+    assert "на фото кот" in body
+    assert EXPIRED_CARD not in body and "expired" not in body
+    assert engine.sessions == 2 and len(engine.posts) == 2
+    assert len(engine.loaded) == 2
+    assert "gsessionid=WIN-QUERY-2" in engine.loaded[1]
+
+
+def test_google_window_never_hands_back_the_expired_picture_card(web, monkeypatch):
+    """When even the window cannot read the blob, the turn says so — in its own words."""
+    _appmod, engine, body, _gh = _google_window_turn(web, monkeypatch, [EXPIRED_CARD])
+    assert "image_access" in body
+    assert "cannot read the uploaded picture" in body
+    # The card itself never reaches the bubble, and the window is left open so
+    # the person can sign in again in the session that must read the picture.
+    assert EXPIRED_CARD not in body
+    assert engine.shown == 1
+    assert engine.sessions == 2  # it tried once more before giving up
+
+
+def test_google_window_fallback_without_a_picture_still_loads_the_search_page(web, monkeypatch):
+    """No picture, no Lens calls: the window just renders the question."""
+    from arena import google_http
+    appmod, c, *_ = web
+    real_sleep = time.sleep
+    monkeypatch.setattr(appmod.time, "sleep", lambda seconds: real_sleep(0.05))
+    engine = FakeGoogleWindow(["Обычный ответ без картинки."])
+    monkeypatch.setattr(appmod, "GOOGLE_ENGINE", engine)
+
+    class NoUploadGoogle:
+        hl = "ru"
+
+        def ask(self, query, image=None):
+            raise google_http.GoogleHTTPError("throttled", "Google is showing its JS check.")
+
+    monkeypatch.setattr(appmod, "_google_http_client", lambda hl="", cookie="": NoUploadGoogle())
+    r = c.post("/api/chat", json={"message": "привет", "track": "google",
+                                  "chat_id": "cccccccc-dddd-4eee-8fff-cccccccccccc"})
+    body = r.get_data(as_text=True)
+    assert "Обычный ответ без картинки." in body
+    assert engine.sessions == 0 and engine.posts == []
+    assert "udm=50" in engine.loaded[0]
+
+
 def test_vote_probe_targets_the_chat_route_with_the_router_tree():
     """The action is dispatched against /c/<session>, like the website does.
 
@@ -4528,3 +4697,161 @@ def test_pairwise_vote_does_not_navigate_when_the_first_try_works():
 ])
 def test_vote_worth_navigating(data, worth):
     assert BrowserEngine._vote_worth_navigating(data) is worth
+
+# --------------------------------------------------------------------------
+# the startup gate: components with an install, the demo dependency, sign-in
+# --------------------------------------------------------------------------
+def _readiness(client, step):
+    r = client.get(f"/api/readiness?check={step}")
+    assert r.status_code == 200, r.get_data(as_text=True)
+    return r.get_json()
+
+
+def test_startup_gate_markup_is_in_the_page(web):
+    """The gate has to exist in the DOM, or nothing renders it and it never runs."""
+    _appmod, c, *_ = web
+    body = c.get("/").get_data(as_text=True)
+    for marker in ('id="bootGate"', 'class="boot-gate"', 'id="bootSteps"',
+                   'id="bootProgressFill"', 'id="bootHint"', 'id="bootContinue"',
+                   'id="bootSelftest"', "Getting Arena Desktop ready"):
+        assert marker in body, marker
+
+
+def test_startup_gate_runs_before_the_app_and_can_be_skipped():
+    """The walk happens first; a gate that cannot render must not trap anyone."""
+    js = (Path(__file__).resolve().parent.parent / "arena" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    boot_fn = js.split("async function boot() {", 1)[1].split("\nasync function startApp()", 1)[0]
+    assert "await runBootGate();" in boot_fn
+    assert "dismissBootGate();" in boot_fn            # a broken check never locks the app
+    assert "if (!window._appStarted) return;" in boot_fn  # the gate waits on the person
+    assert "params.get('boot') !== '0'" in boot_fn     # --no-boot / ?boot=0 skips it
+    assert "if (!list) { dismissBootGate(); return; }" in js
+
+
+def test_startup_gate_offers_an_install_for_a_missing_component():
+    """A missing dependency is fixable from the screen, not only nameable."""
+    js = (Path(__file__).resolve().parent.parent / "arena" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "function bootAddComponentRows(row, item)" in js
+    assert 'if (item.id === "dependencies") {' in js
+    assert '"/api/bootstrap/install"' in js
+    assert '"/api/bootstrap/components"' in js          # progress while it installs
+    assert "bootWatchInstall" in js and "bootPaintComponents" in js
+    assert 'btn.textContent = comp.id === "arena-selftest" ? "Install (test)" : "Install";' in js
+
+
+def test_startup_gate_signs_in_through_dedicated_windows_not_settings():
+    """No working account: the way forward is a sign-in *window* of its own."""
+    js = (Path(__file__).resolve().parent.parent / "arena" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    accounts_actions = js.split('if (item.id !== "accounts") return;', 1)[1]
+    assert "Sign in to Arena" in accounts_actions and "Sign in to Google" in accounts_actions
+    assert "await API.login();" in accounts_actions          # POST /api/login {method:"window"}
+    assert '"/api/google/sign-in"' in js                     # the Google window, on Google's page
+    assert "This is a separate window from Arena sign-in." in js
+    # The gate never routes the person into Settings to fix an account.
+    assert "openSettings" not in accounts_actions
+    # …and it refuses to continue while nothing is signed in.
+    footer = js.split("function updateBootFooterControls() {", 1)[1].split("\nfunction dismissBootGate()", 1)[0]
+    assert "continueBtn.hidden = !anySignedIn;" in footer
+    assert "Sign in to Arena or Google to continue." in footer
+
+
+def test_readiness_dependencies_step_lists_the_components(web, monkeypatch, tmp_path):
+    appmod, c, *_ = web
+    monkeypatch.setattr(appmod.bootstrap.config, "CONFIG_DIR", tmp_path)
+    from arena import components
+    monkeypatch.setattr(components, "detect", lambda refresh=False: [
+        {"id": "webview2", "name": "Microsoft Edge WebView2 Runtime", "installed": True,
+         "version": "126.0.2592.68", "purpose": "Renders the app window.",
+         "install_kind": "bootstrapper", "source": "Microsoft"},
+        {"id": "cloudflared", "name": "cloudflared (Cloudflare Tunnel)", "installed": False,
+         "version": None, "purpose": "Agent Gateway tunnel.",
+         "install_kind": "download", "source": "github.com/cloudflare/cloudflared"},
+    ])
+    monkeypatch.setattr(components, "install_status", lambda: {"jobs": {}})
+    item = _readiness(c, "dependencies")
+    rows = {row["id"]: row for row in item["components"]}
+    assert rows["webview2"]["state"] == "ok"
+    assert rows["cloudflared"]["state"] == "warn"
+    assert rows["cloudflared"]["install"]["id"] == "cloudflared"
+    assert "cloudflared" in item["detail"]
+    assert item["selftest_available"] is True
+    # The demo dependency is not listed until the person asks for it.
+    assert appmod.bootstrap.SELFTEST_ID not in rows
+
+
+def test_readiness_dependencies_step_fails_on_a_missing_required_component(web, monkeypatch, tmp_path):
+    appmod, c, *_ = web
+    monkeypatch.setattr(appmod.bootstrap.config, "CONFIG_DIR", tmp_path)
+    from arena import components
+    monkeypatch.setattr(components, "detect", lambda refresh=False: [
+        {"id": "webview2", "name": "Microsoft Edge WebView2 Runtime", "installed": False,
+         "version": None, "purpose": "Renders the app window.",
+         "install_kind": "bootstrapper", "source": "Microsoft"},
+    ])
+    monkeypatch.setattr(components, "install_status", lambda: {"jobs": {}})
+    item = _readiness(c, "dependencies")
+    assert item["components_blocking"] == ["webview2"]
+    assert item["ok"] is False
+    assert "webview2 is not installed" in item["detail"]
+    assert item["action"] and "Install the missing component from this screen" in item["action"]
+
+
+def test_bootstrap_components_endpoint_reports_the_rows(web, monkeypatch, tmp_path):
+    appmod, c, *_ = web
+    monkeypatch.setattr(appmod.bootstrap.config, "CONFIG_DIR", tmp_path)
+    from arena import components
+    monkeypatch.setattr(components, "detect", lambda refresh=False: [
+        {"id": "node", "name": "Node.js", "installed": True, "version": "v22.1.0",
+         "purpose": "npx MCP servers.", "install_kind": "winget", "source": "winget"},
+    ])
+    monkeypatch.setattr(components, "install_status",
+                        lambda: {"jobs": {"node": {"state": "running", "progress": 55}}})
+    payload = c.get("/api/bootstrap/components").get_json()
+    assert payload["version"] == appmod.APP_VERSION
+    row = payload["components"][0]
+    assert row["id"] == "node" and row["state"] == "installing" and row["progress"] == 55
+    assert payload["installing"] == ["node"] and payload["ok"] is False
+
+
+def test_bootstrap_install_refuses_an_unknown_component(web, monkeypatch, tmp_path):
+    appmod, c, *_ = web
+    monkeypatch.setattr(appmod.bootstrap.config, "CONFIG_DIR", tmp_path)
+    from arena import components
+    monkeypatch.setattr(components, "detect", lambda refresh=False: [])
+    r = c.post("/api/bootstrap/install", json={"id": "not-a-component"})
+    assert r.status_code == 404
+    assert r.get_json()["ok"] is False
+
+
+def test_bootstrap_test_dependency_can_be_added_and_installed(web, monkeypatch, tmp_path):
+    """The demo dependency proves the whole screen works, and downloads nothing."""
+    appmod, c, *_ = web
+    monkeypatch.setattr(appmod.bootstrap.config, "CONFIG_DIR", tmp_path)
+    from arena import components
+    monkeypatch.setattr(components, "detect", lambda refresh=False: [])
+    monkeypatch.setattr(components, "install_status", lambda: {"jobs": {}})
+
+    r = c.post("/api/bootstrap/selftest", json={"on": True})
+    assert r.status_code == 200 and r.get_json()["selftest"]["on"] is True
+    rows = {row["id"]: row for row in _readiness(c, "dependencies")["components"]}
+    demo = rows[appmod.bootstrap.SELFTEST_ID]
+    assert demo["state"] == "missing"
+    assert demo["install"]["id"] == appmod.bootstrap.SELFTEST_ID
+
+    r = c.post("/api/bootstrap/install", json={"id": appmod.bootstrap.SELFTEST_ID})
+    assert r.status_code == 200 and r.get_json()["ok"] is True
+    deadline = time.time() + 8.0
+    while time.time() < deadline:
+        payload = c.get("/api/bootstrap/components").get_json()
+        row = next(x for x in payload["components"] if x["id"] == appmod.bootstrap.SELFTEST_ID)
+        if row["state"] == "ok":
+            break
+        time.sleep(0.05)
+    assert row["state"] == "ok" and row["install"] is None
+    assert row["label"] == appmod.bootstrap.SELFTEST_LABEL
+    # Nothing was downloaded for it: the whole install is one small local file.
+    assert (tmp_path / "boot-selftest.json").exists()
+    assert list(tmp_path.iterdir()) == [tmp_path / "boot-selftest.json"]
+
+    r = c.post("/api/bootstrap/selftest", json={"on": False})
+    assert r.get_json()["selftest"]["on"] is False

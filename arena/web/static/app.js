@@ -549,7 +549,7 @@
         credentials: 'same-origin',
         cache: 'no-store',
         headers: { 'Content-Type': 'application/json', 'X-Arena-Token': _apiToken },
-        body: JSON.stringify({ reason: reason || 'кнопка снятия дампа' })
+        body: JSON.stringify({ reason: reason || 'dump toggle button' })
       });
       return await res.json();
     } catch (e) { return { ok: false, error: String(e) }; }
@@ -15416,15 +15416,13 @@ You can start with a more structured option: one script, short captions, and a c
   }
 
   const BOOT_STEPS = [
-  { id: "dependencies", title: "Dependencies" },
-  { id: "integrity", title: "File integrity" },
-  { id: "accounts", title: "Accounts" },
-  { id: "arena_chats", title: "Arena chats" },
-  { id: "google_chats", title: "Google chats" },
-  { id: "models", title: "Models" },
-  { id: 'cache', label: 'Cache' },
-  { id: 'cache', label: 'Cache' },
-        ];
+    { id: "dependencies", title: "Dependencies" },
+    { id: "integrity", title: "File integrity" },
+    { id: "accounts", title: "Accounts" },
+    { id: "arena_chats", title: "Arena chats" },
+    { id: "google_chats", title: "Google chats" },
+    { id: "models", title: "Models" },
+  ];
 
 window.bootState = window.bootState || {
   items: {},
@@ -15452,7 +15450,7 @@ function _bootHeaders() {
   return token ? { "X-Arena-Token": token } : {};
 }
 
-// Гарантирует, что в #bootSteps созданы DOM-строки для всех 6 этапов
+// Makes sure #bootSteps holds one DOM row per startup step.
 function ensureBootStepRows() {
   const list =
     document.getElementById("bootSteps") ||
@@ -15580,6 +15578,176 @@ function bootSetState(rowOrId, itemOrState, stateOrDetail, actionText) {
   bootAddActions(row, item, stateName);
 }
 
+/* One line per component the app runs on, each with its own Install button.
+
+   A missing dependency is something the person can fix from this screen: the
+   install runs in the background (arena.components) and the line shows its
+   progress, then the whole Dependencies step is re-checked so the gate reflects
+   the new reality. The demo dependency ("arena-selftest") is listed here too
+   once it is switched on, and downloads nothing. */
+function bootAddComponentRows(row, item) {
+  const components = Array.isArray(item.components) ? item.components : [];
+  bootSelftestButton(components);
+  if (!components.length) return;
+  const box = document.createElement("div");
+  box.className = "boot-step-actions boot-components";
+  for (const comp of components) box.appendChild(bootComponentRow(comp));
+  const body = row.querySelector(".boot-step-body");
+  if (body) body.appendChild(box);
+}
+
+function bootComponentRow(comp) {
+  const line = document.createElement("div");
+  line.className = `boot-comp is-${comp.state || "warn"}`;
+  line.dataset.componentId = comp.id;
+
+  const dot = document.createElement("span");
+  dot.className = "boot-comp-dot";
+  dot.setAttribute("aria-hidden", "true");
+  dot.textContent = comp.state === "ok" ? "✓" : comp.state === "installing" ? "" : "!";
+
+  const copy = document.createElement("div");
+  copy.className = "boot-comp-copy";
+  const name = document.createElement("span");
+  name.className = "boot-comp-name";
+  name.textContent = comp.label || comp.id;
+  const detail = document.createElement("span");
+  detail.className = "boot-comp-detail";
+  detail.textContent = comp.detail || "";
+  copy.appendChild(name);
+  copy.appendChild(detail);
+
+  const bar = document.createElement("span");
+  bar.className = "boot-comp-bar";
+  bar.hidden = comp.state !== "installing";
+  const fill = document.createElement("i");
+  fill.style.width = `${Math.max(3, Math.min(100, Number(comp.progress) || 0))}%`;
+  bar.appendChild(fill);
+
+  line.appendChild(dot);
+  line.appendChild(copy);
+  line.appendChild(bar);
+
+  if (comp.install) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "boot-action-btn";
+    btn.textContent = comp.id === "arena-selftest" ? "Install (test)" : "Install";
+    if (comp.install.source) btn.title = `From ${comp.install.source}`;
+    btn.onclick = () => bootInstallComponent(comp.id, btn);
+    line.appendChild(btn);
+  }
+  return line;
+}
+
+async function bootInstallComponent(id, btn) {
+  const label = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "Starting…"; }
+  try {
+    const res = await fetch("/api/bootstrap/install", {
+      method: "POST",
+      headers: Object.assign({ "Content-Type": "application/json" }, _bootHeaders()),
+      body: JSON.stringify({ id }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      toast((data && data.error) || "That install could not be started.", "error", "Install");
+      if (btn) { btn.disabled = false; btn.textContent = label; }
+      return;
+    }
+  } catch (error) {
+    toast(errorMessage(error), "error", "Install");
+    if (btn) { btn.disabled = false; btn.textContent = label; }
+    return;
+  }
+  toast("Installing. This screen updates by itself — nothing else is blocked meanwhile.",
+    "info", "Install");
+  bootWatchInstall(id);
+}
+
+/* Poll while an install runs: the row shows the bar, and when the install ends
+   the Dependencies step is checked again so the gate sees the result. */
+async function bootWatchInstall(id, intervalMs = 900, maxMs = 900000) {
+  const started = Date.now();
+  const timer = setInterval(async () => {
+    let payload = null;
+    try {
+      const res = await fetch("/api/bootstrap/components",
+        { headers: _bootHeaders(), cache: "no-store" });
+      payload = await res.json();
+    } catch (error) { /* the next tick tries again */ }
+    if (payload && Array.isArray(payload.components)) {
+      bootPaintComponents(payload.components);
+      const row = payload.components.find((comp) => comp.id === id);
+      if (row && row.state !== "installing") {
+        clearInterval(timer);
+        await reloadSingleBootStep("dependencies");
+        return;
+      }
+    }
+    if (Date.now() - started > maxMs) clearInterval(timer);
+  }, intervalMs);
+}
+
+function bootPaintComponents(components) {
+  const list = document.getElementById("bootSteps") || document.querySelector(".boot-steps");
+  if (!list) return;
+  const step = list.querySelector('.boot-step[data-step-id="dependencies"]');
+  if (!step) return;
+  for (const comp of components) {
+    const line = step.querySelector(`.boot-comp[data-component-id="${comp.id}"]`);
+    if (!line) continue;
+    line.className = `boot-comp is-${comp.state || "warn"}`;
+    const dot = line.querySelector(".boot-comp-dot");
+    if (dot) {
+      dot.textContent = comp.state === "ok" ? "✓" : comp.state === "installing" ? "" : "!";
+    }
+    const detail = line.querySelector(".boot-comp-detail");
+    if (detail) detail.textContent = comp.detail || "";
+    const bar = line.querySelector(".boot-comp-bar");
+    if (bar) {
+      bar.hidden = comp.state !== "installing";
+      const fill = bar.querySelector("i");
+      if (fill) fill.style.width = `${Math.max(3, Math.min(100, Number(comp.progress) || 0))}%`;
+    }
+    const btn = line.querySelector("button");
+    if (btn) {
+      btn.hidden = !comp.install;
+      btn.disabled = comp.state === "installing";
+      if (comp.install) {
+        btn.textContent = comp.id === "arena-selftest" ? "Install (test)" : "Install";
+      }
+    }
+  }
+}
+
+/* "Add a test dependency": switches on a pretend component that is missing
+   until it is installed from this very screen, so the whole flow — detection,
+   Install, progress bar, green tick — can be verified without touching
+   anything real. */
+function bootSelftestButton(components) {
+  const btn = document.getElementById("bootSelftest");
+  if (!btn) return;
+  const listed = components.some((comp) => comp.id === "arena-selftest");
+  btn.hidden = listed;
+  if (listed || btn.dataset.bound === "1") return;
+  btn.dataset.bound = "1";
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      await fetch("/api/bootstrap/selftest", {
+        method: "POST",
+        headers: Object.assign({ "Content-Type": "application/json" }, _bootHeaders()),
+        body: JSON.stringify({ on: true }),
+      });
+    } catch (error) {
+      toast(errorMessage(error), "error", "Test dependency");
+    }
+    btn.disabled = false;
+    await reloadSingleBootStep("dependencies");
+  };
+}
+
 function bootAddActions(rowOrId, item, stateName) {
   const row =
     typeof rowOrId === "string"
@@ -15589,6 +15757,10 @@ function bootAddActions(rowOrId, item, stateName) {
 
   const old = row.querySelector(".boot-step-actions");
   if (old) old.remove();
+  if (item.id === "dependencies") {
+    bootAddComponentRows(row, item);
+    return;
+  }
   if (item.id !== "accounts") return;
 
   const arenaOk = Boolean(
@@ -15676,7 +15848,7 @@ function bootAddActions(rowOrId, item, stateName) {
   }
 }
 
-// Запрос одного этапа с 2 ретраями по 1 с при сбое + совместимость с ?step= и ?check=
+// Fetch one step, twice more on failure, accepting both ?step= and ?check=.
 async function fetchBootStepWithRetries(stepId, maxRetries = 2, delayMs = 1000) {
   const stepMeta = BOOT_STEPS.find((s) => s.id === stepId) || {
     id: stepId,
@@ -15697,7 +15869,7 @@ async function fetchBootStepWithRetries(stepId, maxRetries = 2, delayMs = 1000) 
       const items = Array.isArray(data?.items) ? data.items : [];
       let found = items.find((x) => x && x.id === stepId);
 
-      // Фоллбэк на случай, если на сервере остался старый _build_readiness с общим "chats"
+      // Fallback for an older server that still reports one combined "chats" step.
       if (!found && (stepId === "arena_chats" || stepId === "google_chats")) {
         const legacyChats = items.find((x) => x && x.id === "chats");
         if (legacyChats) {
@@ -15741,7 +15913,7 @@ async function fetchBootStepWithRetries(stepId, maxRetries = 2, delayMs = 1000) 
       clearTimeout(timer);
     }
 
-    // Не ждём 2 лишние секунды, если пользователь просто ещё не вошёл в аккаунты
+    // Do not burn two extra seconds when the person is simply not signed in yet.
     if (stepId === "accounts" && lastItem && !lastItem.ok) {
       break;
     }
@@ -15843,7 +16015,7 @@ async function runBootGate() {
   window.bootState.running = true;
   try {
     const list = ensureBootStepRows();
-    if (!list) return;
+    if (!list) { dismissBootGate(); return; }  // no frame to render into: do not trap anyone
 
     const bar = document.getElementById("bootProgressFill");
     const total = BOOT_STEPS.length;
@@ -15994,7 +16166,30 @@ async function bootSignInGoogle(row, btn) {
 let APP_STARTED = false;
 
 async function boot() {
-  await startApp();
+  // The startup gate comes first: it checks what the app runs on and whether
+  // an account actually works, and it is the only screen that can install a
+  // missing component or open a sign-in window. ?boot=0 (and demo mode) skips
+  // it, which is what a background start and the automated UI checks want.
+  const params = new URLSearchParams(window.location.search);
+  const gate = document.getElementById('bootGate');
+  const wantGate = !DEMO && params.get('boot') !== '0' && Boolean(gate);
+  if (gate && !wantGate) gate.hidden = true;
+
+  if (wantGate) {
+    try {
+      await runBootGate();
+    } catch (error) {
+      // A check that cannot run must never lock the person out of a working app.
+      dismissBootGate();
+    }
+    // Still up means the gate is waiting on a person: an install, or a sign-in.
+    if (!window._appStarted) return;
+  }
+
+  if (!window._appStarted) {
+    window._appStarted = true;
+    await startApp();
+  }
   let retries = 0;
   const timer = setInterval(() => {
     retries += 1;

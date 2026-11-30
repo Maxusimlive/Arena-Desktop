@@ -501,6 +501,11 @@ def main():
     if query:
         start_url += "?" + urllib.parse.urlencode(query)
     bridge = JsBridge()
+    # The startup gate is part of the page itself (index.html + runBootGate):
+    # --no-boot skips it, which is what a background start and the automated
+    # UI checks want.
+    if "--no-boot" in sys.argv:
+        start_url += ("&" if "?" in start_url else "?") + "boot=0"
     main_win = webview.create_window("Arena Desktop", start_url, width=1280, height=840,
                                      min_size=(860, 600), background_color="#242422", text_select=True,
                                      js_api=bridge, hidden=background)

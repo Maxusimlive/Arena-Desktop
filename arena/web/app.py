@@ -42,7 +42,7 @@ from arena.models import (sync_models, get_models_for_modality, get_router_model
                           get_auto_agent_model, model_input_support,
                           model_can_receive_attachment, ORG_COLOR_MAP)
 from arena.auth import detect_installed_browsers, parse_cookie_input
-from arena import google_http
+from arena import bootstrap, google_http
 from arena.deep_links import parse_deep_link
 
 import base64
@@ -288,7 +288,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.4.0"
+APP_VERSION = "6.5.0"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -733,6 +733,40 @@ def index():
     # remember to edit inside index.html.
     page = _ASSET_VERSION_RE.sub(lambda m: f"{m.group(1)}?v={APP_VERSION}", page)
     return page, 200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}
+
+
+@app.route("/api/bootstrap/components")
+def api_bootstrap_components():
+    """Component rows for the startup screen, with the install progress.
+
+    The gate polls this while an install runs, so the row can show a bar
+    instead of a button that appears to do nothing.
+    """
+    payload = bootstrap.components_payload()
+    payload["version"] = APP_VERSION
+    return jsonify(payload)
+
+
+@app.route("/api/bootstrap/install", methods=["POST"])
+def api_bootstrap_install():
+    """Install a component the startup screen reported as missing."""
+    cid = str((request.get_json(silent=True) or {}).get("id") or "")
+    result = bootstrap.install(cid)
+    return jsonify(result), (200 if result.get("ok") else 404)
+
+
+@app.route("/api/bootstrap/selftest", methods=["POST"])
+def api_bootstrap_selftest():
+    """Switch the demo dependency on/off, or install it ({"install": true}).
+
+    The demo dependency exists so the startup screen itself can be verified:
+    it is missing until it is installed from that screen, and it downloads
+    nothing.
+    """
+    data = request.get_json(silent=True) or {}
+    if data.get("install"):
+        return jsonify({"ok": True, "selftest": bootstrap.start_selftest_install()})
+    return jsonify({"ok": True, "selftest": bootstrap.set_selftest(bool(data.get("on")))})
 
 
 # ---------- API routes ----------
@@ -1266,14 +1300,39 @@ def _check_dependencies() -> dict:
         except BaseException as exc:
             bridge = f"pythonnet bridge unavailable: {type(exc).__name__}"
 
-    ok = not problems
+    # The external components (WebView2, cloudflared, Node, Python) come with
+    # their own rows: the screen offers to install a missing one right there,
+    # and the demo dependency lives in the same list so the whole screen can be
+    # checked without uninstalling anything real.
+    try:
+        components_view = bootstrap.components_payload()
+    except Exception:
+        LOG.exception("startup dependencies: the component list failed")
+        components_view = {"components": [], "ok": True, "blocking": [],
+                           "attention": [], "installing": [], "selftest": False}
+    for row in components_view.get("blocking") or []:
+        problems.append(f"{row} is not installed")
+
+    ok = not problems and bool(components_view.get("ok"))
+    missing = components_view.get("attention") or []
+    detail = "; ".join(problems) if problems else (
+        f"Python {_platform.python_version()}, pywebview, Flask, {bridge}")
+    if missing:
+        names = ", ".join(str(m) for m in missing)
+        detail += f" Optional components missing: {names}."
     return {
         "id": "dependencies",
         "title": "Dependencies",
         "ok": ok,
-        "detail": "; ".join(problems) if problems
-                  else f"Python {_platform.python_version()}, pywebview, Flask, {bridge}",
-        "action": None if ok else "Reinstall Arena Desktop.",
+        "detail": detail,
+        "action": (None if ok else
+                   "Install the missing component from this screen, or reinstall "
+                   "Arena Desktop if the interpreter libraries are the problem."),
+        "components": components_view.get("components") or [],
+        "components_ok": bool(components_view.get("ok")),
+        "components_blocking": components_view.get("blocking") or [],
+        "components_installing": components_view.get("installing") or [],
+        "selftest_available": True,
     }
 
 
@@ -9764,6 +9823,41 @@ def _google_download_image(item, limit: int = None):
     return blob, str(item.get("contentType") or "")
 
 
+def _google_window_upload(engine, pictures, hl: str = "ru"):
+    """Upload the first picture through the Google window's own session.
+
+    A blob uploaded over plain HTTPS is owned by the saved cookie jar; when
+    the *window* answers the turn, that blob is invisible to it and Google
+    says the file expired (field log of 2026-11-30 11:52). Doing both Lens
+    calls from inside the page keeps upload and question in one session.
+    Returns the image reference, or None when the window could not do it.
+    """
+    try:
+        blob, declared = _google_download_image(pictures[0])
+        mime = google_http.image_mime(blob, declared)
+        if not mime:
+            LOG.info("google window upload skipped: not a picture")
+            return None
+        session = engine.lens_session()
+        routing = session.get("routing") or {}
+        meta = google_http.build_upload_meta(routing, mime, hl=hl)
+        body = google_http.build_crupload_request(routing, blob, mime, hl=hl, meta=meta)
+        reply = engine.lens_post(body, session.get("id") or "")
+        parsed = google_http.parse_crupload_response(reply.get("body") or "")
+        query_session = parsed.get("gsessionid") or session.get("gws") or ""
+        if not query_session:
+            LOG.info("google window upload: no session in the reply")
+            return None
+        ref = {"vsrid": google_http.vsrid_from_meta(meta), "gsessionid": query_session,
+               "mime": mime, "bytes": len(blob), "via": "window"}
+        LOG.info("google image uploaded in the window: %s bytes %s vsrid=%s…",
+                 ref["bytes"], ref["mime"], ref["vsrid"][:16])
+        return ref
+    except Exception as exc:
+        LOG.info("google window upload failed: %s: %s", type(exc).__name__, exc)
+        return None
+
+
 def _google_track_stream(chat_id, message, attachments=None):
     """One Google AI mode turn: drive the window, save what Google rendered."""
     existing = _load_chat(chat_id) or {}
@@ -9915,18 +10009,12 @@ def _google_track_stream(chat_id, message, attachments=None):
                 # and read the rendered AI Mode answer once it stabilizes.
                 yield _sse({"type": "agent", "stage": "Google AI mode (WebView)…"})
                 w_text = ""
-                try:
-                    # With an uploaded picture the window has to open the image
-                    # query, or Google would answer the text alone again.
-                    target_url = (google_http.image_query_url(effective, hl, image_ref)
-                                  if image_ref else engine.search_url(effective, hl))
-                    LOG.info("[google-fallback] start: url_len=%d window=%s ready=%s",
-                             len(target_url), bool(engine.window),
-                             getattr(engine, "_ready", None))
-                    engine.load(target_url)
-                    # Give WebView2 a moment to finish initial navigation before
-                    # evaluating JS (avoids the 6s eval timeout during load).
-                    time.sleep(3.5)
+
+                expired_seen = False
+
+                def _poll_window():
+                    """Stream the window's answer until it stops growing."""
+                    nonlocal w_text, expired_seen
                     t0 = time.time()
                     deadline = t0 + 35.0
                     last_seen = ""
@@ -9950,6 +10038,16 @@ def _google_track_stream(chat_id, message, attachments=None):
                                      poll_i, time.time() - t0, type(raw).__name__,
                                      len(raw) if isinstance(raw, str) else -1,
                                      len(cur), cur[:80])
+                        if cur and google_http.image_ref_expired(cur):
+                            # "The uploaded file expired or you don't have access
+                            # to it" is Google's card for a blob this session
+                            # cannot read — never an answer, and never something
+                            # to stream into the bubble. Stop and upload again.
+                            LOG.info("[google-fallback] poll #%d (%.1fs): the window "
+                                     "quotes a picture it cannot read", poll_i, time.time() - t0)
+                            expired_seen = True
+                            w_text = ""
+                            break
                         if cur and cur != last_seen:
                             last_seen = cur
                             stable_since = time.time()
@@ -9959,17 +10057,71 @@ def _google_track_stream(chat_id, message, attachments=None):
                             LOG.info("[google-fallback] stabilized at poll #%d (%.1fs) len=%d",
                                      poll_i, time.time() - t0, len(w_text))
                             break
-                    if not w_text and last_seen:
+                    if not w_text and last_seen and not expired_seen:
                         w_text = last_seen
-                    LOG.info("[google-fallback] loop end: polls=%d elapsed=%.1fs w_text_len=%d",
-                             poll_i, time.time() - t0, len(w_text))
+                    LOG.info("[google-fallback] loop end: polls=%d elapsed=%.1fs w_text_len=%d expired=%s",
+                             poll_i, time.time() - t0, len(w_text), expired_seen)
+
+                try:
+                    if pictures:
+                        # A picture uploaded over plain HTTPS belongs to the
+                        # saved cookie jar, not to this window's session; quoting
+                        # it here is what made Google answer "the uploaded file
+                        # expired or you don't have access to it". Upload inside
+                        # the page instead, so upload and question share a session.
+                        in_page = _google_window_upload(engine, pictures, hl)
+                        if in_page:
+                            image_ref = in_page
+                        else:
+                            image_ref = None
+                            yield _sse({"type": "notice", "model": "a",
+                                        "text": "The picture could not be uploaded inside the "
+                                                "Google window — the question goes as text only."})
+                    target_url = (google_http.image_query_url(effective, hl, image_ref)
+                                  if image_ref else engine.search_url(effective, hl))
+                    LOG.info("[google-fallback] start: url_len=%d window=%s ready=%s",
+                             len(target_url), bool(engine.window),
+                             getattr(engine, "_ready", None))
+                    engine.load(target_url)
+                    # Give WebView2 a moment to finish initial navigation before
+                    # evaluating JS (avoids the 6s eval timeout during load).
+                    time.sleep(3.5)
+                    yield from _poll_window()
+                    if expired_seen and pictures:
+                        # The page quoted a blob it cannot read: upload again in
+                        # this session and ask once more.
+                        expired_seen = False
+                        LOG.info("[google-fallback] the window quoted a dead picture; retrying in-page")
+                        yield _sse({"type": "agent",
+                                    "stage": "Uploading the picture inside the Google window…"})
+                        again = _google_window_upload(engine, pictures, hl)
+                        if again:
+                            image_ref = again
+                            w_text = ""
+                            engine.load(google_http.image_query_url(effective, hl, image_ref))
+                            time.sleep(3.5)
+                            yield from _poll_window()
                 except Exception as exc:
                     LOG.exception("[google-fallback] crashed: %s", exc)
+                if expired_seen or (w_text.strip() and google_http.image_ref_expired(w_text)):
+                    # Never present Google's "the file expired" card as an answer.
+                    LOG.info("[google-fallback] the window still quotes a dead picture; not using it")
+                    http_error = google_http.GoogleHTTPError(
+                        "image_access",
+                        "Google answers that it cannot read the uploaded picture: the blob "
+                        "belongs to another session or has expired. Sign in to Google again "
+                        "inside the Google window (the session that reads the picture must be "
+                        "the one that uploads it), then send the picture once more.")
+                    w_text = ""
                 if w_text.strip():
                     answer = w_text.strip()
                     window_sent = True
                 else:
                     engine.show()
+                    # The code the chat acts on is the one that is true *now*:
+                    # a dead picture reference is not "rate limited", and the
+                    # button it offers is a different one.
+                    code = getattr(http_error, "code", code) or code
                     yield _sse({"type": "error", "code": code,
                                 "message": (http_error.message if http_error else "")
                                            + " The Google window is open on that page.",

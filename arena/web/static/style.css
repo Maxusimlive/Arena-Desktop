@@ -5126,7 +5126,7 @@ body[data-track="google"] .chats-drawer::before { background: #141517; border-co
   to { transform: rotate(360deg); }
 }
 
-/* Минималистичная кнопка Continue anyway под общий тёмный стиль */
+/* The gate's "Continue anyway": quiet, and visibly not the primary action. */
 .boot-btn.boot-continue-btn {
   appearance: none;
   -webkit-appearance: none;
@@ -6842,4 +6842,89 @@ body[data-track="google"] .assistant-lane.is-streaming { border-color: rgba(110,
   .assistant-lane { padding: 12px 13px 11px !important; }
   body[data-mode="battle"] .message-list,
   body[data-mode="side-by-side"] .message-list { max-width: 860px !important; }
+}
+
+/* ---------------------------------------------------------------------------
+   Startup gate: component rows (v6.5.0)
+   One line per component the app runs on. A missing one carries its own
+   Install button and an install shows its progress in place, so a dependency
+   can be fixed from the startup screen instead of from a terminal or from
+   Settings. The demo dependency ("arena-selftest") renders exactly the same.
+--------------------------------------------------------------------------- */
+.boot-components { flex-direction: column; align-items: stretch; gap: 6px; }
+
+.boot-comp {
+  display: grid;
+  grid-template-columns: 18px 1fr auto;
+  gap: 9px;
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, .07);
+  background: rgba(255, 255, 255, .02);
+}
+
+.boot-comp-dot {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, .07);
+  color: #9a9aa5;
+}
+
+.boot-comp.is-ok .boot-comp-dot { background: rgba(63, 185, 80, .18); color: #7ee787; }
+
+.boot-comp.is-missing { border-color: rgba(224, 110, 90, .35); background: rgba(224, 110, 90, .07); }
+.boot-comp.is-error { border-color: rgba(224, 110, 90, .45); background: rgba(224, 110, 90, .09); }
+.boot-comp.is-missing .boot-comp-dot,
+.boot-comp.is-error .boot-comp-dot { background: rgba(224, 110, 90, .2); color: #ff9c8a; }
+
+.boot-comp.is-warn { border-color: rgba(226, 181, 90, .3); }
+.boot-comp.is-warn .boot-comp-dot { background: rgba(226, 181, 90, .18); color: #e8c07a; }
+
+.boot-comp.is-installing .boot-comp-dot::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, .22);
+  border-top-color: #d9d2ff;
+  animation: boot-spin .8s linear infinite;
+}
+
+.boot-comp-copy { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.boot-comp-name { font-size: 12.5px; font-weight: 550; color: var(--text, #ececf1); }
+.boot-comp-detail {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted, #8b8b96);
+  overflow-wrap: anywhere;
+}
+
+.boot-comp-bar {
+  grid-column: 2 / -1;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .08);
+  overflow: hidden;
+}
+.boot-comp-bar[hidden] { display: none; }
+.boot-comp-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #7c6cff, #a99bff);
+  transition: width .3s ease;
+}
+
+.boot-comp .boot-action-btn { padding: 5px 11px; font-size: 12px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .boot-comp.is-installing .boot-comp-dot::after { animation-duration: 2s; }
+  .boot-comp-bar i { transition: none; }
 }

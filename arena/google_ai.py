@@ -244,6 +244,16 @@ def _note_once(key: str, message: str) -> None:
 SEARCH_URL = "https://www.google.com/search?{query}&udm=50&hl={hl}"
 HOME_URL = "https://www.google.com/"
 ACCOUNT_URL = "https://myaccount.google.com/"
+
+
+def google_lens_api_key() -> str:
+    """The public Lens API key, read from the one place it is defined.
+
+    The in-page upload below sends the same key the HTTPS channel does; keeping
+    a second copy here is how the two drift apart.
+    """
+    from arena import google_http
+    return google_http.LENS_API_KEY
 MAX_WAIT = 240.0
 LOAD_WAIT = 20.0
 POLL = 0.7
@@ -1475,6 +1485,73 @@ class GoogleEngine:
             LOG.info("google js failed: %s", box["error"])
             return None
         return box.get("value")
+
+    # -- Lens upload from inside the page ---------------------------------
+    def _poll_js(self, expr: str, timeout: float = 20.0, interval: float = 0.4):
+        """Evaluate ``expr`` until it stops being null/undefined."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            value = self.run_script_safe(expr, limit=2.0)
+            if value is not None:
+                return value
+            time.sleep(interval)
+        return None
+
+    def lens_session(self, timeout: float = 15.0) -> dict:
+        """Open a Lens upload session from inside the page.
+
+        Returns the whole ``/v1/gsessionid`` JSON (``sessionId``,
+        ``gwsSessionId``, ``routingInfo``) — the descriptor the upload carries
+        is built from ``routingInfo``, so it has to come from the same call.
+        """
+        if not self.window:
+            raise RuntimeError("google window is not open")
+        script = (
+            "(() => { window.__arenaLensSess = null;"
+            " fetch('https://lensfrontend-pa.clients6.google.com/v1/gsessionid',"
+            " {credentials: 'include', headers: {'Accept': '*/*',"
+            " 'X-Goog-Api-Key': %s, 'X-Goog-AuthUser': '0',"
+            " 'X-Goog-Encode-Response-If-Executable': 'base64'}})"
+            ".then((r) => r.json())"
+            ".then((j) => { window.__arenaLensSess = {ok: true, id: j.sessionId || '',"
+            " gws: j.gwsSessionId || '', routing: j.routingInfo || null}; })"
+            ".catch((e) => { window.__arenaLensSess = {ok: false, error: String(e)}; });"
+            " return 'started'; })()" % json.dumps(google_lens_api_key()))
+        self.run_script_safe(script, limit=4.0)
+        session = self._poll_js("window.__arenaLensSess", timeout=timeout)
+        if not isinstance(session, dict) or not session.get("ok") or not session.get("id"):
+            raise RuntimeError("google window could not open an upload session: %r" % (session,))
+        return session
+
+    def lens_post(self, body: bytes, session_id: str, *, timeout: float = 40.0) -> dict:
+        """POST the protobuf upload body from inside the page's session."""
+        import base64 as _base64
+        if not self.window:
+            raise RuntimeError("google window is not open")
+        script = (
+            "((sid, b64) => { window.__arenaLensUp = null;"
+            " const bin = atob(b64); const bytes = new Uint8Array(bin.length);"
+            " for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);"
+            " fetch('https://lensfrontend-pa.clients6.google.com/v1/crupload?gsessionid='"
+            " + encodeURIComponent(sid), {method: 'POST', credentials: 'include',"
+            " headers: {'Content-Type': 'application/x-protobuf',"
+            " 'X-Goog-Api-Key': %s, 'X-Goog-AuthUser': '0',"
+            " 'X-Goog-Encode-Response-If-Executable': 'base64'}, body: bytes})"
+            ".then(async (r) => { const t = await r.text();"
+            " window.__arenaLensUp = {ok: r.ok, status: r.status, body: t}; })"
+            ".catch((e) => { window.__arenaLensUp = {ok: false, status: 0, error: String(e)}; });"
+            " return 'started'; })(%s, %s)"
+            % (json.dumps(google_lens_api_key()), json.dumps(str(session_id or "")),
+               json.dumps(_base64.b64encode(bytes(body)).decode("ascii"))))
+        self.run_script_safe(script, limit=6.0)
+        upload = self._poll_js("window.__arenaLensUp", timeout=timeout)
+        if not isinstance(upload, dict):
+            raise RuntimeError("google window did not finish the picture upload in time")
+        if not upload.get("ok"):
+            raise RuntimeError("google window upload failed: %s"
+                               % (upload.get("error") or upload.get("status")))
+        return {"status": int(upload.get("status") or 200),
+                "body": str(upload.get("body") or "")}
 
     def run_script(self, script: str):
         """Deprecated path kept for callers that expect the old signature.

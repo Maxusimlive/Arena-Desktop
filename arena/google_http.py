@@ -814,6 +814,24 @@ def folif_params(query: str, tokens: Dict[str, Optional[str]], hl: str,
     return {k: v for k, v in params.items() if v}
 
 
+# The answer Google prints when the quoted blob is gone or belongs to another
+# session (field log of 2026-11-30 11:52, both languages it was seen in).
+IMAGE_REF_MARKERS = (
+    "uploaded file expired",
+    "don't have access to it",
+    "dont have access to it",
+    "do not have access to it",
+    "истёк срок действия загруженного файла",
+    "срок действия загруженного файла истёк",
+    "нет доступа к загруженному файлу",
+)
+
+
+def image_ref_expired(text: str) -> bool:
+    low = str(text or "").lower()
+    return any(marker in low for marker in IMAGE_REF_MARKERS)
+
+
 def image_query_url(query: str, hl: str, image: Dict[str, str]) -> str:
     """A search URL that opens the same image turn in a real browser window.
 
@@ -1047,6 +1065,15 @@ class GoogleHTTP:
         stream = self._get(url, params=params, headers=ASYNC_HEADERS)
         body = stream.text or ""
         text = answer_markdown(body)
+        if image and image.get("vsrid") and image_ref_expired(text):
+            # Not an answer: the quoted blob is gone or lives in another
+            # session. Say which, so the turn can re-upload in the session
+            # that will actually read it instead of showing this as a reply.
+            raise GoogleHTTPError(
+                "image_ref_expired",
+                "Google no longer sees the uploaded picture (its reference expired "
+                "or belongs to another session). The picture will be uploaded again "
+                "in the session that answers the question.")
         if not text:
             if _declined_page(body):
                 raise GoogleHTTPError(

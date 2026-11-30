@@ -9,6 +9,41 @@
   <link rel="stylesheet" href="/static/style.css?v=6.0.0" onerror="this.onerror=null;this.href='static/style.css?v=6.0.0'">
 </head>
 <body>
+  <!-- Startup gate. Nothing behind this card is reachable until the blocking
+       readiness checks pass; the rows themselves are rendered by runBootGate()
+       from /api/readiness, so this is only the frame the CSS and JS expect.
+       A missing component can be installed from here, and signing in opens its
+       own window (arena.ai / Google) rather than jumping into Settings. -->
+  <div class="boot-gate" id="bootGate">
+    <div class="boot-card">
+      <div class="boot-head">
+        <span class="boot-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor"
+               stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3.2 19.5 7v6.1c0 4.6-3.1 8.2-7.5 9.7-4.4-1.5-7.5-5.1-7.5-9.7V7L12 3.2Z"/>
+            <path d="m9.3 12.1 1.9 1.9 3.6-3.9"/>
+          </svg>
+        </span>
+        <div>
+          <h1 class="boot-title">Getting Arena Desktop ready</h1>
+          <p class="boot-sub" id="bootSub">Checking what this app runs on, and whether an account is signed in.</p>
+        </div>
+      </div>
+      <ul class="boot-steps" id="bootSteps"></ul>
+      <div class="boot-foot">
+        <div class="boot-progress" aria-hidden="true">
+          <div class="boot-progress-fill" id="bootProgressFill"></div>
+        </div>
+        <p class="boot-hint" id="bootHint"></p>
+        <div class="boot-actions">
+          <button type="button" class="boot-action-btn" id="bootSelftest" hidden
+                  title="Adds a pretend component that is missing until you install it here, so this screen can be checked end to end">Add a test dependency</button>
+          <button type="button" class="boot-btn boot-continue-btn" id="bootContinue" hidden>Continue anyway</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <a class="skip-link" href="#prompt">Skip to the message box</a>
 
   <div class="app" id="app" data-dock="closed">

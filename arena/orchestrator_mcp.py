@@ -101,7 +101,7 @@ def _ask_senior_google(prompt: str, hl: str = "en") -> str:
     # 1. Try plain HTTP first if cookies are available.
     try:
         from arena.web import app as web_app
-        cookies = web_app._google_cookies_for_http()
+        cookies = web_app._google_current_cookie()
         if cookies:
             client = google_http.GoogleHTTP(cookies, hl=hl)
             res = client.ask(prompt)

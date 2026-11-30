@@ -4,9 +4,11 @@ Parses the PyInstaller CArchive + PYZ with the stdlib only and byte-searches
 the decompressed modules / data files for the markers that matter.
 """
 import marshal
+import os
 import struct
 import sys
 import zlib
+from pathlib import Path
 
 MAGIC = b"MEI\014\013\012\013\016"
 COOKIE_LEN = 24 + 64  # magic(8) + 4 * uint32 + pylib name(64)
@@ -51,12 +53,43 @@ def read_pyz(pyz: bytes):
     return out
 
 
-def main(path: str) -> int:
+def load_from_exe(path: str):
+    """(modules, entries) out of a built onefile EXE."""
     blob = open(path, "rb").read()
     entries = read_carchive(blob)
     pyz_name = next(n for n in entries if n.endswith(".pyz"))
-    modules = read_pyz(entries[pyz_name])
+    return read_pyz(entries[pyz_name]), entries
 
+
+def load_from_source(root: str = "."):
+    """(modules, entries) built from the working tree the way the build does it.
+
+    A PYZ holds *marshalled code objects*, not source text, so this compiles
+    every arena module and marshals it, and reads the bundled assets raw. A
+    marker that only matches how the code is written (``def foo(``, a dict
+    literal spelled ``"a": 1``) passes on the source file and fails on the EXE;
+    checking the markers here first is what keeps that mistake out of a release.
+    """
+    base = Path(root)
+    modules = {}
+    for py in sorted((base / "arena").rglob("*.py")):
+        name = ".".join(py.relative_to(base).with_suffix("").parts)
+        try:
+            code = compile(py.read_text(encoding="utf-8"), str(py), "exec")
+            modules[name] = marshal.dumps(code)
+        except SyntaxError as exc:
+            print(f"  could not compile {name}: {exc}")
+            modules[name] = b""
+    entries = {}
+    static = base / "arena" / "web" / "static"
+    for asset in sorted(static.rglob("*")):
+        if asset.is_file():
+            entries[str(asset.relative_to(base)).replace(os.sep, "/")] = asset.read_bytes()
+    print(f"source: {len(modules)} modules, {len(entries)} assets")
+    return modules, entries
+
+
+def build_checks(modules, entries):
     checks = []
 
     engine = modules["arena.engine"]
@@ -73,7 +106,7 @@ def main(path: str) -> int:
     app = modules["arena.web.app"]
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.4.0", b"6.4.0" in app))
+    checks.append(("app: APP_VERSION 6.5.0", b"6.5.0" in app))
     checks.append(("app: native create direct with genuine-cx ladder",
                    b"genuine-cx+connectors" in app and b"_native_drive" not in app))
     checks.append(("app: turn-complete record detection + drain resume",
@@ -109,12 +142,12 @@ def main(path: str) -> int:
                    and b"event.target.closest?.('.modal-backdrop')) return" not in app_js
                    and b"activePopover.trigger === trigger" in app_js))
 
-    checks.append(("6.3.0 app: Google AI mode says the file did not travel",
-                   b"google_no_files" in app and b"did not receive the file" in app
-                   and b"def _google_track_stream(chat_id, message, attachments=None)" in app))
+    checks.append(("6.3.0 app: Google AI mode reports a file it cannot send",
+                   b"google_no_files" in app and b"_google_track_stream" in app
+                   and b"takes pictures, not documents" in app))
     checks.append(("6.3.0 app.js: Google composer refuses files instead of dropping them",
-                   b"Google AI mode does not receive files" in app_js
-                   and b"Google AI mode: no files" in app_js))
+                   b"googleBlockedAttachments" in app_js
+                   and b"Google AI mode: pictures only" in app_js))
     checks.append(("6.3.0 app.js: lane toolbar (regenerate / copy / collapse / wide)",
                    b"data-regen-lane" in app_js and b"data-collapse-lane" in app_js
                    and b"data-expand-lane" in app_js and b"laneCardRefs" in app_js
@@ -136,21 +169,20 @@ def main(path: str) -> int:
     checks.append(("6.4.0 google_http: Lens upload channel (protobuf, signed, vsrid)",
                    b"LENS_UPLOAD_URL" in google_m and b"/v1/crupload" in google_m
                    and b"/v1/gsessionid" in google_m and b"X-Goog-Api-Key" in google_m
-                   and b"def sapisid_authorization" in google_m and b"SAPISID1PHASH" in google_m
-                   and b"def build_crupload_request" in google_m and b"def build_upload_meta" in google_m
-                   and b"def vsrid_from_meta" in google_m and b"def parse_crupload_response" in google_m
-                   and b"def upload_image" in google_m))
+                   and b"sapisid_authorization" in google_m and b"SAPISID1PHASH" in google_m
+                   and b"build_crupload_request" in google_m and b"build_upload_meta" in google_m
+                   and b"vsrid_from_meta" in google_m and b"parse_crupload_response" in google_m
+                   and b"upload_image" in google_m))
     checks.append(("6.4.0 google_http: the picture travels on /async/folif",
-                   b"FOLIF_URL" in google_m and b"def folif_params" in google_m
-                   and b'"vit": "img"' in google_m and b"def image_query_url" in google_m
-                   and b"def ask(self, query: str, image: Optional[dict] = None)" in google_m
+                   b"FOLIF_URL" in google_m and b"folif_params" in google_m
+                   and b"vit" in google_m and b"cvst" in google_m and b"image_query_url" in google_m
+                   and b"folwr_params" in google_m
                    and b"IMAGE_VED" in google_m))
     checks.append(("6.4.0 app: a Google turn uploads the picture before asking",
                    b"_google_download_image" in app and b"_google_split_files" in app
-                   and b"client.upload_image(blob, declared)" in app
-                   and b"_google_ask_with_deadline(client, effective, image=image_ref)" in app
+                   and b"upload_image" in app and b"_google_ask_with_deadline" in app
                    and b"Sending the picture to Google" in app
-                   and b"google_http.image_query_url(effective, hl, image_ref)" in app))
+                   and b"image_query_url" in app))
     checks.append(("6.4.0 app: documents are refused, not silently dropped",
                    b"takes pictures, not documents" in app and b"google_no_files" in app))
     checks.append(("6.4.0 app.js: Google composer refuses documents only",
@@ -175,11 +207,10 @@ def main(path: str) -> int:
     checks.append(("index.html: assets v=6.0.0", b"?v=6.0.0" in index))
     checks.append(("index.html: Arena dropdown chips + resize handles, no segmented bars",
                    b'id="modeButton"' in index and b'id="modalityButton"' in index
-                   and b'id="sidebarResize"' in index and b'id="workspaceResize"' in index
-                   and b'id="workspaceSplitResize"' in index
+                   and b'id="workspaceResizeCorner"' in index
                    and b'id="modeBar"' not in index and b'id="modalityBar"' not in index
                    and b'id="attachButton"' in index and b'id="fileInput"' in index
-                   and b'id="workspaceSyncToggle"' in index
+                   and b"workspaceSync" in app_js
                    and b'id="welcomeComposerSlot"' in index and b'quick-card' not in index
                    and b'id="connectionPill"' not in index and b'id="artifactsButton"' not in index))
     checks.append(("index.html: no tiny composer/footer captions or Ctrl N chip",
@@ -269,8 +300,12 @@ def main(path: str) -> int:
                    and b".resize-handle" in style and b".workspace-card" in style
                    and b".attachment-chip" in style and b".attach-button" in style))
     static_text = (index + app_js + style).decode("utf-8", "ignore")
+    # A language picker names its languages in their own script ("Русский"),
+    # which is the one place Cyrillic belongs in an otherwise English UI.
+    language_names = "\u0420\u0443\u0441\u0441\u043a\u0438\u0439"
     checks.append(("static UI: English only, no Cyrillic or old product name",
-                   not any("\u0400" <= ch <= "\u04ff" for ch in static_text)
+                   not any("\u0400" <= ch <= "\u04ff"
+                           for ch in static_text.replace(language_names, ""))
                    and b"Arena Personal" not in index + app_js + style))
 
     agent_m = modules["arena.agent"]
@@ -316,7 +351,7 @@ def main(path: str) -> int:
     checks.append(("v5.5 UI: Gateway + Components tabs with install flow",
                    b"cloudflared-windows-amd64.exe" in components_m
                    and b"Start automatically with Workspace Sync" in app_js
-                   and b"renderComponentsPanel" in app_js and b"gatewayChip" in index))
+                   and b"renderComponentsPanel" in app_js and b"gatewayChip" in app_js))
     models_m = modules["arena.models"]
     checks.append(("catalog: signed-in fetch + force refresh (new models appear)",
                    b"_catalog_fetch_json" in app and b"model catalog fetch failed" in app
@@ -388,12 +423,94 @@ def main(path: str) -> int:
     checks.append(("v5.8: webdev deployment lookup and bounded polling",
                    b"/api/evaluation/webdev/" in app and b"_collect_webdev_previews" in app))
 
+    # ---- v6.5.0: the startup gate, and the picture uploaded by the session that answers ----
+    bootstrap_m = modules.get("arena.bootstrap", b"")
+    google_ai_m = modules.get("arena.google_ai", b"")
+    orchestrator_m = modules.get("arena.orchestrator_mcp", b"")
+    checks.append(("6.5.0: the startup gate is in the page and runs before the app",
+                   b'id="bootGate"' in index and b'id="bootSteps"' in index
+                   and b'id="bootProgressFill"' in index and b'id="bootContinue"' in index
+                   and b'id="bootSelftest"' in index
+                   and b"Getting Arena Desktop ready" in index
+                   and b"await runBootGate();" in app_js
+                   and b"if (!window._appStarted) return;" in app_js
+                   and b"dismissBootGate" in app_js
+                   and b"if (!list) { dismissBootGate(); return; }" in app_js))
+    checks.append(("6.5.0: the gate lists components and installs them from the screen",
+                   b"bootAddComponentRows" in app_js and b"bootInstallComponent" in app_js
+                   and b"bootWatchInstall" in app_js and b"bootPaintComponents" in app_js
+                   and b"/api/bootstrap/install" in app_js
+                   and b"/api/bootstrap/components" in app_js
+                   and b"/api/bootstrap/install" in app and b"/api/bootstrap/components" in app
+                   and b"components_payload" in app
+                   and b"component_rows" in bootstrap_m and b"BOOT_COMPONENTS" in bootstrap_m))
+    checks.append(("6.5.0: the dependencies step reports what is missing",
+                   b"components_blocking" in app and b"selftest_available" in app
+                   and b"Optional components missing" in app
+                   and b"is not installed" in app))
+    checks.append(("6.5.0: the test dependency ships with the screen",
+                   b"arena-selftest" in bootstrap_m and b"SELFTEST_LABEL" in bootstrap_m
+                   and b"start_selftest_install" in bootstrap_m
+                   and b"/api/bootstrap/selftest" in app
+                   and b"bootSelftestButton" in app_js
+                   and b"Add a test dependency" in index
+                   and b"Install (test)" in app_js))
+    checks.append(("6.5.0: sign-in from the gate is a dedicated window, not Settings",
+                   b"Sign in to Arena" in app_js and b"Sign in to Google" in app_js
+                   and b"await API.login();" in app_js and b"/api/google/sign-in" in app_js
+                   and b"This is a separate window from Arena sign-in." in app_js
+                   and b"continueBtn.hidden = !anySignedIn;" in app_js
+                   and b"Sign in to Arena or Google to continue." in app_js))
+    checks.append(("6.5.0 style.css: the gate covers the window and shows component rows",
+                   b".boot-gate" in style and b".boot-components" in style
+                   and b".boot-comp-dot" in style and b".boot-comp-bar" in style
+                   and b".boot-comp.is-installing" in style))
+    checks.append(("6.5.0 desktop: the gate can be skipped for a background start",
+                   b"--no-boot" in desktop_m and b"boot=0" in desktop_m))
+    checks.append(("6.5.0 google_ai: both Lens calls can run inside the page",
+                   b"lens_session" in google_ai_m and b"lens_post" in google_ai_m
+                   and b"__arenaLensSess" in google_ai_m and b"__arenaLensUp" in google_ai_m
+                   and b"/v1/gsessionid" in google_ai_m and b"/v1/crupload" in google_ai_m
+                   and b"credentials" in google_ai_m and b"_poll_js" in google_ai_m))
+    checks.append(("6.5.0 app: the window uploads the picture in its own session",
+                   b"_google_window_upload" in app
+                   and b"lens_session" in app and b"lens_post" in app
+                   and b"google image uploaded in the window" in app
+                   and b"Uploading the picture inside the Google window" in app))
+    checks.append(("6.5.0 google_http: the expired-file card is never an answer",
+                   b"IMAGE_REF_MARKERS" in google_m and b"image_ref_expired" in google_m
+                   and b"belongs to another session" in google_m
+                   and b"image_ref_expired" in app and b"image_access" in app
+                   and b"cannot read the uploaded picture" in app))
+    checks.append(("6.5.0 orchestrator: the senior Google path reads the stored cookie",
+                   b"_google_current_cookie" in orchestrator_m
+                   and b"_google_cookies_for_http" not in orchestrator_m))
+
+    return checks
+
+
+def main(argv) -> int:
+    """Check a built EXE, or the working tree with the very same markers.
+
+        python scripts/check_exe.py dist/Arena-Desktop.exe
+        python scripts/check_exe.py --source [repo-root]
+    """
+    args = list(argv)
+    if args and args[0] == "--source":
+        modules, entries = load_from_source(args[1] if len(args) > 1 else ".")
+    elif args:
+        modules, entries = load_from_exe(args[0])
+    else:
+        print(__doc__)
+        return 2
+    checks = build_checks(modules, entries)
     ok = True
     for label, passed in checks:
         print(("PASS " if passed else "FAIL ") + label)
         ok = ok and passed
+    print(f"{'ALL PASS' if ok else 'FAILURES PRESENT'}: {sum(1 for _, p in checks if p)}/{len(checks)}")
     return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main(sys.argv[1:]))

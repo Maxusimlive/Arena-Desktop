@@ -288,11 +288,11 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.5.0"
+APP_VERSION = "6.6.0"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
-_ASSET_VERSION_RE = re.compile(r"""(app\.js|style\.css)\?v=[0-9][^"']*""")
+_ASSET_VERSION_RE = re.compile(r"""(app\.js|boot\.js|style\.css)\?v=[0-9][^"']*""")
 
 # One tick of every polling loop that waits on something outside the request
 # (a question the person has to answer, a permission, a preview URL). It is a
@@ -733,6 +733,76 @@ def index():
     # remember to edit inside index.html.
     page = _ASSET_VERSION_RE.sub(lambda m: f"{m.group(1)}?v={APP_VERSION}", page)
     return page, 200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}
+
+
+@app.route("/boot")
+def boot_screen():
+    """The startup screen: dependencies and accounts, before the app itself.
+
+    The desktop window loads this first (``arena.desktop.main``) and navigates
+    to "/" once everything is ready — or once the person accepts what is
+    missing. It is its own page on purpose: it must not depend on the 16k-line
+    app.js parsing, and it must be visible even when the app behind it cannot
+    start. The API token is injected the same way as on "/" so the screen can
+    install a component or open a sign-in window.
+    """
+    page = (STATIC_DIR / "boot.html").read_text(encoding="utf-8")
+    page = page.replace("</head>",
+                        f'<meta name="api-token" content="{_API_TOKEN}">\n</head>', 1)
+    page = _ASSET_VERSION_RE.sub(lambda m: f"{m.group(1)}?v={APP_VERSION}", page)
+    return page, 200, {"Content-Type": "text/html; charset=utf-8",
+                       "Cache-Control": "no-store"}
+
+
+@app.route("/api/bootstrap/checks")
+def api_bootstrap_checks():
+    """The whole startup screen: one row per dependency and per account."""
+    payload = bootstrap.collect()
+    payload["version"] = APP_VERSION
+    return jsonify(payload)
+
+
+@app.route("/api/bootstrap/signin", methods=["POST"])
+def api_bootstrap_signin():
+    """Sign in from the startup screen — always in its own dedicated window.
+
+    The point of the screen is that nobody is thrown into Settings: the
+    arena.ai window or the Google window opens on the provider's own sign-in
+    page, and this screen notices the session on its next poll.
+    """
+    which = str((request.get_json(silent=True) or {}).get("which") or "").strip().lower()
+    if which == "google":
+        engine = _google_engine()
+        if engine is None:
+            return jsonify({"ok": False,
+                            "error": "The Google window is part of Arena-Desktop.exe."}), 400
+        store = _google_accounts_load()
+        has_cookie = any(isinstance(a, dict) and a.get("cookie")
+                         for a in (store.get("accounts") or []))
+        # A stored but unverified session is kept: wiping the jar would sign
+        # the person out of an account that may well work.
+        engine.open_sign_in(fresh=not has_cookie)
+        try:
+            engine.watch_sign_in(_google_on_signed_in)
+        except Exception:
+            LOG.exception("could not watch the Google sign-in window")
+        bootstrap.accounts_probe(refresh=True)
+        return jsonify({"ok": True, "pending": True, "window": which})
+    if which == "arena":
+        if not _engine_on():
+            return jsonify({"ok": False,
+                            "error": "The sign-in window is part of Arena Desktop "
+                                     "(Arena-Desktop.exe)."}), 400
+        try:
+            _sync_current_account_cookie(get_client().cookie_str)
+        except Exception:
+            pass
+        _me_cache.update(t=0.0, user=None, err=None)
+        ENGINE.clear_session_cookies()
+        ENGINE.open_login()
+        bootstrap.accounts_probe(refresh=True)
+        return jsonify({"ok": True, "pending": True, "window": which})
+    return jsonify({"ok": False, "error": "Unknown sign-in target."}), 400
 
 
 @app.route("/api/bootstrap/components")
@@ -1241,140 +1311,12 @@ def _signed_in_somewhere(client: ArenaClient) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Startup readiness — the checks behind the loading screen
+# Account operability — the check behind the startup screen
 # ---------------------------------------------------------------------------
-# The screen must not let anyone into the app until every requirement is met,
-# and each failing one has to say what to do next. The checks are deliberately
-# independent and cheap: the client re-runs them one at a time so a slow Google
-# window never holds up the file-integrity check.
-
-_ID_RE = None
-
-
-def _check_dependencies() -> dict:
-    """The interpreter, the UI libraries, and the pythonnet bridge.
-
-    The bridge check needs care in a PyInstaller build. ``Python.Runtime.dll``
-    and ``ClrLoader.dll`` are bundled *inside* the executable, not dropped
-    beside it: pythonnet loads them from the extraction directory, which only
-    exists once the app has unpacked itself. Looking for them next to the .exe
-    therefore failed on a perfectly good build — the startup screen refused to
-    let anyone in, on an install that was fine.
-
-    The rule here: the bridge is proven by *using* it. Importing ``clr`` inside
-    the frozen app exercises the same DLLs. A missing file is only reported
-    when that import actually fails.
-    """
-    import platform as _platform
-    import sys as _sys
-
-    problems = []
-    if _sys.version_info < (3, 10):
-        problems.append(f"Python {_platform.python_version()} is too old")
-
-    try:
-        import webview  # noqa: F401
-    except Exception as exc:
-        problems.append(f"pywebview is not importable: {exc}")
-
-    try:
-        import flask  # noqa: F401
-    except Exception as exc:
-        problems.append(f"Flask is not importable: {exc}")
-
-    # pythonnet bridge. Proven by importing, never by looking for files next to
-    # the .exe — the DLLs live inside the bundle and only exist after unpacking.
-    #
-    # Importing the bridge is deliberately NOT a hard failure. .NET refuses to
-    # initialise in some environments (wine is one) and can even abort the
-    # process; a missing bridge breaks Google mode only, while everything else
-    # works. Blocking the whole app on it would lock people out of a usable
-    # program. The window engine reports its own state separately, so this
-    # check stays informational and says exactly what it saw.
-    bridge = "not needed on this platform"
-    if _sys.platform.startswith("win") or getattr(_sys, "frozen", False):
-        try:
-            import clr  # noqa: F401
-            from System import Object  # noqa: F401
-            bridge = "pythonnet bridge loaded"
-        except BaseException as exc:
-            bridge = f"pythonnet bridge unavailable: {type(exc).__name__}"
-
-    # The external components (WebView2, cloudflared, Node, Python) come with
-    # their own rows: the screen offers to install a missing one right there,
-    # and the demo dependency lives in the same list so the whole screen can be
-    # checked without uninstalling anything real.
-    try:
-        components_view = bootstrap.components_payload()
-    except Exception:
-        LOG.exception("startup dependencies: the component list failed")
-        components_view = {"components": [], "ok": True, "blocking": [],
-                           "attention": [], "installing": [], "selftest": False}
-    for row in components_view.get("blocking") or []:
-        problems.append(f"{row} is not installed")
-
-    ok = not problems and bool(components_view.get("ok"))
-    missing = components_view.get("attention") or []
-    detail = "; ".join(problems) if problems else (
-        f"Python {_platform.python_version()}, pywebview, Flask, {bridge}")
-    if missing:
-        names = ", ".join(str(m) for m in missing)
-        detail += f" Optional components missing: {names}."
-    return {
-        "id": "dependencies",
-        "title": "Dependencies",
-        "ok": ok,
-        "detail": detail,
-        "action": (None if ok else
-                   "Install the missing component from this screen, or reinstall "
-                   "Arena Desktop if the interpreter libraries are the problem."),
-        "components": components_view.get("components") or [],
-        "components_ok": bool(components_view.get("ok")),
-        "components_blocking": components_view.get("blocking") or [],
-        "components_installing": components_view.get("installing") or [],
-        "selftest_available": True,
-    }
-
-
-def _check_integrity() -> dict:
-    """The static assets the UI needs, and the code that serves them."""
-    from pathlib import Path as _Path
-
-    root = _Path(__file__).resolve().parent
-    missing = []
-    for name in ("static/index.html", "static/app.js", "static/style.css"):
-        if not (root / name).exists():
-            missing.append(name.split("/")[-1])
-
-    if missing:
-        return {
-            "id": "integrity",
-            "title": "File integrity",
-            "ok": False,
-            "detail": "missing: " + ", ".join(missing),
-            "action": "Reinstall Arena Desktop; the UI files are damaged.",
-        }
-
-    # A truncated app.js still "exists" but the window renders blank, which is
-    # indistinguishable from a hang for the person looking at it.
-    app_js = root / "static" / "app.js"
-    size = app_js.stat().st_size
-    if size < 50_000:
-        return {
-            "id": "integrity",
-            "title": "File integrity",
-            "ok": False,
-            "detail": f"app.js is only {size} bytes",
-            "action": "Reinstall Arena Desktop; the UI files are damaged.",
-        }
-
-    return {
-        "id": "integrity",
-        "title": "File integrity",
-        "ok": True,
-        "detail": f"UI files present ({size // 1024} KB of app code)",
-        "action": None,
-    }
+# The startup screen (/boot) asks one question about accounts: does at least
+# one saved session actually work? That needs the network, so it is probed in
+# the background by arena.bootstrap and cached; the rest of the screen paints
+# immediately. The component checks live in arena.bootstrap too.
 
 
 def _check_accounts() -> dict:
@@ -1468,294 +1410,6 @@ def _check_accounts() -> dict:
         "action": None if ok else "Sign in to Arena or to Google.",
         "optional": False,
     }
-
-
-def _check_arena_chats() -> dict:
-    """Check saved Arena chats on startup."""
-    client = get_client()
-    has_arena = bool(getattr(client, "user", None) is not None or client.cookie_str)
-    try:
-        chats_dir = Path(CHATS_DIR)
-        files = [p for p in chats_dir.glob("*.json") if not p.name.startswith("google_")] if chats_dir.exists() else []
-        count = len(files)
-    except Exception as exc:
-        return {
-            "id": "arena_chats",
-            "title": "Arena chats",
-            "ok": False,
-            "optional": not has_arena,
-            "detail": f"Arena chats failed: {exc}",
-            "action": "Reload this step.",
-            "count": 0,
-        }
-    if not has_arena and count == 0:
-        return {
-            "id": "arena_chats",
-            "title": "Arena chats",
-            "ok": True,
-            "optional": True,
-            "detail": "Skipped (Arena account not signed in)",
-            "action": None,
-            "count": 0,
-        }
-    return {
-        "id": "arena_chats",
-        "title": "Arena chats",
-        "ok": True,
-        "optional": not has_arena,
-        "detail": f"{count} Arena chat{'' if count == 1 else 's'} loaded",
-        "action": None,
-        "count": count,
-    }
-
-
-def _check_google_chats() -> dict:
-    """Check saved Google AI chats / history store on startup."""
-    g_store = _google_accounts_load()
-    has_google = any(
-        isinstance(a, dict) and a.get("cookie") and not a.get("expired")
-        for a in (g_store.get("accounts") or [])
-    )
-    try:
-        chats_dir = Path(CHATS_DIR)
-        files = list(chats_dir.glob("google_*.json")) if chats_dir.exists() else []
-        count = len(files)
-    except Exception as exc:
-        return {
-            "id": "google_chats",
-            "title": "Google chats",
-            "ok": False,
-            "optional": not has_google,
-            "detail": f"Google chats failed: {exc}",
-            "action": "Reload this step.",
-            "count": 0,
-        }
-    if not has_google and count == 0:
-        return {
-            "id": "google_chats",
-            "title": "Google chats",
-            "ok": True,
-            "optional": True,
-            "detail": "Skipped (Google account not signed in)",
-            "action": None,
-            "count": 0,
-        }
-    return {
-        "id": "google_chats",
-        "title": "Google chats",
-        "ok": True,
-        "optional": not has_google,
-        "detail": f"{count} Google chat{'' if count == 1 else 's'} loaded",
-        "action": None,
-        "count": count,
-    }
-
-
-def _check_models() -> dict:
-    """The model catalog the composer needs.
-
-    An empty catalog has two very different meanings and the screen must not
-    confuse them: without a network the app legitimately runs on cached models
-    (or none), while a catalog that fails *while online* is a real fault.
-    """
-    try:
-        api_mod = contracts.api_modality(_ui_modality)
-        models = get_models_for_modality(_catalog_models(), api_mod, mode=_ui_mode)
-        models = models or []
-    except Exception as exc:
-        return {
-            "id": "models",
-            "title": "Models",
-            "ok": False,
-            "detail": f"the model list failed to load: {type(exc).__name__}: {exc}",
-            "action": "Retry; the model catalog could not be read.",
-            "count": 0,
-        }
-
-    if models:
-        count = len(models)
-        return {
-            "id": "models",
-            "title": "Models",
-            "ok": True,
-            "detail": f"{count} model{'' if count == 1 else 's'} available",
-            "action": None,
-            "count": count,
-        }
-
-    # Empty catalog: blame the network only if the network is really down.
-    online = True
-    try:
-        client = get_client()
-        online = bool(getattr(client, "reachable", True))
-    except Exception:
-        online = True
-
-    if not online:
-        return {
-            "id": "models",
-            "title": "Models",
-            "ok": True,          # offline is a state, not a failure of the app
-            "detail": "offline — the catalog will load once the network is back",
-            "action": None,
-            "count": 0,
-            "online": False,
-        }
-
-    # Empty while online: the catalog endpoint answers 403 to anonymous
-    # requests, so the usual cause is a missing sign-in, not a broken catalog.
-    # Saying which one it is matters — a person told "the catalog is failing"
-    # will retry forever instead of signing in.
-    client = get_client()
-    signed_in = bool(getattr(client, "user", None) is not None)
-    if not signed_in:
-        return {
-            "id": "models",
-            "title": "Models",
-            "ok": False,
-            "detail": ("the catalog answers 403 without a session, so the list "
-                       "is empty until you sign in"),
-            "action": "Sign in first; the models load with the session.",
-            "count": 0,
-            "needs_account": True,
-        }
-
-    return {
-        "id": "models",
-        "title": "Models",
-        "ok": False,
-        "detail": "the model list came back empty while online and signed in",
-        "action": "Retry; if it stays empty, the catalog request is failing.",
-        "count": 0,
-    }
-
-
-def _build_readiness(only_step: str | None = None) -> dict:
-    """Run startup readiness checks (all or a single requested step)."""
-    steps_map = {
-        "dependencies": _check_dependencies,
-        "integrity": _check_integrity,
-        "accounts": _check_accounts,
-        "arena_chats": _check_arena_chats,
-        "google_chats": _check_google_chats,
-        "models": _check_models,
-    }
-    if only_step and only_step in steps_map:
-        item = steps_map[only_step]()
-        return {"ok": bool(item.get("ok")), "items": [item]}
-
-    items = [fn() for fn in steps_map.values()]
-    acc = next((x for x in items if x.get("id") == "accounts"), {})
-    any_signed_in = bool(acc.get("arena_signed_in") or acc.get("google_signed_in"))
-    # If only Google is signed in, Arena models catalog 403 must not block startup
-    if any_signed_in and not acc.get("arena_signed_in"):
-        for it in items:
-            if it.get("id") in ("models", "arena_chats") and not it.get("ok"):
-                it["optional"] = True
-    all_ok = any_signed_in and all(it.get("ok") or it.get("optional") for it in items)
-    return {
-        "ok": all_ok,
-        "any_signed_in": any_signed_in,
-        "arena_signed_in": bool(acc.get("arena_signed_in")),
-        "google_signed_in": bool(acc.get("google_signed_in")),
-        "items": items,
-    }
-
-
-def _check_chats() -> dict:
-    """Combined chat check: passes if either Arena or Google chats load."""
-    arena = _check_arena_chats()
-    google = _check_google_chats()
-    ok = arena.get("ok", False) or google.get("ok", False)
-    count = arena.get("count", 0) + google.get("count", 0)
-    detail = []
-    if arena.get("detail"):
-        detail.append(arena["detail"])
-    if google.get("detail"):
-        detail.append(google["detail"])
-    return {
-        "id": "chats",
-        "title": "Chats",
-        "ok": ok,
-        "detail": "; ".join(detail) if ok else "Chats failed to load",
-        "action": None if ok else "Reload this step.",
-        "count": count,
-    }
-
-
-_READINESS_ORDER = ("dependencies", "integrity", "accounts", "arena_chats", "google_chats", "models")
-
-_READINESS_TITLES = {
-    "dependencies": "Dependencies",
-    "integrity": "File integrity",
-    "accounts": "Accounts",
-    "chats": "Chats",
-    "arena_chats": "Arena chats",
-    "google_chats": "Google chats",
-    "models": "Models",
-}
-
-_READINESS_CHECKS = {
-    "dependencies": _check_dependencies,
-    "integrity": _check_integrity,
-    "accounts": _check_accounts,
-    "arena_chats": _check_arena_chats,
-    "google_chats": _check_google_chats,
-    "models": _check_models,
-}
-
-
-@app.route("/api/readiness")
-def api_readiness():
-    """One check per call, so the screen can walk through them in order.
-
-    Without parameters returns the list of checks:
-        {"checks": [{"id": ..., "title": ...}, ...]}
-
-    With ``?check=<id>`` (or ``?step=<id>``) runs a single check and returns
-    the check object:
-        {"id": ..., "title": ..., "ok": ..., "detail": ..., "blocking": ..., ...}
-    """
-    name = (request.args.get("check") or request.args.get("step") or "").strip()
-
-    if not name:
-        return jsonify({
-            "checks": [
-                {"id": key, "title": _READINESS_TITLES[key]}
-                for key in _READINESS_ORDER
-            ],
-        })
-
-    fn = _READINESS_CHECKS.get(name)
-    if fn is None:
-        return jsonify({"ok": False, "error": f"unknown check {name!r}"}), 400
-
-    try:
-        result = fn()
-    except Exception as exc:
-        result = {
-            "id": name,
-            "title": _READINESS_TITLES.get(name, name.title()),
-            "ok": False,
-            "detail": f"the check itself failed: {type(exc).__name__}: {exc}",
-            "action": "Reload this step to retry.",
-        }
-
-    # If user signed in only to Google (not Arena), anonymous 403 on Arena models
-    # must be marked optional so "Continue anyway" or Google mode is not blocked.
-    if name == "models" and not result.get("ok"):
-        client = get_client()
-        if not getattr(client, "user", None) and not getattr(client, "cookie_str", None):
-            g_store = _google_accounts_load()
-            has_google = any(
-                isinstance(a, dict) and a.get("cookie") and not a.get("expired")
-                for a in (g_store.get("accounts") or [])
-            )
-            if has_google:
-                result["optional"] = True
-
-    result["blocking"] = not result.get("optional", False)
-    return jsonify(result)
 
 
 @app.route("/api/status")
@@ -11548,14 +11202,28 @@ def _diag_mark(path: str) -> None:
     _diag_tl.path = path
 
 
+def _allowed_hosts():
+    """Hosts this server answers to: loopback, plus an explicit opt-in list.
+
+    The app is a local one, so anything that is not loopback is refused — that
+    is what blocks other sites, DNS rebinding and generated previews. Setting
+    ARENA_ALLOW_HOSTS to a comma-separated list of host suffixes opts a known
+    development proxy back in; nothing is allowed unless it is named there.
+    """
+    extra = tuple(part.strip().lower().lstrip(".")
+                  for part in (os.environ.get("ARENA_ALLOW_HOSTS") or "").split(",")
+                  if part.strip())
+    return ("127.0.0.1", "localhost"), extra
+
+
 @app.before_request
 def _local_same_origin_only():
     """Only this app's own page may drive the API: blocks other sites, DNS rebinding and generated previews."""
-    if request.host.rsplit(":", 1)[0] not in ("127.0.0.1", "localhost"):
+    loopback, extra = _allowed_hosts()
+    host = request.host.rsplit(":", 1)[0].lower()
+    if host not in loopback and not any(host == suffix or host.endswith("." + suffix)
+                                        for suffix in extra):
         return jsonify({"error": "Unknown host"}), 403
-    # Boot screen polls readiness before any token exists: never 403 it.
-    if request.method == "GET" and request.path == "/api/readiness":
-        return None
     if request.path.startswith("/api/"):
         token = request.headers.get("X-Arena-Token") or ""
         instance = request.headers.get("X-Arena-Instance-Token") or ""
@@ -11566,8 +11234,12 @@ def _local_same_origin_only():
     if request.method in ("GET", "HEAD", "OPTIONS"):
         return None
     origin = request.headers.get("Origin")
-    if origin and origin != request.host_url.rstrip("/"):
-        return jsonify({"error": "Cross-origin request blocked"}), 403
+    if origin:
+        # Compare the authority, not the whole URL: behind a development proxy
+        # the page is https while this server is http, and the host is still
+        # the same one — which is what "its own page" means here.
+        if urlparse(origin).netloc.lower() != request.host.lower():
+            return jsonify({"error": "Cross-origin request blocked"}), 403
     if (request.path.startswith("/api/") and request.get_data() and not request.is_json
             and request.path != "/api/uploads"):
         return jsonify({"error": "JSON body required"}), 415

@@ -4699,63 +4699,56 @@ def test_vote_worth_navigating(data, worth):
     assert BrowserEngine._vote_worth_navigating(data) is worth
 
 # --------------------------------------------------------------------------
-# the startup gate: components with an install, the demo dependency, sign-in
+# the startup screen: dependencies and accounts, and nothing else
 # --------------------------------------------------------------------------
-def _readiness(client, step):
-    r = client.get(f"/api/readiness?check={step}")
-    assert r.status_code == 200, r.get_data(as_text=True)
-    return r.get_json()
+def _checks(client, want_done=True, timeout=8.0):
+    deadline = time.time() + timeout
+    payload = client.get("/api/bootstrap/checks").get_json()
+    while want_done and payload["accounts"]["state"] != "done" and time.time() < deadline:
+        time.sleep(0.05)
+        payload = client.get("/api/bootstrap/checks").get_json()
+    return payload
 
 
-def test_startup_gate_markup_is_in_the_page(web):
-    """The gate has to exist in the DOM, or nothing renders it and it never runs."""
-    _appmod, c, *_ = web
-    body = c.get("/").get_data(as_text=True)
-    for marker in ('id="bootGate"', 'class="boot-gate"', 'id="bootSteps"',
-                   'id="bootProgressFill"', 'id="bootHint"', 'id="bootContinue"',
-                   'id="bootSelftest"', "Getting Arena Desktop ready"):
+def _boot_probe(appmod, monkeypatch, arena=True, google=False):
+    """Keep the account probe local: no test may spend seconds on the network."""
+    appmod.bootstrap.reset_probes()
+    monkeypatch.setattr(appmod.bootstrap, "_probe_accounts_default",
+                        lambda: {"arena_signed_in": arena, "google_signed_in": google,
+                                 "detail": "Arena account signed in"})
+
+
+def test_boot_screen_is_its_own_page(web):
+    """The screen must not depend on the app's own bundle to appear."""
+    appmod, c, *_ = web
+    r = c.get("/boot")
+    assert r.status_code == 200
+    body = r.get_data(as_text=True)
+    assert "Starting Arena Desktop" in body
+    for marker in ('id="deps"', 'id="accounts"', 'id="continue"', 'id="selftest"',
+                   "Add a test dependency", 'name="api-token"'):
         assert marker in body, marker
+    # The WebView2 profile has served a previous build's file from cache more
+    # than once, so the asset is stamped with the running version.
+    assert f'boot.js?v={appmod.APP_VERSION}' in body
+    assert r.headers["Cache-Control"] == "no-store"
 
 
-def test_startup_gate_runs_before_the_app_and_can_be_skipped():
-    """The walk happens first; a gate that cannot render must not trap anyone."""
+def test_the_old_startup_gate_is_gone(web):
+    """The previous screen was removed completely: no markup, no route, no walker."""
+    appmod, c, *_ = web
+    page = c.get("/").get_data(as_text=True)
+    assert "bootGate" not in page and "bootSteps" not in page and "boot-gate" not in page
+    assert c.get("/api/readiness").status_code == 404
     js = (Path(__file__).resolve().parent.parent / "arena" / "web" / "static" / "app.js").read_text(encoding="utf-8")
-    boot_fn = js.split("async function boot() {", 1)[1].split("\nasync function startApp()", 1)[0]
-    assert "await runBootGate();" in boot_fn
-    assert "dismissBootGate();" in boot_fn            # a broken check never locks the app
-    assert "if (!window._appStarted) return;" in boot_fn  # the gate waits on the person
-    assert "params.get('boot') !== '0'" in boot_fn     # --no-boot / ?boot=0 skips it
-    assert "if (!list) { dismissBootGate(); return; }" in js
+    for dead in ("runBootGate", "BOOT_STEPS", "bootSignInGoogle", "reloadSingleBootStep",
+                 "dismissBootGate", "/api/readiness"):
+        assert dead not in js, dead
+    css = (Path(__file__).resolve().parent.parent / "arena" / "web" / "static" / "style.css").read_text(encoding="utf-8")
+    assert ".boot-gate" not in css and ".boot-step" not in css
 
 
-def test_startup_gate_offers_an_install_for_a_missing_component():
-    """A missing dependency is fixable from the screen, not only nameable."""
-    js = (Path(__file__).resolve().parent.parent / "arena" / "web" / "static" / "app.js").read_text(encoding="utf-8")
-    assert "function bootAddComponentRows(row, item)" in js
-    assert 'if (item.id === "dependencies") {' in js
-    assert '"/api/bootstrap/install"' in js
-    assert '"/api/bootstrap/components"' in js          # progress while it installs
-    assert "bootWatchInstall" in js and "bootPaintComponents" in js
-    assert 'btn.textContent = comp.id === "arena-selftest" ? "Install (test)" : "Install";' in js
-
-
-def test_startup_gate_signs_in_through_dedicated_windows_not_settings():
-    """No working account: the way forward is a sign-in *window* of its own."""
-    js = (Path(__file__).resolve().parent.parent / "arena" / "web" / "static" / "app.js").read_text(encoding="utf-8")
-    accounts_actions = js.split('if (item.id !== "accounts") return;', 1)[1]
-    assert "Sign in to Arena" in accounts_actions and "Sign in to Google" in accounts_actions
-    assert "await API.login();" in accounts_actions          # POST /api/login {method:"window"}
-    assert '"/api/google/sign-in"' in js                     # the Google window, on Google's page
-    assert "This is a separate window from Arena sign-in." in js
-    # The gate never routes the person into Settings to fix an account.
-    assert "openSettings" not in accounts_actions
-    # …and it refuses to continue while nothing is signed in.
-    footer = js.split("function updateBootFooterControls() {", 1)[1].split("\nfunction dismissBootGate()", 1)[0]
-    assert "continueBtn.hidden = !anySignedIn;" in footer
-    assert "Sign in to Arena or Google to continue." in footer
-
-
-def test_readiness_dependencies_step_lists_the_components(web, monkeypatch, tmp_path):
+def test_startup_screen_checks_dependencies_and_accounts(web, monkeypatch, tmp_path):
     appmod, c, *_ = web
     monkeypatch.setattr(appmod.bootstrap.config, "CONFIG_DIR", tmp_path)
     from arena import components
@@ -4768,49 +4761,52 @@ def test_readiness_dependencies_step_lists_the_components(web, monkeypatch, tmp_
          "install_kind": "download", "source": "github.com/cloudflare/cloudflared"},
     ])
     monkeypatch.setattr(components, "install_status", lambda: {"jobs": {}})
-    item = _readiness(c, "dependencies")
-    rows = {row["id"]: row for row in item["components"]}
-    assert rows["webview2"]["state"] == "ok"
+    _boot_probe(appmod, monkeypatch, arena=True, google=False)
+
+    payload = _checks(c)
+    assert payload["version"] == appmod.APP_VERSION
+    rows = {row["id"]: row for row in payload["checks"]}
+    assert rows["webview2"]["kind"] == "dependency" and rows["webview2"]["state"] == "ok"
     assert rows["cloudflared"]["state"] == "warn"
     assert rows["cloudflared"]["install"]["id"] == "cloudflared"
-    assert "cloudflared" in item["detail"]
-    assert item["selftest_available"] is True
-    # The demo dependency is not listed until the person asks for it.
-    assert appmod.bootstrap.SELFTEST_ID not in rows
+    assert rows["arena"]["kind"] == "account" and rows["arena"]["state"] == "ok"
+    assert rows["google"]["signin"] == "google"
+    # An optional component and one working account: the screen does not block.
+    assert payload["blocked"] is False
+    # …and only the two groups the screen promises are reported.
+    assert {row["kind"] for row in payload["checks"]} == {"dependency", "account"}
 
 
-def test_readiness_dependencies_step_fails_on_a_missing_required_component(web, monkeypatch, tmp_path):
+def test_startup_screen_requires_sign_in_when_no_account_works(web, monkeypatch, tmp_path):
     appmod, c, *_ = web
     monkeypatch.setattr(appmod.bootstrap.config, "CONFIG_DIR", tmp_path)
     from arena import components
-    monkeypatch.setattr(components, "detect", lambda refresh=False: [
-        {"id": "webview2", "name": "Microsoft Edge WebView2 Runtime", "installed": False,
-         "version": None, "purpose": "Renders the app window.",
-         "install_kind": "bootstrapper", "source": "Microsoft"},
-    ])
+    monkeypatch.setattr(components, "detect", lambda refresh=False: [])
     monkeypatch.setattr(components, "install_status", lambda: {"jobs": {}})
-    item = _readiness(c, "dependencies")
-    assert item["components_blocking"] == ["webview2"]
-    assert item["ok"] is False
-    assert "webview2 is not installed" in item["detail"]
-    assert item["action"] and "Install the missing component from this screen" in item["action"]
+    _boot_probe(appmod, monkeypatch, arena=False, google=False)
+    payload = _checks(c)
+    assert payload["blocked"] is True and payload["all_ok"] is False
+    accounts = {row["id"]: row for row in payload["checks"] if row["kind"] == "account"}
+    assert accounts["arena"]["state"] == "error" and accounts["arena"]["signin"] == "arena"
+    assert accounts["google"]["state"] == "error" and accounts["google"]["signin"] == "google"
+    assert "separate window" in accounts["arena"]["detail"]
 
 
-def test_bootstrap_components_endpoint_reports_the_rows(web, monkeypatch, tmp_path):
+def test_startup_screen_does_not_claim_nobody_is_signed_in_while_probing(web, monkeypatch, tmp_path):
     appmod, c, *_ = web
     monkeypatch.setattr(appmod.bootstrap.config, "CONFIG_DIR", tmp_path)
     from arena import components
-    monkeypatch.setattr(components, "detect", lambda refresh=False: [
-        {"id": "node", "name": "Node.js", "installed": True, "version": "v22.1.0",
-         "purpose": "npx MCP servers.", "install_kind": "winget", "source": "winget"},
-    ])
-    monkeypatch.setattr(components, "install_status",
-                        lambda: {"jobs": {"node": {"state": "running", "progress": 55}}})
-    payload = c.get("/api/bootstrap/components").get_json()
-    assert payload["version"] == appmod.APP_VERSION
-    row = payload["components"][0]
-    assert row["id"] == "node" and row["state"] == "installing" and row["progress"] == 55
-    assert payload["installing"] == ["node"] and payload["ok"] is False
+    monkeypatch.setattr(components, "detect", lambda refresh=False: [])
+    monkeypatch.setattr(components, "install_status", lambda: {"jobs": {}})
+    appmod.bootstrap.reset_probes()
+    monkeypatch.setattr(appmod.bootstrap, "_probe_accounts_default",
+                        lambda: time.sleep(0.4) or {"arena_signed_in": True,
+                                                    "google_signed_in": True, "detail": ""})
+    payload = c.get("/api/bootstrap/checks").get_json()
+    assert payload["accounts"]["state"] == "checking"
+    assert payload["blocked"] is False and payload["all_ok"] is False
+    accounts = {row["id"]: row for row in payload["checks"] if row["kind"] == "account"}
+    assert accounts["arena"]["state"] == "warn" and "Checking" in accounts["arena"]["detail"]
 
 
 def test_bootstrap_install_refuses_an_unknown_component(web, monkeypatch, tmp_path):
@@ -4830,13 +4826,14 @@ def test_bootstrap_test_dependency_can_be_added_and_installed(web, monkeypatch, 
     from arena import components
     monkeypatch.setattr(components, "detect", lambda refresh=False: [])
     monkeypatch.setattr(components, "install_status", lambda: {"jobs": {}})
+    _boot_probe(appmod, monkeypatch)
 
+    assert appmod.bootstrap.SELFTEST_ID not in {row["id"] for row in _checks(c)["checks"]}
     r = c.post("/api/bootstrap/selftest", json={"on": True})
     assert r.status_code == 200 and r.get_json()["selftest"]["on"] is True
-    rows = {row["id"]: row for row in _readiness(c, "dependencies")["components"]}
-    demo = rows[appmod.bootstrap.SELFTEST_ID]
-    assert demo["state"] == "missing"
-    assert demo["install"]["id"] == appmod.bootstrap.SELFTEST_ID
+    row = next(row for row in _checks(c)["checks"] if row["id"] == appmod.bootstrap.SELFTEST_ID)
+    assert row["state"] == "missing"
+    assert row["install"]["id"] == appmod.bootstrap.SELFTEST_ID
 
     r = c.post("/api/bootstrap/install", json={"id": appmod.bootstrap.SELFTEST_ID})
     assert r.status_code == 200 and r.get_json()["ok"] is True
@@ -4849,9 +4846,163 @@ def test_bootstrap_test_dependency_can_be_added_and_installed(web, monkeypatch, 
         time.sleep(0.05)
     assert row["state"] == "ok" and row["install"] is None
     assert row["label"] == appmod.bootstrap.SELFTEST_LABEL
-    # Nothing was downloaded for it: the whole install is one small local file.
-    assert (tmp_path / "boot-selftest.json").exists()
+    # The whole install is one small local file — nothing was downloaded.
     assert list(tmp_path.iterdir()) == [tmp_path / "boot-selftest.json"]
 
     r = c.post("/api/bootstrap/selftest", json={"on": False})
     assert r.get_json()["selftest"]["on"] is False
+
+
+def test_bootstrap_signin_opens_the_dedicated_google_window(web, monkeypatch, tmp_path):
+    """Sign-in from the screen is its own window, never a jump into Settings."""
+    appmod, c, *_ = web
+    monkeypatch.setattr(appmod.bootstrap.config, "CONFIG_DIR", tmp_path)
+    calls = {}
+
+    class FakeGoogleSignIn:
+        window = object()
+
+        def open_sign_in(self, fresh=True):
+            calls["fresh"] = fresh
+
+        def watch_sign_in(self, on_signed_in=None, **kwargs):
+            calls["watched"] = on_signed_in
+
+    monkeypatch.setattr(appmod, "GOOGLE_ENGINE", FakeGoogleSignIn())
+    monkeypatch.setattr(appmod, "_google_accounts_load", lambda: {"current": None, "accounts": []})
+    r = c.post("/api/bootstrap/signin", json={"which": "google"})
+    assert r.status_code == 200
+    payload = r.get_json()
+    assert payload["ok"] is True and payload["pending"] is True and payload["window"] == "google"
+    # Nothing saved: the jar is wiped so Google cannot sign the person straight
+    # back into the session that just failed the check.
+    assert calls["fresh"] is True
+    assert calls["watched"] is appmod._google_on_signed_in
+
+    # A saved (but unverified) session is kept: wiping it would sign out an
+    # account that may well work.
+    monkeypatch.setattr(appmod, "_google_accounts_load",
+                        lambda: {"current": "g1", "accounts": [{"id": "g1", "cookie": "SID=x"}]})
+    c.post("/api/bootstrap/signin", json={"which": "google"})
+    assert calls["fresh"] is False
+
+
+def test_bootstrap_signin_opens_the_arena_window_not_settings(web, monkeypatch):
+    appmod, c, *_ = web
+    opened = []
+    monkeypatch.setattr(appmod, "_engine_on", lambda: True)
+    monkeypatch.setattr(appmod.ENGINE, "clear_session_cookies",
+                        lambda *a, **k: opened.append("cleared"))
+    monkeypatch.setattr(appmod.ENGINE, "open_login", lambda *a, **k: opened.append("login"))
+    r = c.post("/api/bootstrap/signin", json={"which": "arena"})
+    assert r.status_code == 200
+    payload = r.get_json()
+    assert payload["ok"] is True and payload["window"] == "arena"
+    assert opened == ["cleared", "login"]
+
+
+def test_bootstrap_signin_says_when_the_windows_are_not_part_of_this_build(web, monkeypatch):
+    appmod, c, *_ = web
+    monkeypatch.setattr(appmod, "GOOGLE_ENGINE", None)
+    monkeypatch.setattr(appmod, "_engine_on", lambda: False)
+    google = c.post("/api/bootstrap/signin", json={"which": "google"})
+    assert google.status_code == 400
+    assert "Arena-Desktop.exe" in google.get_json()["error"]
+    arena = c.post("/api/bootstrap/signin", json={"which": "arena"})
+    assert arena.status_code == 400
+    assert "Arena Desktop" in arena.get_json()["error"]
+    unknown = c.post("/api/bootstrap/signin", json={"which": "telegram"})
+    assert unknown.status_code == 400
+
+
+def test_the_screen_leaves_through_the_window_bridge():
+    """boot_done() navigates this same window; the sign-in windows stay separate."""
+    js = (Path(__file__).resolve().parent.parent / "arena" / "web" / "static" / "boot.js").read_text(encoding="utf-8")
+    assert "pywebview.api" in js and "boot_done" in js
+    assert "window.location.href = '/'" in js          # a plain browser falls back
+    for path in ("'/api/bootstrap/checks'", "'/api/bootstrap/install'",
+                 "'/api/bootstrap/signin'", "'/api/bootstrap/selftest'"):
+        assert path in js, path
+    # The sign-in windows are separate top-level windows; leaving the screen
+    # must not take them with it.
+    assert "state.blocked" in js and "AUTO_OPEN_MS" in js
+    assert "continueBtn.disabled = Boolean(state.blocked);" in js
+
+
+# --------------------------------------------------------------------------
+# dependency checks must not put a console window on screen
+# --------------------------------------------------------------------------
+def test_version_checks_run_without_a_console_window(monkeypatch):
+    """The flash of cmd.exe before the UI existed came from these calls.
+
+    Detecting a component asks console programs for their version (node,
+    python, cloudflared). A GUI process that spawns one on Windows gets a
+    visible console for the whole call, so the app looked like it was opening
+    three terminals before its first pixel.
+    """
+    import subprocess as _subprocess
+    from arena import components
+
+    monkeypatch.setattr(components, "_is_windows", lambda: True)
+    kwargs = components._hidden_popen_kwargs()
+    assert kwargs["stdin"] is _subprocess.DEVNULL
+    # CREATE_NO_WINDOW (0x08000000), or the same bit from the real constant.
+    assert kwargs["creationflags"] & 0x08000000
+    if hasattr(_subprocess, "STARTUPINFO"):
+        info = kwargs["startupinfo"]
+        assert info.wShowWindow == 0                    # SW_HIDE
+        assert info.dwFlags & _subprocess.STARTF_USESHOWWINDOW
+
+    # Off Windows there is nothing to hide and no flag to pass.
+    monkeypatch.setattr(components, "_is_windows", lambda: False)
+    assert components._hidden_popen_kwargs() == {"stdin": _subprocess.DEVNULL}
+
+
+def test_run_version_passes_the_hidden_flags_and_reads_one_line(monkeypatch):
+    from arena import components
+    seen = {}
+
+    class FakeProc:
+        stdout = "v22.1.0\nextra noise"
+        stderr = ""
+
+    def fake_run(args, **kwargs):
+        seen["args"] = args
+        seen["kwargs"] = kwargs
+        return FakeProc()
+
+    monkeypatch.setattr(components.subprocess, "run", fake_run)
+    monkeypatch.setattr(components, "_is_windows", lambda: True)
+    components._version_cache.clear()
+    assert components._run_version(["node", "--version"], "node") == "v22.1.0"
+    assert seen["args"] == ["node", "--version"]
+    assert seen["kwargs"]["creationflags"] & 0x08000000
+    assert seen["kwargs"]["timeout"] == 8
+    components._version_cache.clear()
+
+
+def test_the_preflight_reads_the_registry_instead_of_spawning_checks(monkeypatch):
+    """Before any window exists, the pre-flight must not run helper processes."""
+    from arena import components, desktop
+    spawned = []
+    monkeypatch.setattr(components, "detect",
+                        lambda refresh=False: spawned.append("detect") or [])
+    monkeypatch.setattr(components, "webview2_installed", lambda: True)
+    monkeypatch.setattr(desktop.sys, "platform", "win32")
+    desktop._ensure_webview2()
+    assert spawned == []
+
+
+def test_the_window_starts_on_the_startup_screen(monkeypatch):
+    from arena import desktop
+    monkeypatch.setattr(desktop.sys, "argv", ["Arena-Desktop.exe"])
+    monkeypatch.setitem(desktop.os.environ, "ARENA_BOOT_SCREEN", "1")
+    assert desktop._boot_screen_enabled() is True
+    monkeypatch.setattr(desktop.sys, "argv", ["Arena-Desktop.exe", "--no-boot"])
+    assert desktop._boot_screen_enabled() is False
+    monkeypatch.setattr(desktop.sys, "argv", ["Arena-Desktop.exe"])
+    monkeypatch.setitem(desktop.os.environ, "ARENA_BOOT_SCREEN", "0")
+    assert desktop._boot_screen_enabled() is False
+    src = (Path(__file__).resolve().parent.parent / "arena" / "desktop.py").read_text(encoding="utf-8")
+    assert 'start_url = f"http://127.0.0.1:{port}/boot"' in src
+    assert "def boot_done(self):" in src and "components.webview2_installed()" in src

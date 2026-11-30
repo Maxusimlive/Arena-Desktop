@@ -1,22 +1,27 @@
-"""Startup screen: the component rows and the demo dependency (v6.5.0).
+"""The startup screen: dependency and account checks (v6.6.0).
 
-The startup gate itself (the ``.boot-gate`` card, its steps and the sign-in
-buttons) lives in the UI and is fed by ``/api/readiness``. This module supplies
-the part that was missing: **what to do about a component that is not there**.
+``/boot`` is the page the desktop window opens on. It asks exactly two
+questions and shows one row per answer:
 
-``component_rows()`` turns ``arena.components.detect()`` plus the running
-install jobs into one row per component — state, a human sentence, and an
-``install`` descriptor the gate can act on without leaving the screen. Rows
-never guess: a component that cannot be installed automatically on this
-platform says so instead of offering a button that does nothing.
+1. **Dependencies** — is every component the app can use installed? A missing
+   one can be installed from this screen (``components.start_install``), so
+   nobody has to open a terminal or dig through Settings first. Detection only
+   reads the disk and the registry, and every helper process it does run is
+   started windowless — a version check has no business flashing a console.
+2. **Accounts** — is at least one saved session actually *working*? The probe
+   is the app's own ``_check_accounts`` (arena.ai ``/api/me`` for every saved
+   account, then the Google session over HTTPS). It needs the network, so it
+   runs once in a background thread and is cached; the screen paints at once
+   and fills in as the answers arrive. When nothing works, sign-in is required
+   and it happens in a dedicated window — arena.ai's own or Google's — never
+   as a jump into Settings.
 
-The *demo dependency* (``arena-selftest``) is deliberately fake. It is missing
-until it is installed from the startup screen, so the whole screen can be
-verified — detection, Install button, progress bar, green tick — without
-uninstalling anything real. It writes one small JSON file and downloads nothing.
+A *demo dependency* can be switched on from the same screen: a deliberately
+fake component that stays missing until it is installed there, so the whole
+screen can be verified without uninstalling anything real.
 
-Accounts are not checked here: ``app._check_accounts`` already probes arena.ai
-and Google and the gate renders its own sign-in buttons from that.
+Nothing here blocks or downloads on its own, and an optional component that is
+missing never walls the app off — only "no working account" does.
 """
 from __future__ import annotations
 
@@ -24,11 +29,14 @@ import json
 import logging
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from arena import config
 
 LOG = logging.getLogger("arena.bootstrap")
+
+KIND_DEPENDENCY = "dependency"
+KIND_ACCOUNT = "account"
 
 STATE_OK = "ok"
 STATE_MISSING = "missing"
@@ -60,6 +68,12 @@ SELFTEST_STEP_SECONDS = 0.18
 
 _selftest_lock = threading.Lock()
 _selftest_job: Dict[str, Any] = {"state": "idle", "progress": 0}
+
+_PROBE_TTL = 10.0  # seconds: the screen polls, the network probe must not
+_probe_lock = threading.Lock()
+_probes: Dict[str, Dict[str, Any]] = {
+    "accounts": {"state": "idle", "at": 0.0, "result": None, "error": None},
+}
 
 
 # --------------------------------------------------------------------------
@@ -254,6 +268,147 @@ def components_payload(detected: Optional[List[Dict[str, Any]]] = None,
             "attention": [row["id"] for row in attention],
             "installing": [row["id"] for row in pending],
             "selftest": bool(selftest.get("on"))}
+
+
+# --------------------------------------------------------------------------
+# accounts
+# --------------------------------------------------------------------------
+
+def _probe_accounts_default() -> Dict[str, Any]:
+    """The app's own account probe (arena.ai /api/me + the Google session)."""
+    from arena.web import app as web_app
+    result = web_app._check_accounts()
+    return result if isinstance(result, dict) else {}
+
+
+def accounts_probe(refresh: bool = False,
+                   runner: Optional[Callable[[], Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """Cached, background account probe: {"state", "arena", "google", "detail"}.
+
+    ``state`` is ``checking`` while the worker runs, so the screen can say that
+    instead of claiming nobody is signed in.
+    """
+    runner = runner or _probe_accounts_default
+    with _probe_lock:
+        probe = _probes["accounts"]
+        if probe["state"] == "checking":
+            return _accounts_view(probe)
+        if (probe["state"] == "done" and not refresh
+                and (time.time() - probe["at"]) < _PROBE_TTL):
+            return _accounts_view(probe)
+        probe.update({"state": "checking", "error": None})
+
+    def _work():
+        try:
+            result = runner() or {}
+            with _probe_lock:
+                _probes["accounts"].update({"state": "done", "at": time.time(),
+                                            "result": result, "error": None})
+        except Exception as exc:
+            LOG.info("account probe failed: %s: %s", type(exc).__name__, exc)
+            with _probe_lock:
+                _probes["accounts"].update({"state": "error", "at": time.time(),
+                                            "result": None,
+                                            "error": f"{type(exc).__name__}: {exc}"})
+
+    threading.Thread(target=_work, daemon=True, name="boot-accounts").start()
+    with _probe_lock:
+        return _accounts_view(_probes["accounts"])
+
+
+def reset_probes() -> None:
+    """Forget the cached probe (a sign-in window just closed, a test starts)."""
+    with _probe_lock:
+        _probes["accounts"] = {"state": "idle", "at": 0.0, "result": None, "error": None}
+
+
+def _accounts_view(probe: Dict[str, Any]) -> Dict[str, Any]:
+    result = probe.get("result") or {}
+    state = probe.get("state") or "idle"
+    if state != "done":
+        return {"state": state, "arena": None, "google": None,
+                "error": probe.get("error"), "detail": ""}
+    return {"state": "done",
+            "arena": bool(result.get("arena_signed_in")),
+            "google": bool(result.get("google_signed_in")),
+            "error": None,
+            "detail": str(result.get("detail") or "")}
+
+
+def _account_row(which: str, label: str, signed: Optional[bool], state: str,
+                 detail: str, blocked: bool) -> Dict[str, Any]:
+    if signed is None:
+        row_state = STATE_WARN
+        if state == "checking":
+            row_detail = "Checking the session…"
+        elif state == "error":
+            # Say what went wrong: "could not check" alone reads like "dead".
+            row_detail = f"Could not check this session: {detail}" if detail else (
+                "Could not check this session.")
+        else:
+            row_detail = detail or "Not checked yet."
+    elif signed:
+        row_state = STATE_OK
+        row_detail = detail or "Signed in and answering."
+    else:
+        # One dead session is a warning while the other works; with nothing
+        # working at all it is an error and sign-in becomes required.
+        row_state = STATE_ERROR if blocked else STATE_WARN
+        row_detail = ("No working session. Sign in — it happens in a separate "
+                      "window, your settings stay as they are."
+                      if blocked else
+                      "Not signed in (the other account still works).")
+    return {"kind": KIND_ACCOUNT, "id": which, "label": label, "detail": row_detail,
+            "state": row_state,
+            # Sign-in is offered only where a session was actually proven dead:
+            # while the probe still runs, or when it failed, nobody knows yet and
+            # an "Sign in" button would be a guess.
+            "signin": which if signed is False else None}
+
+
+def account_checks(accounts: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    accounts = accounts if accounts is not None else accounts_probe()
+    blocked = accounts.get("state") == "done" and not (
+        accounts.get("arena") or accounts.get("google"))
+    detail = str(accounts.get("detail") or accounts.get("error") or "")
+    return [
+        _account_row("arena", "arena.ai account", accounts.get("arena"),
+                     str(accounts.get("state") or "idle"), detail, blocked),
+        _account_row("google", "Google account (Google AI mode)", accounts.get("google"),
+                     str(accounts.get("state") or "idle"), detail, blocked),
+    ]
+
+
+# --------------------------------------------------------------------------
+# the whole screen
+# --------------------------------------------------------------------------
+
+def collect(detected: Optional[List[Dict[str, Any]]] = None,
+            jobs: Optional[Dict[str, Any]] = None,
+            accounts: Optional[Dict[str, Any]] = None,
+            selftest: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Everything the screen renders, plus what it is allowed to do."""
+    selftest = selftest if selftest is not None else selftest_state()
+    accounts = accounts if accounts is not None else accounts_probe()
+    deps = component_rows(detected, jobs, selftest)
+    rows = ([dict(row, kind=KIND_DEPENDENCY) for row in deps]
+            + account_checks(accounts))
+
+    unresolved = [row for row in deps
+                  if row["state"] in (STATE_MISSING, STATE_ERROR, STATE_INSTALLING)]
+    no_account = bool(accounts.get("state") == "done"
+                      and not (accounts.get("arena") or accounts.get("google")))
+    checking = accounts.get("state") in (None, "idle", "checking")
+
+    # Green means: nothing missing or still installing, and at least one
+    # account proven to work.
+    all_ok = not unresolved and not no_account and not checking
+    # Blocked means: sign-in is required before the app may open.
+    return {"checks": rows, "dependencies": deps, "accounts": accounts,
+            "selftest": bool(selftest.get("on")),
+            "all_ok": all_ok, "blocked": bool(no_account), "checking": checking,
+            "attention": [row["id"] for row in unresolved],
+            "version": None}
 
 
 def install(cid: str) -> Dict[str, Any]:

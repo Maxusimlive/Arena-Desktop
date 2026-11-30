@@ -20,10 +20,11 @@ Things that are broken or unfinished in Arena Desktop. Fixes and pull requests a
 
 ## Startup screen
 
-- **The account and chat steps need the network.** The gate asks arena.ai `/api/me`, Google, and the model catalog; with no connection those steps fail with "Could not check…". They are only blocking when *nothing* is signed in — otherwise "Continue anyway" is there.
-- **Component versions are cached per launch.** A component installed while the app is running shows up on the next check, not instantly — the same behaviour as Settings ▸ Components.
+- **The account rows need the network.** The probe asks arena.ai `/api/me` and Google; with no connection the rows say "Could not check this session: …" and offer no sign-in button (an unknown session is not a dead one). The screen only blocks when the probe *finished* and neither account works — otherwise **Continue anyway** is there.
+- **Component versions are cached per launch.** A component installed while the app is running shows up on the next detection, not instantly — the same behaviour as Settings ▸ Components. The account probe refreshes after 10 s or straight after a sign-in window closes.
 - **The demo dependency writes one small file** (`boot-selftest.json` in `%USERPROFILE%\.arena-cli`) and downloads nothing. It exists only so the screen can be verified; it stops being listed as soon as it is switched off again.
-- **Skipping the screen** (`--no-boot`, `?boot=0`, demo mode) also skips the checks: the app starts straight away, and a missing component then shows up only where the feature that needs it is used.
+- **Skipping the screen** (`--no-boot`, `ARENA_BOOT_SCREEN=0`, demo mode) also skips the checks: the app starts straight away, and a missing component then shows up only where the feature that needs it is used.
+- **Installer windows are still visible.** Detection is windowless, but an actual install (the WebView2 bootstrapper, a winget package) opens its own window on purpose — you have to see it and click through it.
 
 ## Chats
 

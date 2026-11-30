@@ -1,12 +1,14 @@
-"""The startup screen's component rows, and the demo dependency.
+"""The startup screen: dependency rows, account rows, and the demo dependency.
 
-The gate itself is the UI (index.html + runBootGate + /api/readiness); what is
-asserted here is the part that decides what the person can *do* about a
-component that is not there: a row per component, an install only where one is
-possible, progress while it runs, and a fake dependency that exists purely so
-the screen can be verified.
+The screen itself is boot.html + boot.js served at /boot; what is asserted here
+is the backend that decides what a person can *do* about something that is not
+there: a row per dependency and per account, an install only where one is
+possible, progress while it runs, a fake dependency that exists purely so the
+screen can be verified end to end, and an account probe that may never hammer
+the network once per poll.
 """
 import time
+from pathlib import Path
 
 import pytest
 
@@ -33,9 +35,16 @@ def clean_state(tmp_path, monkeypatch):
     monkeypatch.setattr(bootstrap.config, "CONFIG_DIR", tmp_path)
     with bootstrap._selftest_lock:
         bootstrap._selftest_job.update({"state": "idle", "progress": 0})
+    # No test may reach the network through the accounts probe, and none may
+    # leave a cached "signed in" for the next one to pick up.
+    bootstrap.reset_probes()
+    monkeypatch.setattr(bootstrap, "_probe_accounts_default",
+                        lambda: {"arena_signed_in": True, "google_signed_in": True,
+                                 "detail": "Arena account signed in", "optional": False})
     yield
     with bootstrap._selftest_lock:
         bootstrap._selftest_job.update({"state": "idle", "progress": 0})
+    bootstrap.reset_probes()
 
 
 def rows_by_id(rows):
@@ -169,3 +178,121 @@ def test_detection_problems_never_break_the_screen(monkeypatch):
     assert bootstrap.component_rows() == []
     payload = bootstrap.components_payload()
     assert payload["ok"] is True and payload["components"] == []
+
+
+# --------------------------------------------------------------------------
+# the accounts probe: cached, backgrounded, never fatal
+# --------------------------------------------------------------------------
+def test_accounts_probe_runs_the_check_once_per_poll_window(monkeypatch):
+    calls = []
+
+    def fake_check():
+        calls.append(1)
+        return {"arena_signed_in": True, "google_signed_in": False,
+                "detail": "Arena account signed in", "optional": False}
+
+    monkeypatch.setattr(bootstrap, "_probe_accounts_default", fake_check)
+    first = bootstrap.accounts_probe()
+    second = bootstrap.accounts_probe()
+    assert first["state"] == "done" and second["state"] == "done"
+    assert len(calls) == 1, "the screen polls every second; the probe must be cached"
+    bootstrap.accounts_probe(refresh=True)
+    assert len(calls) == 2, "a finished sign-in has to be noticed at once"
+    # ...and an expired cache refreshes on its own, so a later one is seen too.
+    with bootstrap._probe_lock:
+        bootstrap._probes["accounts"]["at"] = time.time() - bootstrap._PROBE_TTL - 1
+    bootstrap.accounts_probe()
+    assert len(calls) == 3
+
+
+def test_accounts_probe_never_lets_a_failure_look_like_a_dead_account(monkeypatch):
+    def boom():
+        raise RuntimeError("could not reach the site")
+
+    monkeypatch.setattr(bootstrap, "_probe_accounts_default", boom)
+    result = bootstrap.accounts_probe()
+    assert result["state"] == "error"
+    assert "could not reach the site" in result["error"]
+    # Unknown is not dead: nothing is claimed either way.
+    assert result["arena"] is None and result["google"] is None
+
+
+def test_the_probe_default_uses_the_app_account_check():
+    """One source of truth for "is anybody signed in" — the same one Settings uses.
+
+    The fixture replaces the probe, so the file itself is read.
+    """
+    src = Path(bootstrap.__file__).read_text(encoding="utf-8")
+    assert "def _probe_accounts_default" in src
+    assert "_check_accounts()" in src
+
+
+def test_account_rows_offer_sign_in_only_where_a_session_is_proven_dead():
+    rows = rows_by_id(bootstrap.account_checks(
+        {"state": "done", "arena": True, "google": True, "detail": "", "error": None}))
+    assert rows["arena"]["state"] == "ok" and rows["arena"]["signin"] is None
+    assert rows["google"]["state"] == "ok" and rows["google"]["signin"] is None
+
+    rows = rows_by_id(bootstrap.account_checks(
+        {"state": "done", "arena": True, "google": False, "detail": "", "error": None}))
+    assert rows["google"]["state"] == "warn" and rows["google"]["signin"] == "google"
+    assert rows["google"]["detail"], "the row has to say what a missing session costs"
+
+    # Nothing works at all: an error, and both rows offer their own window.
+    rows = rows_by_id(bootstrap.account_checks(
+        {"state": "done", "arena": False, "google": False, "detail": "", "error": None}))
+    assert rows["arena"]["state"] == "error" and rows["arena"]["signin"] == "arena"
+    assert "separate window" in rows["arena"]["detail"]
+
+
+def test_account_rows_say_what_is_still_being_checked():
+    rows = rows_by_id(bootstrap.account_checks({"state": "checking"}))
+    assert rows["arena"]["state"] == "warn"
+    assert rows["arena"]["signin"] is None, "a sign-in button while probing is a guess"
+    assert "Checking" in rows["arena"]["detail"]
+
+    rows = rows_by_id(bootstrap.account_checks(
+        {"state": "error", "error": "TypeError: boom"}))
+    assert rows["arena"]["state"] == "warn" and rows["arena"]["signin"] is None
+    assert "boom" in rows["arena"]["detail"]
+
+
+def test_collect_is_the_whole_screen_and_nothing_more():
+    payload = bootstrap.collect(detected=DETECTED,
+                                jobs={"cloudflared": {"state": "installing", "progress": 30.0}},
+                                accounts={"state": "done", "arena": False, "google": False,
+                                          "detail": "", "error": None},
+                                selftest={"on": False})
+    assert set(payload) == {"checks", "dependencies", "accounts", "selftest", "all_ok",
+                            "blocked", "checking", "attention", "version"}
+    kinds = {row["kind"] for row in payload["checks"]}
+    assert kinds == {"dependency", "account"}, "only dependencies and accounts belong here"
+    assert len(payload["dependencies"]) == len(DETECTED)
+    # One component installs and no account works: nothing may be claimed to be
+    # finished, and only the account failure is allowed to wall the app off.
+    assert payload["all_ok"] is False and payload["blocked"] is True
+    assert payload["checking"] is False
+    assert "cloudflared" in payload["attention"]
+    installing = rows_by_id(payload["checks"])["cloudflared"]
+    assert installing["state"] == "installing" and installing["progress"] == 30.0
+    assert installing["install"] is None, "no second install while one is running"
+
+
+def test_collect_never_blocks_on_a_component_alone():
+    """A missing dependency warns; only "no account at all" stops the person."""
+    payload = bootstrap.collect(detected=DETECTED, jobs={},
+                                accounts={"state": "done", "arena": True, "google": True,
+                                          "detail": "", "error": None},
+                                selftest={"on": False})
+    assert payload["blocked"] is False
+    # cloudflared is optional, so it is a warning, not a reason to hold the app.
+    assert rows_by_id(payload["dependencies"])["cloudflared"]["state"] == bootstrap.STATE_WARN
+    assert payload["attention"] == []
+    assert payload["all_ok"] is True
+
+
+def test_collect_is_still_checking_until_the_probe_answers():
+    payload = bootstrap.collect(detected=DETECTED, jobs={},
+                                accounts={"state": "checking"}, selftest={"on": False})
+    assert payload["checking"] is True
+    assert payload["all_ok"] is False and payload["blocked"] is False

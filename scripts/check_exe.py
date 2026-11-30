@@ -106,7 +106,7 @@ def build_checks(modules, entries):
     app = modules["arena.web.app"]
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.5.0", b"6.5.0" in app))
+    checks.append(("app: APP_VERSION 6.6.0", b"6.6.0" in app))
     checks.append(("app: native create direct with genuine-cx ladder",
                    b"genuine-cx+connectors" in app and b"_native_drive" not in app))
     checks.append(("app: turn-complete record detection + drain resume",
@@ -423,50 +423,49 @@ def build_checks(modules, entries):
     checks.append(("v5.8: webdev deployment lookup and bounded polling",
                    b"/api/evaluation/webdev/" in app and b"_collect_webdev_previews" in app))
 
-    # ---- v6.5.0: the startup gate, and the picture uploaded by the session that answers ----
+    # ---- v6.6.0: the startup screen (dependencies + accounts), and the picture
+    #      uploaded by the session that answers ----
     bootstrap_m = modules.get("arena.bootstrap", b"")
     google_ai_m = modules.get("arena.google_ai", b"")
     orchestrator_m = modules.get("arena.orchestrator_mcp", b"")
-    checks.append(("6.5.0: the startup gate is in the page and runs before the app",
-                   b'id="bootGate"' in index and b'id="bootSteps"' in index
-                   and b'id="bootProgressFill"' in index and b'id="bootContinue"' in index
-                   and b'id="bootSelftest"' in index
-                   and b"Getting Arena Desktop ready" in index
-                   and b"await runBootGate();" in app_js
-                   and b"if (!window._appStarted) return;" in app_js
-                   and b"dismissBootGate" in app_js
-                   and b"if (!list) { dismissBootGate(); return; }" in app_js))
-    checks.append(("6.5.0: the gate lists components and installs them from the screen",
-                   b"bootAddComponentRows" in app_js and b"bootInstallComponent" in app_js
-                   and b"bootWatchInstall" in app_js and b"bootPaintComponents" in app_js
-                   and b"/api/bootstrap/install" in app_js
-                   and b"/api/bootstrap/components" in app_js
-                   and b"/api/bootstrap/install" in app and b"/api/bootstrap/components" in app
-                   and b"components_payload" in app
-                   and b"component_rows" in bootstrap_m and b"BOOT_COMPONENTS" in bootstrap_m))
-    checks.append(("6.5.0: the dependencies step reports what is missing",
-                   b"components_blocking" in app and b"selftest_available" in app
-                   and b"Optional components missing" in app
-                   and b"is not installed" in app))
-    checks.append(("6.5.0: the test dependency ships with the screen",
-                   b"arena-selftest" in bootstrap_m and b"SELFTEST_LABEL" in bootstrap_m
+    boot_html = entries.get("arena/web/static/boot.html", b"")
+    boot_js = entries.get("arena/web/static/boot.js", b"")
+    checks.append(("6.6.0: the startup screen ships as its own page",
+                   b"Starting Arena Desktop" in boot_html
+                   and b'id="deps"' in boot_html and b'id="accounts"' in boot_html
+                   and b'id="continue"' in boot_html and b'id="selftest"' in boot_html
+                   and b"Add a test dependency" in boot_html
+                   and b"/static/boot.js?v=" in boot_html
+                   and b"/boot" in app and b"boot_screen" in app
+                   and b"/boot" in desktop_m and b"boot_done" in desktop_m))
+    checks.append(("6.6.0: the screen shows dependencies and accounts, nothing else",
+                   b"/api/bootstrap/checks" in boot_js and b"/api/bootstrap/checks" in app
+                   and b"collect" in bootstrap_m and b"account_checks" in bootstrap_m
+                   and b"component_rows" in bootstrap_m
+                   and b"accounts_probe" in bootstrap_m and b"reset_probes" in bootstrap_m
+                   and b"kind" in boot_js and b"KIND_ACCOUNT" in bootstrap_m
+                   and b"blocked" in boot_js))
+    checks.append(("6.6.0: the screen installs a component and signs in from its own window",
+                   b"/api/bootstrap/install" in boot_js and b"/api/bootstrap/signin" in boot_js
+                   and b"/api/bootstrap/selftest" in boot_js
+                   and b"api_bootstrap_signin" in app
+                   and b"open_login" in app and b"open_sign_in" in app
+                   and b"Sign in to Google" in boot_js and b"Sign in to Arena" in boot_js
+                   and b"Install (test)" in boot_js
+                   and b"BOOT_COMPONENTS" in bootstrap_m
                    and b"start_selftest_install" in bootstrap_m
-                   and b"/api/bootstrap/selftest" in app
-                   and b"bootSelftestButton" in app_js
-                   and b"Add a test dependency" in index
-                   and b"Install (test)" in app_js))
-    checks.append(("6.5.0: sign-in from the gate is a dedicated window, not Settings",
-                   b"Sign in to Arena" in app_js and b"Sign in to Google" in app_js
-                   and b"await API.login();" in app_js and b"/api/google/sign-in" in app_js
-                   and b"This is a separate window from Arena sign-in." in app_js
-                   and b"continueBtn.hidden = !anySignedIn;" in app_js
-                   and b"Sign in to Arena or Google to continue." in app_js))
-    checks.append(("6.5.0 style.css: the gate covers the window and shows component rows",
-                   b".boot-gate" in style and b".boot-components" in style
-                   and b".boot-comp-dot" in style and b".boot-comp-bar" in style
-                   and b".boot-comp.is-installing" in style))
-    checks.append(("6.5.0 desktop: the gate can be skipped for a background start",
-                   b"--no-boot" in desktop_m and b"boot=0" in desktop_m))
+                   and b"arena-selftest" in bootstrap_m))
+    checks.append(("6.6.0: the old startup gate is gone from the app page",
+                   b"bootGate" not in index and b"bootSteps" not in index
+                   and b"runBootGate" not in app_js and b"BOOT_STEPS" not in app_js
+                   and b"/api/readiness" not in app and b".boot-gate" not in style))
+    checks.append(("6.6.0: dependency checks spawn no console window",
+                   b"_hidden_popen_kwargs" in components_m
+                   and b"CREATE_NO_WINDOW" in components_m
+                   and b"STARTF_USESHOWWINDOW" in components_m
+                   and b"webview2_installed" in components_m
+                   and b"webview2_installed" in desktop_m
+                   and b"--no-boot" in desktop_m and b"ARENA_BOOT_SCREEN" in desktop_m))
     checks.append(("6.5.0 google_ai: both Lens calls can run inside the page",
                    b"lens_session" in google_ai_m and b"lens_post" in google_ai_m
                    and b"__arenaLensSess" in google_ai_m and b"__arenaLensUp" in google_ai_m

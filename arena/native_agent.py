@@ -1,7 +1,7 @@
 """Native Arena Agent Mode protocol helpers (Trigger.dev AI Chat via Arena's proxy).
 
 The wire protocol was reconstructed from arena.ai frontend bundles and the
-public Trigger.dev AI Chat documentation; see docs/NATIVE_AGENT_RESEARCH.md.
+public Trigger.dev AI Chat documentation.
 
 This module is transport-free: it only builds request bodies/URLs/headers and
 parses/maps stream records.  arena.web.app performs the actual HTTP through

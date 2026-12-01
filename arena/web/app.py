@@ -9604,7 +9604,7 @@ def _google_http_account(cookie: str = "") -> dict:
 
 # --- Supervisor mode -------------------------------------------------------
 # Google AI mode has no tool protocol, and Google refuses prompts that try to
-# install one (see HANDOFF.md). So the protocol lives on the *executor* side:
+# install one. So the protocol lives on the *executor* side:
 # an Arena Agent chat receives Google's answer as a brief and reports back with
 # "ASK:" lines when it needs material only the planner can supply.
 _ASK_RE = re.compile(r"^[ \t]*ASK(?:-PLANNER)?[ \t]*:[ \t]*(.+?)[ \t]*$", re.M | re.I)
@@ -9768,7 +9768,7 @@ def _google_compose_query(message: str, history: list, hl: str = "ru") -> str:
     """Carry the thread Google will not remember itself.
 
     AI mode keeps conversations on Google's side, but continuing one needs
-    one-shot tokens that cannot be replayed (see HANDOFF.md). So a follow-up is
+    one-shot tokens that cannot be replayed. So a follow-up is
     sent as a single query that quotes the previous exchange — otherwise
     "а подробнее?" has nothing to attach to.
     """

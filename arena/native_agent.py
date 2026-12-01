@@ -85,6 +85,22 @@ def user_message(text: str, message_id=None, files=None) -> dict:
         name = item.get("filename") or item.get("name")
         if isinstance(name, str) and name:
             part["filename"] = name
+        # v6.12.3: Arena's runtime refuses file parts without the "validated
+        # upload metadata" its own composer attaches, answering only with a
+        # generic dead turn.  Forward everything the upload mint returned
+        # (size/hash/metadata/validated/...) verbatim, so the part matches
+        # the website's shape as closely as we can observe it.
+        for key in ("size", "hash", "metadata", "validated",
+                    "uploadMetadata", "fileMetadata"):
+            val = item.get(key)
+            if val is None or val is False:
+                continue
+            if key == "size":
+                try:
+                    val = int(val)
+                except (TypeError, ValueError):
+                    continue
+            part[key] = val
         parts.append(part)
     parts.append({"type": "text", "text": text})
     return {

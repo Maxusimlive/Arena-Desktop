@@ -9293,7 +9293,14 @@ You can start with a more structured option: one script, short captions, and a c
       mediaType: item.result.mediaType || item.result.contentType || item.mediaType,
       url: item.result.url,
       size: item.result.size ?? item.size,
-      previewUrl: item.previewUrl || null
+      previewUrl: item.previewUrl || null,
+      // v6.12.3: whatever Arena's upload mint returned as validated metadata
+      // must travel back into the file part verbatim.
+      hash: item.result.hash || null,
+      metadata: item.result.metadata || null,
+      validated: item.result.validated ?? null,
+      uploadMetadata: item.result.uploadMetadata || null,
+      fileMetadata: item.result.fileMetadata || null
     }));
   }
   function normalizeUserAttachments(raw) {

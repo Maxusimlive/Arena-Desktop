@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.2"
+APP_VERSION = "6.12.3"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -6870,6 +6870,7 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
             LOG.info("native resume: drained imported session to cursor %s", last_event_id)
         payload = native_agent.build_append_body(message, trigger_address, timezone,
                                                  connectors, cx=pre.get("cx"), files=files)
+        _log_file_parts(payload, "first")
         part_id = native_agent.new_uuid()
         _, status = _native_append(client, trigger_address, pat, payload, part_id=part_id)
         if status in (401, 403, 404):
@@ -7203,8 +7204,7 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                         LOG.info("native stream: ignoring stale turn-complete before new-turn content")
                         continue
                     if (arena_error_seen and not auto_retried and not pending_hitl
-                            and not result["text"] and not result["tools"]
-                            and not (files or [])):
+                            and not result["text"] and not result["tools"]):
                         # Arena refused the turn at the start with zero content
                         # (its generic "Something went wrong"): transient more
                         # often than not, so retry exactly once inside this same
@@ -7215,8 +7215,15 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                         pending_error_event = None
                         arena_error_seen = False
                         LOG.info("native stream: arena error with no content - one auto-retry")
+                        retry_files = None if (files or []) else files
+                        if retry_files is None:
+                            LOG.info("native stream: dead turn carried files - "
+                                     "the one retry goes out text-only")
                         yield _sse({"type": "agent",
-                                    "stage": "Arena refused the turn - retrying once…"})
+                                    "stage": ("Arena refused the attachments - "
+                                              "retrying once with text only…"
+                                              if retry_files is None else
+                                              "Arena refused the turn - retrying once…")})
                         time.sleep(3)
                         fresh = _native_refresh_cursor(session_id)
                         if fresh:
@@ -7230,7 +7237,8 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                                 LOG.exception("native auto-retry preflight failed")
                         payload2 = native_agent.build_append_body(
                             message, trigger_address, timezone, connectors,
-                            cx=pre2.get("cx"), files=files)
+                            cx=pre2.get("cx"), files=retry_files)
+                        _log_file_parts(payload2, "auto-retry")
                         _, st2 = _native_append(client, trigger_address, pat, payload2,
                                                 part_id=native_agent.new_uuid())
                         LOG.info("native auto-retry append: HTTP %s", st2)
@@ -7265,6 +7273,8 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                         # than a three-second pause.
                         arena_error_seen = True
                         pending_error_event = event
+                        LOG.info("native stream: arena error chunk: %s",
+                                 str(event.get("text") or "")[:300])
                         continue
                     if event["type"] == "text":
                         result["text"] += event["text"]
@@ -9207,18 +9217,18 @@ def api_uploads():
         if error or not isinstance(minted, dict):
             return fail("mint_upload", 502, "arena_upload",
                         error or "Arena did not accept the file.", arena_status=arena_status)
+        LOG.info("agent upload mint response keys=%s", sorted(minted.keys())
+                 if isinstance(minted, dict) else type(minted).__name__)
         if not minted.get("uploadUrl"):
             # CAS dedupe: the identical blob is already stored for this
             # account, so Arena mints no PUT URL.  That is a success — the
             # Agent reads the file by its content hash either way.
             if minted.get("alreadyExists") or minted.get("already_exists") or minted.get("exists"):
-                return succeed({"ok": True, "kind": "agent", "filename": filename,
-                                "mediaType": media_type, "contentType": media_type,
-                                "name": filename,
-                                "url": f"/api/chat/workspace/cas/user/{digest}",
-                                "size": len(data), "hash": digest, "image": image_meta,
-                                "deduped": True},
-                               arena_status=arena_status, storage_status=None)
+                payload = _agent_upload_payload(filename, media_type, digest,
+                                                 len(data), image_meta, minted)
+                payload["deduped"] = True
+                return succeed(payload, arena_status=arena_status,
+                               storage_status=None)
             return fail("mint_upload", 502, "arena_upload",
                         "Arena did not accept the file.", arena_status=arena_status)
         _tl.upload_storage_status = None
@@ -9227,10 +9237,8 @@ def api_uploads():
         if put_error:
             return fail("storage_put", 502, "arena_upload", put_error,
                         arena_status=arena_status, storage_status=storage_status)
-        return succeed({"ok": True, "kind": "agent", "filename": filename, "mediaType": media_type,
-                        "contentType": media_type, "name": filename,
-                        "url": f"/api/chat/workspace/cas/user/{digest}",
-                        "size": len(data), "hash": digest, "image": image_meta},
+        return succeed(_agent_upload_payload(filename, media_type, digest,
+                                              len(data), image_meta, minted),
                        arena_status=arena_status, storage_status=storage_status)
     minted, error, arena_status = _arena_post_json(
         contracts.PATHS["storage_upload_url"],
@@ -9254,6 +9262,39 @@ def api_uploads():
                     "contentType": media_type, "mediaType": media_type,
                     "url": signed["url"], "size": len(data), "image": image_meta},
                    arena_status=signed_status, storage_status=storage_status)
+
+
+def _log_file_parts(payload, where: str) -> None:
+    """Log the file parts of an append body (v6.12.3 diagnostics)."""
+    try:
+        parts = ((payload or {}).get("payload") or {}).get("message", {}).get("parts") or []
+        fp = [pp for pp in parts if isinstance(pp, dict) and pp.get("type") == "file"]
+        if fp:
+            LOG.info("native append file parts (%s): %s", where,
+                     json.dumps(fp, ensure_ascii=False)[:900])
+    except Exception:
+        LOG.exception("file part logging failed")
+
+
+def _agent_upload_payload(filename, media_type, digest, size, image_meta, minted) -> dict:
+    """The client-facing result of an Agent-Mode upload (v6.12.3).
+
+    Every extra field Arena's CAS mint returns travels to the composer and
+    back into the file part: the runtime rejects parts that lack the
+    validated upload metadata, and the mint response is the only place we
+    can observe it.
+    """
+    payload = {"ok": True, "kind": "agent", "filename": filename,
+               "mediaType": media_type, "contentType": media_type,
+               "name": filename, "url": f"/api/chat/workspace/cas/user/{digest}",
+               "size": size, "hash": digest, "image": image_meta}
+    if isinstance(minted, dict):
+        for key, val in minted.items():
+            if key in ("uploadUrl",) or key in payload:
+                continue
+            if isinstance(val, (str, int, float, bool, dict, list)):
+                payload[key] = val
+    return payload
 
 
 def _is_arena_cas_url(url: str) -> bool:
@@ -9303,7 +9344,12 @@ def _request_attachments(data: dict, native_agent_files: bool):
                 return None, ("One attachment's upload link is stale or local - the agent "
                               "could not read it and the turn would die. Remove the file "
                               "and attach it again.")
-            out.append({"filename": name, "mediaType": media, "url": url, "size": size})
+            entry = {"filename": name, "mediaType": media, "url": url, "size": size}
+            for key in ("hash", "metadata", "validated",
+                        "uploadMetadata", "fileMetadata"):
+                if item.get(key) is not None:
+                    entry[key] = item[key]
+            out.append(entry)
         else:
             out.append({"name": name, "contentType": media, "url": url, "size": size})
     if native_agent_files and total > contracts.AGENT_ATTACHMENTS_MAX_BYTES_PER_TURN:

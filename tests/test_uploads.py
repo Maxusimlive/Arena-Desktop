@@ -250,3 +250,28 @@ def test_agent_turn_rejects_non_cas_upload_links():
     assert err is None and ok
     # user_message() later trims the arena.ai origin to the same-origin CAS path
     assert ok[0]["url"] == "https://arena.ai/api/chat/workspace/cas/user/xyz"
+
+
+def test_agent_file_part_carries_upload_metadata():
+    """v6.12.3: Arena rejects file parts without validated upload metadata."""
+    from arena import native_agent
+    msg = native_agent.user_message("look", files=[{
+        "url": "/api/chat/workspace/cas/user/abc", "mediaType": "image/png",
+        "filename": "a.png", "size": 12, "hash": "abc",
+        "metadata": {"validated": True}, "validated": True}])
+    part = msg["parts"][0]
+    assert part["type"] == "file"
+    assert part["size"] == 12 and part["hash"] == "abc"
+    assert part["metadata"] == {"validated": True} and part["validated"] is True
+
+
+def test_agent_upload_payload_passes_mint_extras():
+    import arena.web.app as wa
+    payload = wa._agent_upload_payload("a.png", "image/png", "abc", 12, None,
+                                       {"uploadUrl": "https://x/put",
+                                        "metadata": {"validated": True},
+                                        "weird": {"a": 1}})
+    assert payload["url"] == "/api/chat/workspace/cas/user/abc"
+    assert payload["metadata"] == {"validated": True}
+    assert payload["weird"] == {"a": 1}
+    assert "uploadUrl" not in payload

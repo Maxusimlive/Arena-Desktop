@@ -1,3 +1,11 @@
+## Arena Desktop v6.12.3
+
+### Fixed in 6.12.3
+
+- **A photo in an Agent message no longer ends the turn in silence.** Arena's agent runtime rejects file parts that lack the validated upload metadata its own composer attaches, and answers only with the generic dead turn. The app now forwards every extra field Arena's CAS upload mint returns (metadata/validated/hash/size/...) from the composer straight into the file part, so the part matches the website's shape as closely as it can be observed.
+- **If a turn that carried files still dies with zero content, the one auto-retry now goes out text-only** ("Arena refused the attachments - retrying once with text only...") instead of being skipped: your text gets answered in the same generation, and the error card is dropped when the retry succeeds.
+- Diagnostics: the append body's file parts and Arena's error chunk text are written to the log, and the upload mint response keys are logged - the next log shows exactly which metadata Arena expects if it ever changes again.
+
 ## Arena Desktop v6.12.2
 
 ### Fixed in 6.12.2

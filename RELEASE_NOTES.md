@@ -1,3 +1,12 @@
+## Arena Desktop v6.10.0
+
+Built from your stop-button report and the gateway that dies quietly.
+
+### Fixed in 6.10.0
+
+- **A stopped turn stays stopped.** You stopped "continue", waited for everything to settle, typed something else — and the old continuation kept writing next to the new turn, whatever you typed. The send cleared the shared stop event, which revived the generation thread that was half-way through stopping: it woke up and kept writing its old task in parallel with the new one. A send now *rotates* the stop events (per-chat and global) instead of clearing them: the winding-down thread keeps its own set event and stays stopped, the new turn captures fresh ones. For the Arena Agent backend there is a second net: the message id of an answer you stopped is quarantined, so a tail the service finishes or replays into the next turn of the same session is skipped instead of being typed into your new reply.
+- **A dead gateway now says so.** The gateway used to die quietly — idle timeout, tunnel death, origin death, expiry — and the agent simply lost its local tools with no explanation. An unasked-for death now carries a notice (`reason`, time, server set) and the app raises one dialog: **Start a new gateway** (one click, starts a fresh session) or **Dismiss**. A stop you asked for in Settings raises nothing; a new session or an acknowledgement clears the notice. The app checks every 12 s while it is open.
+
 ## Arena Desktop v6.9.0
 
 Built from `desktop-14.log` (14:28 picture turn) and your four notes: the empty

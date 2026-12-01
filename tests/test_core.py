@@ -5404,3 +5404,53 @@ def test_a_rate_limited_picture_turn_prefers_the_composer_then_the_wire():
     order = block.index("_google_window_compose") < block.index("_google_window_upload")
     assert order, "the composer must be tried before the Lens wire"
     assert 'str((image_ref or {}).get("via")) != "window"' in block
+
+
+def test_a_stopped_turn_stays_stopped_after_the_next_send(web):
+    """Field report: stop "continue", wait, type anything — and the old
+    continuation kept writing next to the new turn. The send used to CLEAR the
+    shared stop event, reviving the thread that was half-way through stopping.
+    Sends now ROTATE the events: the old thread keeps its set object."""
+    appmod, c, *_ = web
+    old = appmod._chat_stop_event("chat-rotate")
+    old.set()
+    fresh = appmod._chat_stop_rotate("chat-rotate")
+    assert fresh is not old and not fresh.is_set() and old.is_set()
+    assert appmod._chat_stop_event("chat-rotate") is fresh
+
+    # the winding-down thread captured the old objects: still stopped
+    appmod._tl.stop_event, appmod._tl.global_stop = old, appmod._stop
+    try:
+        assert appmod._stopped() is True
+        # a brand-new generation captures the rotated ones: not stopped
+        appmod._tl.stop_event, appmod._tl.global_stop = fresh, appmod._stop
+        assert appmod._stopped() is False
+        # the legacy global stop rotates the same way
+        appmod._global_stop_rotate()
+        assert appmod._stopped() is False
+        appmod._tl.global_stop.set()
+        assert appmod._stopped() is True
+    finally:
+        appmod._tl.stop_event = None
+        appmod._tl.global_stop = None
+
+
+def test_a_stopped_arena_answer_is_quarantined_out_of_the_next_turn(web):
+    """Arena can finish or replay the tail of an answer the person stopped
+    into the next turn of the same durable session; those records belong to
+    the dead turn and are skipped by message id."""
+    appmod, c, *_ = web
+    appmod._quarantine_message_id("chat-q", "msg-dead")
+    appmod._tl.chat_id = "chat-q"
+    try:
+        assert appmod._msg_quarantined("msg-dead") is True
+        assert appmod._msg_quarantined("msg-new") is False
+    finally:
+        appmod._tl.chat_id = None
+    appmod._tl.chat_id = "chat-other"
+    try:
+        assert appmod._msg_quarantined("msg-dead") is False
+    finally:
+        appmod._tl.chat_id = None
+    src = Path(appmod.__file__).read_text(encoding="utf-8")
+    assert "if message_id and _msg_quarantined(message_id):" in src

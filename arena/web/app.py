@@ -263,13 +263,64 @@ def _chat_stop_event(chat_id: str) -> threading.Event:
         return event
 
 
+def _chat_stop_rotate(chat_id: str) -> threading.Event:
+    """Replace the chat's stop event with a fresh, unset one.
+
+    The OLD event object stays with the generation thread that captured it
+    when it started. Clearing the shared event on a new send — what this used
+    to do — revived a thread that was half-way through stopping: it woke up,
+    kept writing the previous turn ("continue") next to the new one, and no
+    matter what the person typed next, the old continuation kept arriving.
+    """
+    with _generation_lock:
+        event = threading.Event()
+        _chat_stops[str(chat_id)] = event
+        return event
+
+
+def _global_stop_rotate() -> threading.Event:
+    """Same rotation for the legacy stop-everything event."""
+    global _stop
+    with _generation_lock:
+        _stop = threading.Event()
+        return _stop
+
+
+# A stopped Arena answer can still be replayed into the next turn of the same
+# durable session (the service finishes or re-sends its tail). Message ids
+# quarantined at stop time are skipped until the session moves on.
+_MSG_QUARANTINE: dict = {}  # chat id -> set of stopped Arena message ids
+
+
+def _quarantine_message_id(chat_id, message_id) -> None:
+    chat_id, message_id = str(chat_id or ""), str(message_id or "")
+    if not chat_id or not message_id:
+        return
+    with _generation_lock:
+        bucket = _MSG_QUARANTINE.setdefault(chat_id, set())
+        bucket.add(message_id)
+        while len(bucket) > 64:
+            bucket.pop()
+
+
+def _msg_quarantined(message_id) -> bool:
+    message_id = str(message_id or "")
+    chat_id = str(getattr(_tl, "chat_id", None) or "")
+    if not message_id or not chat_id:
+        return False
+    with _generation_lock:
+        return message_id in _MSG_QUARANTINE.get(chat_id, ())
+
+
 def _stopped() -> bool:
     """Stop check for the chat being generated on this request thread.
 
-    The per-chat event lives in thread-local storage (set by the SSE
-    generator), so parallel chats stop independently; the legacy global
-    event still stops everything."""
-    if getattr(_stop, 'is_set')():
+    Both events live in thread-local storage, captured when the generation
+    started, so parallel chats stop independently AND a thread that was told
+    to stop stays stopped: a newer send rotates the shared events instead of
+    clearing them, and never revives the old thread."""
+    globe = getattr(_tl, "global_stop", None)
+    if globe is not None and globe.is_set():
         return True
     event = getattr(_tl, "stop_event", None)
     return bool(event is not None and event.is_set())
@@ -288,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.9.0"
+APP_VERSION = "6.10.0"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -1897,6 +1948,12 @@ def api_gateway_start():
     return jsonify({"ok": True, "session": status})
 
 
+@app.route("/api/gateway/died/ack", methods=["POST"])
+def api_gateway_died_ack():
+    """Dismiss the "the gateway closed" notice without starting a new one."""
+    return jsonify(_gateway().ack_died())
+
+
 @app.route("/api/gateway/stop", methods=["POST"])
 def api_gateway_stop():
     _NATIVE_SUBAGENTS.cancel_all()
@@ -3368,6 +3425,7 @@ def _run_automation(item):
     title = ("Auto: " + str(item.get("name") or "Automation"))[:60]
     _tl.chat_id = chat_id
     _tl.stop_event = threading.Event()
+    _tl.global_stop = _stop
     _tl.error = None
     # Old saved schedules may request bypass; unattended work is always read-only.
     _tl.perm_override = "plan"
@@ -4108,6 +4166,7 @@ def _sse_wrap(gen, chat_id=None):
     _generation_started(chat_id)
     # Per-chat stop: /api/stop sets this exact event for this chat only.
     _tl.stop_event = _chat_stop_event(chat_id) if chat_id else None
+    _tl.global_stop = _stop
     _tl.chat_id = chat_id
     try:
         yield from gen
@@ -4117,6 +4176,7 @@ def _sse_wrap(gen, chat_id=None):
         yield _sse({"type": "done", "text_a": "", "text_b": ""})
     finally:
         _tl.stop_event = None
+        _tl.global_stop = None
         _tl.chat_id = None
         _generation_finished(chat_id)
 
@@ -5189,6 +5249,7 @@ def _run_native_child(child_id, task_path, context, cancel):
         raise ValueError("Empty task file")
     combined = _CombinedStop(cancel, context["parent_stop"])
     _tl.stop_event, _tl.chat_id, _tl.perm_override = combined, parent, context["mode"]
+    _tl.global_stop = _stop
     _generation_started(child_id)
     mgr = None
     child_pairing = None
@@ -5263,7 +5324,7 @@ def _run_native_child(child_id, task_path, context, cancel):
         _save_chat(child_id, title, history, mode="agent", modality="text", parent_id=parent,
                    agent_backend="arena", native=native, eval_id=native.get("session_id"))
         _generation_finished(child_id)
-        _tl.stop_event = _tl.chat_id = _tl.perm_override = None
+        _tl.stop_event = _tl.global_stop = _tl.chat_id = _tl.perm_override = None
 
 
 _NATIVE_SUBAGENTS = NativeSubagentPool(_run_native_child, limit=6)
@@ -6857,6 +6918,11 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                     for pending in list(pending_hitl) + list(unresolved_questions.values()):
                         if pending.get("message_id") == current_message_id:
                             pending["request_node_id"] = node_id
+                if message_id and _msg_quarantined(message_id):
+                    # The tail of an answer the person stopped: the service
+                    # can still finish or replay it into this session. Those
+                    # records belong to the dead turn, not to this one.
+                    continue
                 if isinstance(chunk, dict) and chunk.get("type") == "tool-input-available":
                     call_id = str(chunk.get("toolCallId") or "")
                     if call_id:
@@ -6982,6 +7048,7 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                             })
                     yield _sse(event)
                 if _stopped():
+                    _quarantine_message_id(getattr(_tl, "chat_id", None), current_message_id)
                     _native_append(client, trigger_address, pat, native_agent.STOP_BODY)
                     yield _sse({"type": "notice", "text": "Stopped."})
                     turn_done = True
@@ -6998,6 +7065,7 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
             answered = yield from process_pending_hitl()
             if not answered:
                 if _stopped():
+                    _quarantine_message_id(getattr(_tl, "chat_id", None), current_message_id)
                     _native_append(client, trigger_address, pat, native_agent.STOP_BODY)
                     yield _sse({"type": "notice", "text": "Stopped."})
                 turn_done = True
@@ -10929,8 +10997,10 @@ def _api_chat_impl():
         return jsonify({"error": f"Video prompts can be up to {contracts.VIDEO_MESSAGE_MAX_LENGTH} characters. "
                         "Shorten the prompt and send again.", "code": "too_large"}), 400
     _current_chat_id = chat_id
-    _stop.clear()
-    _chat_stop_event(chat_id).clear()
+    # Rotate, never clear: a thread that is still winding down from a stop
+    # keeps its own (set) event objects and stays stopped.
+    _global_stop_rotate()
+    _chat_stop_rotate(chat_id)
     agent_backend = None
     if _ui_mode == "agent":
         # A chat keeps the Agent backend it was created with; the composer

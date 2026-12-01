@@ -661,6 +661,7 @@
     getGateway() { return this.request('/api/gateway' + settingsQuery()); },
     startGateway() { return this.request('/api/gateway/start', { method: 'POST', body: withScope({}) }); },
     stopGateway() { return this.request('/api/gateway/stop', { method: 'POST', body: withScope({}) }); },
+    ackGatewayDied() { return this.request('/api/gateway/died/ack', { method: 'POST', body: {} }); },
     getComponents(refresh = false) { return this.request(`/api/components${refresh ? '?refresh=1' : ''}`); },
     installComponent(id) { return this.request('/api/components/install', { method: 'POST', body: { id } }); },
     recheckWebdev(id) { return this.request(`/api/chats/${encodeURIComponent(id)}/webdev-recheck`, { method: 'POST', body: {} }); },
@@ -15548,6 +15549,68 @@ function showExpiredAccountsDialog(items) {
   document.body.appendChild(overlay);
 }
 
+let gatewayDiedSeenAt = 0;
+
+async function checkGatewayDied() {
+  // The gateway dies quietly (idle timeout, tunnel death, expiry). Without a
+  // notice the agent just stops having local tools, so the app asks once and
+  // offers a one-click restart.
+  if (document.querySelector('.expired-accounts-overlay')) return;
+  let info = null;
+  try { info = await API.getGateway(); } catch { return; }
+  const died = info && info.died;
+  if (!died || !died.at || died.at === gatewayDiedSeenAt) return;
+  gatewayDiedSeenAt = died.at;
+  showGatewayDiedDialog(died);
+}
+
+function showGatewayDiedDialog(died) {
+  if (document.querySelector('.expired-accounts-overlay')) return;
+  const reason = String(died.reason || 'it stopped unexpectedly');
+  const when = new Date((died.at || 0) * 1000);
+  const stamp = Number.isFinite(when.getTime()) && died.at
+    ? when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+  const servers = Array.isArray(died.servers) && died.servers.length
+    ? died.servers.join(', ') : 'the last server set';
+  const overlay = el('div', {
+    class: 'expired-accounts-overlay', role: 'dialog', 'aria-modal': 'true',
+    'aria-label': 'Gateway closed'
+  });
+  const card = el('div', { class: 'expired-accounts-card' });
+  card.appendChild(el('div', { class: 'expired-accounts-head' },
+    iconEl('shield-alert'),
+    el('div', { class: 'expired-accounts-headcopy' },
+      el('p', { class: 'expired-accounts-title', text: 'The Agent Gateway closed' }),
+      el('p', { class: 'expired-accounts-sub',
+        text: `It went down at ${stamp} — ${reason}. The Arena Agent has no local tools until a new session starts (${servers}).` }))));
+  const close = () => overlay.remove();
+  const actions = el('div', { class: 'expired-accounts-actions' },
+    el('button', {
+      class: 'button', type: 'button',
+      onclick: () => { overlay.remove(); void API.ackGatewayDied().catch(() => undefined); }
+    }, el('span', { text: 'Dismiss' })),
+    el('button', {
+      class: 'button button-deny', type: 'button',
+      onclick: () => {
+        overlay.remove();
+        void API.ackGatewayDied().catch(() => undefined);
+        void API.startGateway().then((result) => {
+          toast(result && result.ok ? 'A new gateway session is up.'
+            : 'The gateway is starting — watch Settings ▸ Gateway.', 'success', 'Gateway');
+          void loadStatus({ quiet: true });
+        }).catch((error) => toast(errorMessage(error), 'error', 'Gateway'));
+      }
+    }, iconEl('refresh'),
+      el('span', { text: 'Start a new gateway' })));
+  card.appendChild(actions);
+  overlay.appendChild(card);
+  overlay.addEventListener('click', (event) => { if (event.target === overlay) close(); });
+  document.addEventListener('keydown', function onKey(event) {
+    if (event.key === 'Escape') { close(); document.removeEventListener('keydown', onKey); }
+  });
+  document.body.appendChild(overlay);
+}
+
 async function purgeExpiredAccounts(items) {
   try {
     const result = await API.purgeExpiredAccounts();
@@ -15565,6 +15628,8 @@ async function purgeExpiredAccounts(items) {
 async function boot() {
   await startApp();
   void expiredAccountsWarning();
+  void checkGatewayDied();
+  window.setInterval(() => void checkGatewayDied(), 12000);
   let retries = 0;
   const timer = setInterval(() => {
     retries += 1;

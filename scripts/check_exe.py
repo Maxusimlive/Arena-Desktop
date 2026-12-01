@@ -106,7 +106,7 @@ def build_checks(modules, entries):
     app = modules["arena.web.app"]
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.9.0", b"6.9.0" in app))
+    checks.append(("app: APP_VERSION 6.10.0", b"6.10.0" in app))
     checks.append(("app: native create direct with genuine-cx ladder",
                    b"genuine-cx+connectors" in app and b"_native_drive" not in app))
     checks.append(("app: turn-complete record detection + drain resume",
@@ -459,6 +459,14 @@ def build_checks(modules, entries):
                    b"bootGate" not in index and b"bootSteps" not in index
                    and b"runBootGate" not in app_js and b"BOOT_STEPS" not in app_js
                    and b"/api/readiness" not in app and b".boot-gate" not in style))
+    # ---- v6.10.0: a stopped turn stays stopped; a dead gateway speaks up ----
+    checks.append(("6.10.0: stopping a turn survives the next send",
+                   b"_chat_stop_rotate" in app and b"_global_stop_rotate" in app
+                   and b"_msg_quarantined" in app and b"_quarantine_message_id" in app))
+    checks.append(("6.10.0: an unasked-for gateway death raises a restart dialog",
+                   b"ack_died" in gateway_m and b"_died" in gateway_m
+                   and b"showGatewayDiedDialog" in app_js
+                   and b"/api/gateway/died/ack" in app))
     # ---- v6.9.0: MCP servers without a console box, no per-token rebuild,
     #      a silent Google window keeps its last proven session ----
     mcp_m = modules.get("arena.tools.mcp", b"")

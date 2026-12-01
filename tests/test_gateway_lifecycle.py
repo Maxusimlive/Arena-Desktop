@@ -346,3 +346,36 @@ def test_watchdog_clears_on_after_three_consecutive_health_failures(monkeypatch)
     mgr._watchdog_loop(1)
     assert mgr.status()["state"] == "off"
     assert "local gateway" in reasons[0]
+
+
+def test_an_unexpected_gateway_death_raises_a_restart_notice():
+    """The gateway used to die quietly (idle timeout, tunnel or origin death,
+    expiry): the agent simply lost its local tools and nobody said why. An
+    unasked-for death now carries a notice the UI turns into a dialog with a
+    one-click restart; a stop the person asked for carries none."""
+    mgr = manager()
+    mgr._state, mgr._servers = "on", ["workspace"]
+    status = mgr.stop("idle timeout")
+    died = status["died"]
+    assert died and died["reason"] == "idle timeout"
+    assert died["servers"] == ["workspace"] and died["at"]
+
+    asked = manager()
+    asked._state, asked._servers = "on", ["workspace"]
+    assert asked.stop("stopped")["died"] is None
+
+    # acknowledging dismisses the notice without starting anything
+    assert mgr.ack_died()["died"] is None
+    assert mgr.status()["died"] is None
+
+    # a new session clears an unacknowledged notice
+    mgr._state, mgr._servers = "on", ["workspace"]
+    mgr.stop("session expired")
+    assert mgr.status()["died"] is not None
+    mgr._start_tunnel = lambda *args, **kwargs: None
+    try:
+        started = mgr.start(["workspace"], wait_seconds=0)
+        assert started["state"] in ("starting", "on")
+        assert mgr.status()["died"] is None
+    finally:
+        mgr.stop("stopped")

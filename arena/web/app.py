@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.1"
+APP_VERSION = "6.12.2"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -7203,7 +7203,8 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                         LOG.info("native stream: ignoring stale turn-complete before new-turn content")
                         continue
                     if (arena_error_seen and not auto_retried and not pending_hitl
-                            and not result["text"] and not result["tools"]):
+                            and not result["text"] and not result["tools"]
+                            and not (files or [])):
                         # Arena refused the turn at the start with zero content
                         # (its generic "Something went wrong"): transient more
                         # often than not, so retry exactly once inside this same
@@ -9255,6 +9256,21 @@ def api_uploads():
                    arena_status=signed_status, storage_status=storage_status)
 
 
+def _is_arena_cas_url(url: str) -> bool:
+    """True for Arena's own content-addressed storage paths (v6.12.2).
+
+    A file part whose url points anywhere else (a local preview link, a
+    stale draft) makes Arena's agent runtime die inside the turn with its
+    generic "Something went wrong" - the append itself looks perfectly
+    valid, so the refusal is only visible as a dead turn.
+    """
+    u = (url or "").strip()
+    origin = contracts.ORIGIN.rstrip("/")
+    if u.startswith(origin + "/"):
+        u = u[len(origin):]
+    return u.startswith("/api/chat/workspace/cas/")
+
+
 def _request_attachments(data: dict, native_agent_files: bool):
     """Sanitize client-supplied attachments into wire shape for this turn.
 
@@ -9279,6 +9295,14 @@ def _request_attachments(data: dict, native_agent_files: bool):
             return None, "One attachment is missing its upload link. Remove it and attach the file again."
         total += max(0, size)
         if native_agent_files:
+            if media not in contracts.AGENT_ATTACHMENT_MIME_TYPES:
+                return None, ("Agent Mode cannot take this file type (Arena refuses video, "
+                              "audio and most binaries inside an agent turn). Remove the "
+                              "attachment, or send it in a Battle/Video chat instead.")
+            if not _is_arena_cas_url(url):
+                return None, ("One attachment's upload link is stale or local - the agent "
+                              "could not read it and the turn would die. Remove the file "
+                              "and attach it again.")
             out.append({"filename": name, "mediaType": media, "url": url, "size": size})
         else:
             out.append({"name": name, "contentType": media, "url": url, "size": size})

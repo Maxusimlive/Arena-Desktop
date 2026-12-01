@@ -1,3 +1,11 @@
+## Arena Desktop v6.12.2
+
+### Fixed in 6.12.2
+
+- **"Something went wrong" no longer survives a turn that carried a file.** The 6.12.1 auto-retry re-sent the same message, but when the dead turn contained file parts the retry died exactly the same way: Arena's agent runtime refuses file parts it cannot read (video/audio, or an upload link that is not Arena's own content-addressed storage path) with its generic error and zero content, and the retry's turn-complete arrived ~1 second after the append with no new records. Agent turns now validate attachments before they reach the wire: an unsupported media type or a stale/local upload link is refused in the composer with a clear message ("remove the attachment, or send it in a Battle/Video chat") instead of producing a dead turn.
+- **The auto-retry no longer fires for turns that carried files.** Retrying an unreadable file part cannot succeed, so the error card is shown once and the saved empty reply is still replaced by a manual resend (the 6.12.0 dedup path).
+- The composer no longer resurrects attachments whose upload link the agent could not read when a generation is restored.
+
 ## Arena Desktop v6.12.1
 
 ### Fixed in 6.12.1

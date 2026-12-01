@@ -106,7 +106,7 @@ def build_checks(modules, entries):
     app = modules["arena.web.app"]
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.12.1", b"6.12.1" in app))
+    checks.append(("app: APP_VERSION 6.12.2", b"6.12.2" in app))
     checks.append(("app: native create direct with genuine-cx ladder",
                    b"genuine-cx+connectors" in app and b"_native_drive" not in app))
     checks.append(("app: turn-complete record detection + drain resume",
@@ -474,6 +474,9 @@ def build_checks(modules, entries):
                    and b"_write_session_guide" in app and b"_bg_run" in app
                    and b"seen_msg_ids" in app
                    and b"pollNotifyInbox" in app_js and b"splitPreamble" in app_js))
+    checks.append(("6.12.2: agent turns refuse video/stale file parts before the wire",
+                   b"_is_arena_cas_url" in app and b"AGENT_MIME_OK" in app_js
+                   and b"stale or local" in app_js))
     checks.append(("6.12.1: arena error turns auto-retry once; no composer-paste delivery",
                    b"auto-retry" in app and b"pending_error_event" in app
                    and b"_NATIVE_AGENT_FILL_JS" not in app

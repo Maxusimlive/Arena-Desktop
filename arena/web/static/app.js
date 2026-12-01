@@ -9320,7 +9320,17 @@ You can start with a more structured option: one script, short captions, and a c
       resizePrompt();
     }
     if (Array.isArray(generation.composerAttachments) && generation.composerAttachments.length && !state.attachments.length) {
-      state.attachments = generation.composerAttachments.map((item) => ({ ...item }));
+      // Never resurrect attachments whose upload link the agent could not
+      // read: they would fail every retry the same silent way.
+      state.attachments = generation.composerAttachments
+        .filter((item) => {
+          const u = String(item?.result?.url || '');
+          if (state.mode === 'agent' && state.track !== 'google') {
+            return u.startsWith('/api/chat/workspace/cas/') || u.startsWith('https://arena.ai/api/chat/workspace/cas/');
+          }
+          return Boolean(u);
+        })
+        .map((item) => ({ ...item }));
       renderAttachmentStrip();
     }
     updateComposerState();
@@ -9483,6 +9493,28 @@ You can start with a more structured option: one script, short captions, and a c
       }
       const composerAttachments = state.attachments.map((item) => ({ ...item }));
       const sentAttachments = turnAttachmentsFromComposer();
+      // v6.12.2: Arena's agent runtime dies inside the turn on file parts it
+      // cannot read (video/audio, stale or local upload links) and answers
+      // only with its generic "Something went wrong". Refuse here, loudly.
+      const AGENT_MIME_OK = ['image/png', 'image/webp', 'image/jpeg', 'image/gif',
+        'text/plain', 'text/markdown', 'text/csv', 'text/html', 'text/xml',
+        'text/css', 'text/javascript', 'application/json', 'application/xml',
+        'application/javascript', 'application/pdf'];
+      if (state.mode === 'agent' && state.track !== 'google' && sentAttachments.length) {
+        const badType = sentAttachments.find((a) => !AGENT_MIME_OK.includes(String(a.mediaType || '').toLowerCase()));
+        const badLink = sentAttachments.find((a) => {
+          const u = String(a.url || '');
+          return !(u.startsWith('/api/chat/workspace/cas/') || u.startsWith('https://arena.ai/api/chat/workspace/cas/'));
+        });
+        if (badType) {
+          toast("Agent Mode cannot take video/audio files - Arena refuses them inside the turn. Remove the attachment, or send it in a Battle/Video chat.", 'error', "Unsupported attachment");
+          return;
+        }
+        if (badLink) {
+          toast("One attachment's upload link is stale or local - remove the file and attach it again.", 'error', "Stale attachment");
+          return;
+        }
+      }
       if (state.track !== 'google' && state.mode === 'direct'
         && Array.isArray(state.fanoutModels) && state.fanoutModels.length >= 2) {
         body.fanout_models = [...state.fanoutModels];

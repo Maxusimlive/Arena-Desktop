@@ -128,13 +128,15 @@ def test_upload_requires_sign_in(monkeypatch):
 
 def test_request_attachments_sanitizes_and_caps():
     data = {"attachments": [
-        {"name": "a.png", "contentType": "image/png", "url": "https://x/a.png", "size": 5, "junk": 1},
+        {"name": "a.png", "contentType": "image/png",
+         "url": "https://arena.ai/api/chat/workspace/cas/user/a", "size": 5, "junk": 1},
         "not-a-dict",
         {"filename": "b.pdf", "mediaType": "application/pdf", "url": "/api/chat/workspace/cas/user/x"},
     ]}
     out, err = web._request_attachments(data, native_agent_files=False)
     assert err is None
-    assert out == [{"name": "a.png", "contentType": "image/png", "url": "https://x/a.png", "size": 5},
+    assert out == [{"name": "a.png", "contentType": "image/png",
+                    "url": "https://arena.ai/api/chat/workspace/cas/user/a", "size": 5},
                    {"name": "b.pdf", "contentType": "application/pdf",
                     "url": "/api/chat/workspace/cas/user/x", "size": 0}]
     out, err = web._request_attachments(data, native_agent_files=True)
@@ -224,3 +226,27 @@ def test_model_input_support_treats_tag_absence_as_unknown():
     assert models.model_input_support({
         "capabilities": {"inputCapabilities": {"text": {}, "image": False}}
     }) == {"image": False, "file": False}
+
+
+def test_agent_turn_rejects_unsupported_attachment_types():
+    """A video file part kills Arena's agent turn with a generic error card."""
+    import arena.web.app as wa
+    ok, err = wa._request_attachments({"attachments": [
+        {"name": "rick.mp4", "mediaType": "video/mp4", "url": "/api/chat/workspace/cas/user/abc"}
+    ]}, True)
+    assert ok is None and "video" in err.lower()
+
+
+def test_agent_turn_rejects_non_cas_upload_links():
+    """A stale/local upload link would die inside the agent turn."""
+    import arena.web.app as wa
+    ok, err = wa._request_attachments({"attachments": [
+        {"name": "img.png", "mediaType": "image/png", "url": "http://127.0.0.1:1234/preview.png"}
+    ]}, True)
+    assert ok is None and "stale" in err.lower()
+    ok, err = wa._request_attachments({"attachments": [
+        {"name": "img.png", "mediaType": "image/png", "url": "https://arena.ai/api/chat/workspace/cas/user/xyz"}
+    ]}, True)
+    assert err is None and ok
+    # user_message() later trims the arena.ai origin to the same-origin CAS path
+    assert ok[0]["url"] == "https://arena.ai/api/chat/workspace/cas/user/xyz"

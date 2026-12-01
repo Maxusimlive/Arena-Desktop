@@ -81,9 +81,10 @@ The app orchestrates chats, tools, files and permissions around it.
 - **Automations**: scheduled Local Agent runs (daily / hourly / every N minutes) with a
   per-automation permission mode; each run becomes its own chat.
 - **Faster, harder to hang**: parallel read-only sub-agents, batched file reads with
-  unchanged-file deduplication, a 90-second stream watchdog, an idle-timeout on shell
-  commands (interactive programs are refused up front), and loop detection with a
-  wrap-up warning before the round limit.
+  unchanged-file deduplication, a 90-second stream watchdog, one generous total
+  time limit per shell command instead of a silence watchdog (interactive programs
+  are refused up front), and loop detection with a wrap-up warning before the round
+  limit.
 - **Model picker upgrades**: pin favorites, hide the rest, Vision/Docs capability badges and
   optional leaderboard Elo next to each model — sourced from daily public snapshots.
 - **Plan approval & live checklist**: before substantial changes the agent can present its plan

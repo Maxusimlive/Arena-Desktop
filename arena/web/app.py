@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.11.1"
+APP_VERSION = "6.11.2"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -11482,6 +11482,9 @@ def api_files_mkdir():
 
 # ---------- Terminal ----------
 
+TERMINAL_TIMEOUT = 600  # seconds; a real install or build must not be cut short
+
+
 @app.route("/api/terminal", methods=["POST"])
 def api_terminal():
     import subprocess
@@ -11491,17 +11494,16 @@ def api_terminal():
         return jsonify({"error": "No command"}), 400
     if permissions.CATASTROPHIC.search(cmd):
         return jsonify({"error": "This command is never allowed"}), 403
-    if re.search(r"(?:^|\s)(?:-c|-e|--eval|-enc|-encodedcommand)(?:\s|$)", cmd, re.I):
-        return jsonify({"error": "Inline code execution flags are blocked"}), 403
     blocked = ["format", "del /s", "rd /s", "rmdir /s", "rm -rf /"]
     for b in blocked:
         if b in cmd.lower():
             return jsonify({"error": f"Blocked: {b}"}), 403
     try:
         result = subprocess.run(
-            (["cmd.exe", "/d", "/s", "/c", cmd] if sys.platform == "win32" else ["/bin/sh", "-lc", cmd]),
+            (["cmd.exe", "/d", "/s", "/c", agent.escape_cmd_ampersands(cmd)]
+             if sys.platform == "win32" else ["/bin/sh", "-lc", cmd]),
             shell=False, capture_output=True, text=True,
-            timeout=30, cwd=str(Path.home()),
+            timeout=TERMINAL_TIMEOUT, cwd=str(Path.home()),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         return jsonify({
@@ -11510,7 +11512,7 @@ def api_terminal():
             "code": result.returncode,
         })
     except subprocess.TimeoutExpired:
-        return jsonify({"error": "Command timed out (30s)"}), 408
+        return jsonify({"error": f"Command timed out ({TERMINAL_TIMEOUT}s)"}), 408
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 

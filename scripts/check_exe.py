@@ -106,7 +106,7 @@ def build_checks(modules, entries):
     app = modules["arena.web.app"]
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.11.1", b"6.11.1" in app))
+    checks.append(("app: APP_VERSION 6.11.2", b"6.11.2" in app))
     checks.append(("app: native create direct with genuine-cx ladder",
                    b"genuine-cx+connectors" in app and b"_native_drive" not in app))
     checks.append(("app: turn-complete record detection + drain resume",
@@ -463,6 +463,12 @@ def build_checks(modules, entries):
                    b"_engine_ready_for_work" in app
                    and b"Opening the arena.ai window" in app
                    and b"_window_factory" in app))
+    checks.append(("6.11.2: no gateway shell limits — silent installs and URL ampersands work",
+                   b"SHELL_IDLE_LIMIT" not in agent_m and b"escape_cmd_ampersands" in agent_m
+                   and b"SHELL_TOTAL_LIMIT" in agent_m and b"_win_needs_shell" in agent_m
+                   and b"_win_direct" in agent_m
+                   and b"inline code execution" not in agent_m
+                   and b"inline code execution" not in app))
     dcm = modules.get("arena.desktop_connectors", b"")
     checks.append(("6.11.0: connectors expose their services' full public APIs",
                    b"push_kernel" in dcm and b"kernel_status" in dcm

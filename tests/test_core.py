@@ -2869,17 +2869,57 @@ def test_beta_update_channel_and_elo(web, monkeypatch):
     assert c.get("/api/elo").get_json()["enabled"] is False
 
 
-def test_shell_refusal_and_idle_kill(monkeypatch, tmp_path):
+def test_shell_refusal_total_limit_and_silence(monkeypatch, tmp_path):
+    """Silence is not a hang: the thirty-second no-output watchdog used to kill
+    `npm ci`-shaped commands half-finished (field report via the Gateway).
+    One generous total cap remains, and interactive programs stay refused."""
     from arena import agent as agent_mod
-    monkeypatch.setattr(agent_mod, "SHELL_IDLE_LIMIT", 1)
     assert "not run" in agent_mod.run_shell_command("vim file.txt", tmp_path)
-    (tmp_path / "sleep_test.py").write_text("import time; time.sleep(30)", encoding="utf-8")
+    (tmp_path / "sleep_test.py").write_text("import time; time.sleep(2)", encoding="utf-8")
     import shlex
     import subprocess
     executable = subprocess.list2cmdline([sys.executable]) if sys.platform == "win32" else shlex.quote(sys.executable)
     out = agent_mod.run_shell_command(f"{executable} sleep_test.py", tmp_path)
-    assert "killed after 1s without output" in out
+    assert "exit code 0" in out and "killed" not in out
+    monkeypatch.setattr(agent_mod, "SHELL_TOTAL_LIMIT", 1)
+    (tmp_path / "long_test.py").write_text("import time; time.sleep(30)", encoding="utf-8")
+    out = agent_mod.run_shell_command(f"{executable} long_test.py", tmp_path)
+    assert "killed after the 1s limit" in out
     assert agent_mod.run_shell_command("echo hi", tmp_path).endswith("hi")
+
+
+def test_windows_commands_skip_the_shell_layer():
+    """A download URL died at its first `&` because cmd.exe parsed the command.
+    A command with no shell feature now goes straight to CreateProcess, quotes
+    intact; a real compound command still goes through cmd.exe."""
+    from arena.agent import _win_direct, _win_needs_shell
+    assert _win_needs_shell("npm ci && npm run build")
+    assert _win_needs_shell("dir > out.txt")
+    assert _win_needs_shell("echo %PATH%")
+    assert not _win_needs_shell('curl "https://x/uc?id=1&export=download" -o m.zip')
+    assert not _win_needs_shell("npm ci")
+    argv, line = _win_direct('curl "https://x/uc?id=1&export=download" -o m.zip')
+    assert argv == ["curl", "https://x/uc?id=1&export=download", "-o", "m.zip"]
+    assert line == 'curl "https://x/uc?id=1&export=download" -o m.zip'
+    # A PowerShell body stays one argument, quotes and all.
+    argv, line = _win_direct('powershell -Command "Invoke-WebRequest -Uri https://x/y?a=1&b=2 -OutFile f.zip"')
+    assert argv == ["powershell", "-Command Invoke-WebRequest -Uri https://x/y?a=1&b=2 -OutFile f.zip"]
+    assert '"Invoke-WebRequest' in line
+    # Inline -command: keeps its own shape.
+    argv, _ = _win_direct('powershell -command:"Get-Date"')
+    assert argv == ["powershell", "-command:Get-Date"]
+
+
+def test_url_ampersands_survive_cmd_exe():
+    """A Drive-style download link died at its first `&`: cmd.exe read the
+    query separator as a command splitter. URL-style ampersands are escaped
+    now; chaining forms the model writes on purpose stay untouched."""
+    from arena.agent import escape_cmd_ampersands as esc
+    assert esc("curl https://x/d?id=1&export=download") == "curl https://x/d?id=1^&export=download"
+    assert esc("a && b") == "a && b"
+    assert esc("a & b") == "a & b"
+    assert esc("npm ci") == "npm ci"
+    assert esc("^&already") == "^&already"
 
 
 def test_api_models_force_uses_authed_catalog_fetch(web, monkeypatch):

@@ -1,4 +1,12 @@
-## Arena Desktop v6.11.1
+## Arena Desktop v6.11.2
+
+### Fixed in 6.11.2
+
+- **The gateway no longer kills quiet commands.** Any command silent for 30 seconds was killed as "waiting for input or hung" — but that is exactly what `npm ci`, `pip install`, a big copy or a build looks like, so installs died half-finished. The idle watchdog is gone; a command now runs to completion under a single generous 30-minute total cap, and genuinely interactive programs (a bare `bash`, `vim`, a REPL) are still refused up front with a one-shot alternative.
+- **Inline-code flags are no longer blocked.** `-c` / `-e` / `--eval` / `-enc` were rejected as "blocked for safety"; `python -c "..."`, `node -e "..."` and friends now just run, like any other command on your own machine.
+- **Ampersands in URLs survive cmd.exe.** A lone `&` with no spaces around it is a URL query separator, but cmd.exe read it as a command splitter, cutting download links in half even inside quotes (`?id=1&export=download` became two commands). A command that uses no shell feature at all now skips cmd.exe entirely and is handed to CreateProcess verbatim, quotes included; when a shell feature is genuinely used (`&&`, `|`, `>`, `%VAR%`), URL-style ampersands are escaped (`^&`) first and intentional chaining passes through untouched. The same fix applies to the app's own shell box.
+- **Windows paths with spaces no longer need quotes.** `C:\Program Files\Git\bin\git.exe status` used to split into a program named `C:\Program`; unquoted program paths are now re-joined until the executable resolves, and a PowerShell `-Command "…"` body is passed to PowerShell as one intact argument.
+
 
 ### Fixed in 6.11.1
 

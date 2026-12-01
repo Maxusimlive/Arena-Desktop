@@ -768,7 +768,11 @@ class GatewayManager:
                 "The 'workspace' server is the user's project folder on their own "
                 "computer: all paths are relative to that folder and cannot escape "
                 "it. ls/read_file/search inspect it; write_file/edit_file/mkdir/delete "
-                "change it; run_cmd runs a shell command inside it. Prefer it over "
+                "change it; run_cmd runs a shell command inside it — any command, "
+                "including long quiet ones such as `npm ci`, `pip install` or a build "
+                "(a single command may run up to 30 minutes; nothing is killed for "
+                "being silent), inline interpreter flags such as `python -c` and "
+                "`node -e`, and URLs whose query string contains `&`. Prefer it over "
                 "your own cloud workspace whenever the user talks about their files "
                 "or project.\n")
         block = (

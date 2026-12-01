@@ -5454,3 +5454,40 @@ def test_a_stopped_arena_answer_is_quarantined_out_of_the_next_turn(web):
         appmod._tl.chat_id = None
     src = Path(appmod.__file__).read_text(encoding="utf-8")
     assert "if message_id and _msg_quarantined(message_id):" in src
+
+
+def test_a_closed_arena_window_is_rebuilt_instead_of_refusing_the_turn(web, monkeypatch):
+    """Old code, old bug: a window that was closed or half-open looked exactly
+    like "this build has no windows", so native Agent sends and Battle votes
+    died with engine_required while the person was literally opening the
+    window. Rebuilding is cheap, so the app now waits for it."""
+    appmod, c, *_ = web
+
+    class StubEngine:
+        def __init__(self, rebuilds):
+            self._window_factory = (lambda: object()) if rebuilds else None
+            self.waits = 0
+
+        def window_alive(self):
+            return False
+
+        def wait_ready(self, timeout=30.0):
+            self.waits += 1
+            return bool(self._window_factory)
+
+    monkeypatch.setattr(appmod, "_engine_on", lambda: False)
+    alive = StubEngine(True)
+    monkeypatch.setattr(appmod, "ENGINE", alive)
+    assert appmod._engine_ready_for_work(5) is True and alive.waits == 1
+
+    windowless = StubEngine(False)
+    monkeypatch.setattr(appmod, "ENGINE", windowless)
+    assert appmod._engine_ready_for_work(5) is False
+    assert windowless.waits == 0, "a windowless build must fail fast, not wait"
+
+    src = Path(appmod.__file__).read_text(encoding="utf-8")
+    for needle in ("sending needs the arena.ai window.",
+                   "creating a session needs the arena.ai window.",
+                   "the vote is submitted by the arena.ai page itself."):
+        block = src[max(0, src.index(needle) - 400):src.index(needle)]
+        assert "_engine_ready_for_work" in block, needle

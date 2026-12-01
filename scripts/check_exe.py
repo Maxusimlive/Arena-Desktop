@@ -106,7 +106,7 @@ def build_checks(modules, entries):
     app = modules["arena.web.app"]
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.11.0", b"6.11.0" in app))
+    checks.append(("app: APP_VERSION 6.11.1", b"6.11.1" in app))
     checks.append(("app: native create direct with genuine-cx ladder",
                    b"genuine-cx+connectors" in app and b"_native_drive" not in app))
     checks.append(("app: turn-complete record detection + drain resume",
@@ -459,6 +459,10 @@ def build_checks(modules, entries):
                    b"bootGate" not in index and b"bootSteps" not in index
                    and b"runBootGate" not in app_js and b"BOOT_STEPS" not in app_js
                    and b"/api/readiness" not in app and b".boot-gate" not in style))
+    checks.append(("6.11.1: a closed arena.ai window is rebuilt, not refused",
+                   b"_engine_ready_for_work" in app
+                   and b"Opening the arena.ai window" in app
+                   and b"_window_factory" in app))
     dcm = modules.get("arena.desktop_connectors", b"")
     checks.append(("6.11.0: connectors expose their services' full public APIs",
                    b"push_kernel" in dcm and b"kernel_status" in dcm

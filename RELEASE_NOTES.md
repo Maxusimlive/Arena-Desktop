@@ -1,3 +1,9 @@
+## Arena Desktop v6.11.1
+
+### Fixed in 6.11.1
+
+- **A closed or half-open arena.ai window no longer kills the turn.** Native Agent sends, Arena session creation and Battle votes used to answer "works in the desktop app: sending needs the arena.ai window" the moment the window was closed or still being (re)opened — which is exactly the state you are in while opening it. The app now rebuilds the window on demand and waits for it (with an "Opening the arena.ai window…" stage line), and only a genuinely windowless build fails — immediately, without a pointless wait.
+
 ## Arena Desktop v6.11.0
 
 Built from your connector notes: read the services' own API documentation and

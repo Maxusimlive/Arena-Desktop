@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.11.0"
+APP_VERSION = "6.11.1"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -902,6 +902,26 @@ def _engine_on() -> bool:
     # reads until the app was restarted.
     alive = getattr(ENGINE, "window_alive", None)
     return bool(alive()) if callable(alive) else ENGINE.window is not None
+
+
+def _engine_ready_for_work(timeout: float = 30.0) -> bool:
+    """The arena.ai window exists, or could be rebuilt in time.
+
+    A window that is closed or half-way through being (re)opened used to look
+    exactly like "this build has no windows at all": native Agent sends,
+    session creation and Battle votes answered ``engine_required`` and died,
+    although rebuilding the window is cheap and ``wait_ready`` does it by
+    itself. Only a windowless build (browser/preview) has nothing to rebuild.
+    """
+    if _engine_on():
+        return True
+    if getattr(ENGINE, "_window_factory", None) is None:
+        return False  # a windowless build has nothing to rebuild: fail fast
+    try:
+        return bool(ENGINE.wait_ready(timeout))
+    except Exception:
+        LOG.exception("engine: wait_ready crashed while rebuilding the window")
+        return False
 
 
 def _perm_mode() -> str:
@@ -3865,7 +3885,7 @@ def api_chat_vote(chat_id):
     if not (a_id and b_id):
         return jsonify({"error": "Could not identify the Arena messages for the vote.",
                         "code": "arena_history"}), 422
-    if not _engine_on():
+    if not _engine_ready_for_work(20):
         return jsonify({"error": "Voting works in the desktop app: "
                         "the vote is submitted by the arena.ai page itself.",
                         "code": "engine_required"}), 503
@@ -6559,6 +6579,8 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
 
     if not session_id:
         if not _engine_on():
+            yield _sse({"type": "agent", "stage": "Opening the arena.ai window…"})
+        if not _engine_ready_for_work():
             yield fail("Native Arena Agent works in the desktop app: "
                        "creating a session needs the arena.ai window.", code="engine_required", retry=False)
             return result
@@ -6593,6 +6615,8 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
             trigger_address = session_id
         publish_native()
         if not _engine_on():
+            yield _sse({"type": "agent", "stage": "Opening the arena.ai window…"})
+        if not _engine_ready_for_work():
             yield fail("Native Arena Agent works in the desktop app: "
                        "sending needs the arena.ai window.", code="engine_required", retry=False)
             return result

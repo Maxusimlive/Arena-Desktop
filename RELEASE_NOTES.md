@@ -1,3 +1,11 @@
+## Arena Desktop v6.12.10
+
+### Fixed in 6.12.10 (the gateway no longer gets forgotten or dies silently)
+
+- **Gateway data is handed to the agent on EVERY turn**, not only when a session starts or the tunnel key changes: long Arena sessions compact their context and the model was "forgetting" the tunnel address and pairing mid-conversation.
+- **Silent deaths are caught before the handoff:** if the manager still reads "on" but the published url fails a `/v1/health` probe, the session is stopped and recreated during turn composition, so the agent never receives credentials for a dead tunnel.
+- **Mid-turn failures recreate the gateway:** when a tool call aimed at the gateway url comes back failed (connection refused, 502/503/504, tunnel down, pairing rejected, ...), the gateway is rebuilt in the background right away, the chat shows a notice, and the next turn's instructions carry the fresh session block.
+
 ## Arena Desktop v6.12.9
 
 ### Fixed in 6.12.9 (instructions and the gateway key travel as text again)

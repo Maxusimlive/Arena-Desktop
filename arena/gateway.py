@@ -539,6 +539,24 @@ class GatewayManager:
             if generation == self._generation:
                 self._public_check = result
 
+    def probe_public(self, timeout: float = 6.0) -> bool:
+        """One synchronous liveness check of the published url (v6.12.10).
+
+        ``state`` can keep reading "on" while the tunnel is silently dead
+        (cloudflared gone, session expired on the edge): the agent's calls
+        then fail even though nothing on this side flipped. Any well-formed
+        health answer means reachable; anything else means dead.
+        """
+        if self._state != "on" or not self._url:
+            return False
+        try:
+            with urllib.request.urlopen(f"{self._url}/v1/health", timeout=timeout) as resp:
+                payload = json.loads(resp.read(4096))
+            return (resp.status == 200 and payload.get("ok") is True
+                    and payload.get("service") == "arena-desktop-gateway")
+        except Exception:
+            return False
+
     def _probe_tunnel(self, url: str, generation: int) -> None:
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:

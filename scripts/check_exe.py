@@ -107,7 +107,11 @@ def build_checks(modules, entries):
     na = modules.get("arena.native_agent", b"")
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.12.9", b"6.12.9" in app))
+    checks.append(("app: APP_VERSION 6.12.10", b"6.12.10" in app))
+    checks.append(("6.12.10: gateway block per turn, silent-death probe, mid-turn recreate",
+                   b"per-turn session block handed" in app
+                   and b"probe_public" in app and b"_gateway_recreate_async" in app
+                   and b"silent death detected" in app))
     checks.append(("6.12.9: guide-file pointer gone, protocol blocks inline",
                    b"_write_session_guide" not in app
                    and b"Session guide file" not in app))
@@ -381,9 +385,9 @@ def build_checks(modules, entries):
                    b"_native_cursor_max" in app
                    and b"ignoring stale turn-complete" in app
                    and b"turn_content_seen" in app))
-    checks.append(("v5.6.1: gateway re-injected into continued chats",
+    checks.append(("v5.6.1: gateway block handed to continued chats (per turn since 6.12.10)",
                    b"_gateway_session_key" in app and b"gateway_session" in app
-                   and b"injected session block into" in app))
+                   and b"per-turn session block handed" in app))
     checks.append(("v5.6.1: workspace folder as a gateway server",
                    b"__workspace__" in app and b"_gateway_workspace_call" in app
                    and b"paths are relative to that folder" in gateway_m

@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.9"
+APP_VERSION = "6.12.10"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -5834,7 +5834,57 @@ def _gateway_injection(data, cfg=None) -> str:
         else:
             LOG.info("gateway: auto-start did not come up (state=%s, error=%s)",
                      status.get("state"), status.get("error"))
+    elif not mgr.probe_public():
+        # v6.12.10: a silent death. The manager still reads "on" while the
+        # published url is already unreachable, so a continued chat would
+        # hand the agent credentials for a tunnel that drops every call.
+        # Probe once per turn composition and recreate before handing out.
+        LOG.info("gateway: silent death detected (health probe failed); recreating")
+        mgr.stop("silent death: published url unreachable")
+        status = mgr.start(servers, wait_seconds=70,
+                           preferred_protocol=_gateway_preferred_protocol(cfg))
+        if status.get("state") == "on":
+            _gateway_learn_protocol(status)
+        else:
+            LOG.info("gateway: recreation did not come up (state=%s, error=%s)",
+                     status.get("state"), status.get("error"))
     return mgr.injection_block()
+
+
+_GATEWAY_FAIL_RE = re.compile(
+    r"connection (?:refused|reset|aborted)|econnrefused|econnreset|etimedout|"
+    r"socket hang up|failed to fetch|fetch failed|network error|"
+    r"(?:502|503|504)\s+(?:bad gateway|service unavailable|gateway time-?out)|"
+    r"tunnel (?:is )?(?:down|unavailable|closed|not running|gone)|"
+    r"pairing (?:expired|rejected|invalid|unknown)|"
+    r"(?:401|403)\s+unauthorized|unauthorized|forbidden|"
+    r"gateway (?:session )?(?:expired|gone|not running|unreachable)", re.I)
+
+
+def _gateway_recreate_async(reason: str) -> None:
+    """Stop and restart the gateway in the background (v6.12.10).
+
+    Fired when a live turn shows the agent hitting a dead gateway: the
+    current turn keeps streaming while the session is rebuilt, so the NEXT
+    turn's prefix carries fresh url + pairing from the recreated session.
+    """
+    def _work():
+        try:
+            cfg = load_config()
+            mgr = _gateway()
+            mgr.stop(f"recreated: {reason}")
+            servers = _gateway_servers(cfg)
+            if not servers and not isinstance(cfg.get("gateway_servers"), list):
+                servers = [desktop_connectors.GATEWAY_SERVER_NAME]
+            status = mgr.start(servers, wait_seconds=70,
+                               preferred_protocol=_gateway_preferred_protocol(cfg))
+            if status.get("state") == "on":
+                _gateway_learn_protocol(status)
+            LOG.info("gateway: recreated (%s); new state=%s", reason, status.get("state"))
+        except Exception:
+            LOG.exception("gateway: mid-turn recreation failed")
+
+    threading.Thread(target=_work, daemon=True).start()
 
 
 _AUTO_RETRY_CODES = {"network", "server", "model", "stalled", "empty"}
@@ -6971,6 +7021,18 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
     tool_names: dict = {}
     tool_entries: dict = {}
     tool_inputs: dict = {}
+    # v6.12.10: gateway-watch. Tool calls aimed at the published gateway url
+    # are remembered; when one of them comes back failed, the gateway is
+    # recreated once so the next turn hands out fresh credentials.
+    gw_calls: set = set()
+    gw_recreated = False
+
+    def _gw_host() -> str:
+        try:
+            url = (_gateway().status() or {}).get("url") or ""
+            return urllib.parse.urlparse(url).netloc or ""
+        except Exception:
+            return ""
     pending_hitl: list = []
     unresolved_questions: dict = {}
     answered_questions: set = set()
@@ -7362,6 +7424,12 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                     elif event["type"] == "reasoning":
                         result["reasoning"] += event["text"]
                     elif event["type"] == "tool_call":
+                        if not gw_recreated:
+                            host = _gw_host()
+                            blob = json.dumps(event.get("input") or {}, ensure_ascii=False) \
+                                if host else ""
+                            if host and host in blob:
+                                gw_calls.add(str(event.get("id") or ""))
                         entry = {"tool": event["tool"], "summary": event["summary"],
                                  "tool_call_id": event.get("id") or None,
                                  "lane": "a", "diff": None, "ok": True, "status": "running",
@@ -7385,6 +7453,20 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                                     "seen_at": time.monotonic(),
                                 }
                     elif event["type"] == "tool_result":
+                        call_id = str(event.get("id") or "")
+                        if call_id in gw_calls and not gw_recreated \
+                                and (not event.get("ok")
+                                     or _GATEWAY_FAIL_RE.search(
+                                         json.dumps(event.get("output") or "",
+                                                    ensure_ascii=False))):
+                            gw_recreated = True
+                            LOG.info("gateway: the agent hit a dead gateway mid-turn "
+                                     "(call %s); recreating the session", call_id)
+                            yield _sse({"type": "notice", "model": "a", "text":
+                                        "The agent could not reach the local gateway; "
+                                        "it is being recreated. Fresh connection data "
+                                        "goes out with your next message."})
+                            _gateway_recreate_async("agent hit a dead gateway mid-turn")
                         unresolved_questions.pop(str(event.get("id") or ""), None)
                         entry = tool_entries.get(event.get("id") or "")
                         if entry is not None:
@@ -11351,10 +11433,15 @@ def _api_chat_impl():
             if current_key:
                 _GATEWAY_CHAT[current_key] = chat_id
             fresh_session = not (existing.get("native") or {}).get("session_id")
-            if gateway_block and current_key and (fresh_session or current_key != gateway_key):
+            if gateway_block and current_key:
+                # v6.12.10: the block rides EVERY turn, not only new sessions
+                # or key changes. Long Arena sessions compact their context
+                # and the model "forgets" the tunnel credentials; a per-turn
+                # handoff also delivers fresh data right after a mid-turn
+                # recreation or a silent-death restart.
                 native_prefix += gateway_block + "\n"
                 gateway_key = current_key
-                LOG.info("gateway: injected session block into %s native chat",
+                LOG.info("gateway: per-turn session block handed to %s native chat",
                          "new" if fresh_session else "continued")
             if gateway_block and data.get("tools") is not False:
                 handle = _register_subagent_context(chat_id, client, tz)

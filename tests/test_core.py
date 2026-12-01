@@ -3428,6 +3428,9 @@ def test_gateway_injection_gating(web, monkeypatch):
         def summary(self):
             return {"state": "on"}
 
+        def probe_public(self, timeout=6.0):
+            return True  # healthy tunnel: no silent-death recreation
+
         def injection_block(self):
             return "[gateway block]"
 
@@ -3984,8 +3987,8 @@ def test_native_continuation_settled_before_content_keeps_waiting(web, monkeypat
 
 
 def test_gateway_block_reinjected_when_session_changes(web, monkeypatch):
-    """Continued chats get the gateway block again when the tunnel they
-    know is gone (stopped/expired), and not while it is unchanged."""
+    """The gateway block rides every turn of a continued chat (v6.12.10),
+    and a changed tunnel key re-hands the fresh block + saved fingerprint."""
     appmod, c, *_ = web
     engine = _FakeNativeChatEngine()
     monkeypatch.setattr(appmod, "ENGINE", engine)
@@ -4016,19 +4019,101 @@ def test_gateway_block_reinjected_when_session_changes(web, monkeypatch):
     assert create[1]["message"]["parts"][0]["text"].startswith(block)
     assert appmod._load_chat(chat_id)["gateway_session"] == "key-1"
 
-    # Same tunnel: no re-injection on the follow-up.
+    # Same tunnel, continued session: v6.12.10 hands the block EVERY turn,
+    # because long Arena sessions compact context and "forget" it.
     ev = events(c.post("/api/chat", json={
         "message": "Next", "chat_id": chat_id, "mode": "agent", "modality": "text",
         "agent_backend": "arena", "timezone": "Europe/Moscow"}))
-    assert appends[-1][1]["payload"]["message"]["parts"][0]["text"] == "Next"
+    follow = appends[-1][1]["payload"]["message"]["parts"][0]["text"]
+    assert follow.startswith(block) and "Next" in follow
 
-    # Gateway was stopped and restarted: the new block is re-handed.
+    # Gateway was stopped and restarted: the fresh key rides too.
     key["value"] = "key-2"
     ev = events(c.post("/api/chat", json={
         "message": "Again", "chat_id": chat_id, "mode": "agent", "modality": "text",
         "agent_backend": "arena", "timezone": "Europe/Moscow"}))
     assert appends[-1][1]["payload"]["message"]["parts"][0]["text"].startswith(block)
     assert appmod._load_chat(chat_id)["gateway_session"] == "key-2"
+
+
+def test_gateway_silent_death_recreated_before_injection(web, monkeypatch):
+    """state='on' but the published url is unreachable: the session is stopped
+    and started again before the block is handed out (v6.12.10)."""
+    appmod = web[0]
+    calls = []
+
+    class _FakeMgr:
+        def __init__(self, alive):
+            self.alive = alive
+
+        def summary(self):
+            return {"state": "on"}
+
+        def probe_public(self, timeout=6.0):
+            calls.append("probe")
+            return self.alive
+
+        def stop(self, reason="stopped"):
+            calls.append(f"stop:{reason}")
+            return {"state": "off"}
+
+        def start(self, servers, wait_seconds=0, preferred_protocol=None):
+            calls.append("start")
+            return {"state": "on"}
+
+        def injection_block(self, extra_note=""):
+            return "[gw block]"
+
+    cfg = {"gateway_enabled": True, "gateway_auto": True, "gateway_servers": ["ws"]}
+    monkeypatch.setattr(appmod, "_gateway_servers", lambda cfg=None: ["ws"])
+    dead = _FakeMgr(alive=False)
+    monkeypatch.setattr(appmod, "_gateway", lambda: dead)
+    assert appmod._gateway_injection({}, cfg) == "[gw block]"
+    assert "probe" in calls and any(c.startswith("stop:") for c in calls) and "start" in calls
+
+    calls.clear()
+    alive = _FakeMgr(alive=True)
+    monkeypatch.setattr(appmod, "_gateway", lambda: alive)
+    assert appmod._gateway_injection({}, cfg) == "[gw block]"
+    assert calls == ["probe"]  # healthy tunnel: no needless restart
+
+
+def test_midturn_gateway_failure_recreates_gateway(web, monkeypatch):
+    """A tool call aimed at the gateway tunnel that comes back failed
+    recreates the gateway once, mid-turn (v6.12.10)."""
+    appmod, c, *_ = web
+    engine = _FakeNativeChatEngine()
+    monkeypatch.setattr(appmod, "ENGINE", engine)
+    recreated = []
+    monkeypatch.setattr(appmod, "_gateway_recreate_async",
+                        lambda reason: recreated.append(reason))
+    monkeypatch.setattr(appmod, "_gateway_injection", lambda data, cfg=None: "")
+    monkeypatch.setattr(appmod, "_gateway_session_key", lambda: "")
+
+    class _FakeMgr:
+        def status(self, include_pairing=False):
+            return {"state": "on", "url": "https://gw-dead.example"}
+
+    monkeypatch.setattr(appmod, "_gateway", lambda: _FakeMgr())
+    lines = [
+        "id: 51",
+        'data: {"type": "tool-input-available", "toolCallId": "g1", '
+        '"toolName": "fetch", "input": {"url": "https://gw-dead.example/mcp"}}',
+        "",
+        'data: {"type": "tool-output-error", "toolCallId": "g1", '
+        '"errorText": "connect ECONNREFUSED 127.0.0.1:443"}',
+        "",
+        'data: {"type": "trigger:turn-complete"}',
+        "",
+    ]
+    monkeypatch.setattr(appmod.requests, "get",
+                        lambda url, headers=None, stream=False, timeout=None:
+                        _FakeStreamResp(lines))
+    ev = events(c.post("/api/chat", json={
+        "message": "Use the local tools", "mode": "agent", "modality": "text",
+        "agent_backend": "arena", "timezone": "Europe/Moscow"}))
+    assert ev[0]["type"] == "meta"
+    assert recreated == ["agent hit a dead gateway mid-turn"]
 
 
 def test_gateway_workspace_server_index_and_servers(web, monkeypatch, tmp_path):

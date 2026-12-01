@@ -2934,16 +2934,30 @@ def test_retry_dedup_replaces_failed_attempt(web):
     assert appmod._native_retry_dedup(good, "do it") == good
 
 
-def test_session_guide_file_replaces_preamble(web, tmp_path):
-    """The '[Arena Desktop ...]' protocol blocks travel as a workspace file;
-    the transcript keeps a one-line pointer only."""
-    appmod = web[0]
-    pointer = appmod._write_session_guide(
-        tmp_path, "01a2167b-7c67-711b-9dbb-6d55e1bdc80e",
-        "[Arena Desktop memory]\nsecret notes\n")
-    assert pointer.startswith("[Arena Desktop] Session guide file: .arena-desktop/guide-01a2167b.md")
-    body = (tmp_path / ".arena-desktop" / "guide-01a2167b.md").read_text(encoding="utf-8")
-    assert "secret notes" in body and "[Arena Desktop memory]" in body
+def test_native_prefix_rides_inline_not_as_guide_file(web, tmp_path, monkeypatch):
+    """Protocol blocks (gateway pairing with its key, memory, digest) travel
+    as message text again; no workspace guide file / one-line pointer is
+    produced, even when a workspace root is configured (v6.12.9)."""
+    appmod, c, *_ = web
+    engine = _FakeNativeChatEngine()
+    monkeypatch.setattr(appmod, "ENGINE", engine)
+    block = "[Arena Desktop] Agent Gateway up. Private handle: gw-xyz"
+    monkeypatch.setattr(appmod, "_gateway_injection", lambda data, cfg=None: block)
+    monkeypatch.setattr(appmod, "_gateway_session_key", lambda: "key-9")
+    monkeypatch.setattr(appmod, "_chosen_ws", lambda: str(tmp_path))
+    monkeypatch.setattr(appmod.requests, "get",
+                        lambda url, headers=None, stream=False, timeout=None:
+                        _FakeStreamResp(_native_lines("OK")))
+    ev = events(c.post("/api/chat", json={
+        "message": "Start", "mode": "agent", "modality": "text",
+        "agent_backend": "arena", "timezone": "Europe/Moscow"}))
+    assert ev[0]["type"] == "meta"
+    create = next(call for call in engine.calls
+                  if call[0] == "/nextjs-api/stream/create-chat")
+    text = create[1]["message"]["parts"][0]["text"]
+    assert text.startswith(block)
+    assert "Session guide file" not in text
+    assert not (tmp_path / ".arena-desktop").exists()
 
 
 def test_background_process_notifies_chat_on_exit(web, tmp_path):

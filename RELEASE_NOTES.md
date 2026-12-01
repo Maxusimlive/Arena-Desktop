@@ -1,3 +1,11 @@
+## Arena Desktop v6.12.9
+
+### Fixed in 6.12.9 (instructions and the gateway key travel as text again)
+
+- Protocol blocks - Agent Gateway pairing with its session key, persistent memory, the compaction digest and the sub-agent guide - are sent to the Arena agent inside the message text again, exactly as before v6.12. The workspace guide file (`.arena-desktop/guide-<chat>.md`) and its one-line "Session guide file" pointer are gone.
+- This fixes a catch-22 seen in the wild: the gateway key lived inside the guide file, while reading that file required the gateway-backed workspace tools the very same block was supposed to announce - so a fresh agent could start a session without ever learning its credentials.
+- The chat UI is unchanged: preambles stay folded into a collapsed card (or stripped from the bubble), and the saved transcript keeps only the clean user text, so no protocol walls appear in the history.
+
 ## Arena Desktop v6.12.8
 
 ### Changed in 6.12.8 (the inbox became a fallback, not the delivery)

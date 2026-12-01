@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.8"
+APP_VERSION = "6.12.9"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -6820,26 +6820,6 @@ def _bg_run(chat_id: str, cmd: str, cwd) -> str:
             f"meanwhile instead of waiting.")
 
 
-def _write_session_guide(root, chat_id: str, prefix: str) -> str:
-    """v6.12: protocol blocks travel as a workspace file, not message text.
-
-    The agent reads the guide with its workspace tools; the transcript keeps
-    only a one-line pointer, so loading an old chat no longer shows walls of
-    "[Arena Desktop ...]" preamble.
-    """
-    name = f"guide-{str(chat_id)[:8]}.md"
-    try:
-        folder = Path(root) / ".arena-desktop"
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_text(prefix.rstrip() + "\n", "utf-8")
-    except Exception:
-        LOG.exception("session guide write failed")
-        return ""
-    return (f"[Arena Desktop] Session guide file: .arena-desktop/{name} in the "
-            "workspace root. Read it with your workspace tools before your "
-            "first tool round and follow it for this whole session.\n\n")
-
-
 def _native_agent_run(client, message: str, existing: dict, timezone, result=None, files=None):
     """Run one native Arena Agent turn. Yields SSE events; returns a result dict.
 
@@ -11384,12 +11364,15 @@ def _api_chat_impl():
             LOG.exception("gateway injection failed")
         _LAST_NATIVE_CHAT.append(chat_id)
         del _LAST_NATIVE_CHAT[:-5]
-        guide_pointer = ""
-        if native_prefix and data.get("tools") is not False:
-            ws_root = _chosen_ws()
-            if ws_root:
-                guide_pointer = _write_session_guide(ws_root, chat_id, native_prefix)
-        native_message = (guide_pointer + message) if guide_pointer else (native_prefix + message)
+        # v6.12.9: protocol blocks (memory, digest, gateway pairing, sub-agent
+        # guide) ride inline in the message text again. The v6.12 file-pointer
+        # hop stranded agents in the wild: the gateway credentials themselves
+        # lived inside the guide file, yet reading that file required the
+        # gateway-backed workspace tools the block was supposed to announce.
+        # The chat UI keeps such preambles out of the bubble (splitPreamble /
+        # cleanUserDisplayText) and the saved transcript keeps the clean user
+        # text, so nothing leaks into the visible history.
+        native_message = native_prefix + message
 
         def native_generate():
             _tl.error = None

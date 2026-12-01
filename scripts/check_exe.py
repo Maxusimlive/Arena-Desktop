@@ -107,7 +107,10 @@ def build_checks(modules, entries):
     na = modules.get("arena.native_agent", b"")
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.12.8", b"6.12.8" in app))
+    checks.append(("app: APP_VERSION 6.12.9", b"6.12.9" in app))
+    checks.append(("6.12.9: guide-file pointer gone, protocol blocks inline",
+                   b"_write_session_guide" not in app
+                   and b"Session guide file" not in app))
     checks.append(("app: native create direct with genuine-cx ladder",
                    b"genuine-cx+connectors" in app and b"_native_drive" not in app))
     checks.append(("app: turn-complete record detection + drain resume",
@@ -470,9 +473,9 @@ def build_checks(modules, entries):
                    and b"_win_direct" in agent_m
                    and b"inline code execution" not in agent_m
                    and b"inline code execution" not in app))
-    checks.append(("6.12.0: retry dedup, cursor align, notify inbox, guide file",
+    checks.append(("6.12.0: retry dedup, cursor align, notify inbox, bg runs",
                    b"_native_retry_dedup" in app and b"notify_drain" in app
-                   and b"_write_session_guide" in app and b"_bg_run" in app
+                   and b"_bg_run" in app
                    and b"seen_msg_ids" in app
                    and b"pollNotifyInbox" in app_js and b"splitPreamble" in app_js))
     checks.append(("6.12.2: agent turns refuse video/stale file parts before the wire",

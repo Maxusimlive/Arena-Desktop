@@ -1,3 +1,16 @@
+## Arena Desktop v6.11.0
+
+Built from your connector notes: read the services' own API documentation and
+give every connector everything its API allows; make the agent's connector
+priority follow what actually works from this network; and stop letting a
+connector that this network cannot reach keep failing in silence.
+
+### New in 6.11.0
+
+- **Connectors now carry their services' full public API — 100 tools instead of 39.** Kaggle can finally *run* notebooks: `push_kernel` uploads metadata plus the code files from your Workspace the way the official CLI's `kernels push` does, and `kernel_status` / `kernel_output` follow the run; plus kernel and model lists and dataset-version uploads. GitHub gained file read/write, commits, issue comments and state, pull creation and merge, workflow list and dispatch, releases. Google Drive gained text upload, content replace, delete, copy, move, folders, sharing/permissions and comments. Gmail gained labels, label changes, trash, threads, drafts and attachment download into the Workspace. Telegram gained photo/document sends, edit, delete, forward, chat action, chat info and file download. Slack gained threads, threaded replies, reactions, members, search and file upload. Discord gained guilds, channels, message edit/delete and reactions. Notion gained database list/query, page property updates, block list/delete and comments. Every tool ships with a JSON input schema, and unknown tool names still fail loudly.
+- **A connector this network cannot reach turns itself off and says why.** Region/auth refusals (401/403/407/451, "unavailable in your country", resets) are counted per connector; the third in a row switches the connector OFF, and the failing call returns a notice: not broken — *this network* cannot reach it, re-enable when the network changes. The agent's connector status note lists every unreachable connector and tells it to prefer the enabled local connectors and built-in functions instead of retrying the wall. A successful call resets the counter; half an hour of silence gives a connector one more try.
+- **The agent's connector priority now follows health.** The same status note that lists enabled/disabled connectors now carries the unreachable ones, so a model that used to reach for an Arena-side connector that silently fails from your region is told, up front, which connectors answer here and which do not.
+
 ## Arena Desktop v6.10.0
 
 Built from your stop-button report and the gateway that dies quietly.

@@ -106,7 +106,7 @@ def build_checks(modules, entries):
     app = modules["arena.web.app"]
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.10.0", b"6.10.0" in app))
+    checks.append(("app: APP_VERSION 6.11.0", b"6.11.0" in app))
     checks.append(("app: native create direct with genuine-cx ladder",
                    b"genuine-cx+connectors" in app and b"_native_drive" not in app))
     checks.append(("app: turn-complete record detection + drain resume",
@@ -459,6 +459,17 @@ def build_checks(modules, entries):
                    b"bootGate" not in index and b"bootSteps" not in index
                    and b"runBootGate" not in app_js and b"BOOT_STEPS" not in app_js
                    and b"/api/readiness" not in app and b".boot-gate" not in style))
+    dcm = modules.get("arena.desktop_connectors", b"")
+    checks.append(("6.11.0: connectors expose their services' full public APIs",
+                   b"push_kernel" in dcm and b"kernel_status" in dcm
+                   and b"_ext_kaggle" in dcm and b"_ext_github" in dcm
+                   and b"_ext_google_drive" in dcm and b"_ext_gmail" in dcm
+                   and b"_ext_telegram" in dcm and b"_ext_slack" in dcm
+                   and b"_ext_discord" in dcm and b"_ext_notion" in dcm
+                   and b"_http_multipart" in dcm))
+    checks.append(("6.11.0: a connector this network cannot reach turns itself off",
+                   b"_health_fail" in dcm and b"health_note" in dcm
+                   and b"turned itself OFF" in dcm and b"_REGION_MARKERS" in dcm))
     # ---- v6.10.0: a stopped turn stays stopped; a dead gateway speaks up ----
     checks.append(("6.10.0: stopping a turn survives the next send",
                    b"_chat_stop_rotate" in app and b"_global_stop_rotate" in app

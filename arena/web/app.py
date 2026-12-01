@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.6"
+APP_VERSION = "6.12.7"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -9287,41 +9287,13 @@ def api_uploads():
                                         len(data), image_meta, minted)
         if deduped:
             payload["deduped"] = True
-        signed, signed_error, signed_status = (None, None, None)
-        read_url = str(minted.get("readUrl") or "") if isinstance(minted, dict) else ""
-        read_probe = _plain_read_probe(read_url) if read_url else 0
-        if read_url and read_probe == 200:
-            # v6.12.6: the mint hands back a signed read URL, and it is the
-            # only observed read path that actually answers 200 - a cookie
-            # GET of the CAS path is 403 even for the owning session.  The
-            # file part rides the signed URL so the runtime can open it.
-            LOG.info("agent upload: part url = mint readUrl (probe HTTP %s)",
-                     read_probe)
-            payload["url"] = read_url
-            payload["casPath"] = payload.get("casPath") or ""
-            probe = 200
-        else:
-            probe = _cas_read_probe(client, payload["url"])
-            LOG.info("agent upload: CAS read probe HTTP %s for %s "
-                     "(readUrl probe HTTP %s)", probe, payload["url"][:80],
-                     read_probe)
-        if probe != 200 and minted.get("key"):
-            # The object is not readable yet: finish the upload the way the
-            # evaluation flow does (get-signed-url registers the blob) and
-            # fall back to the signed read URL if the CAS path stays dark.
-            signed, signed_error, signed_status = _arena_post_json(
-                contracts.PATHS["storage_signed_url"], {"key": minted["key"]},
-                timeout=60)
-            LOG.info("agent upload finalize(get-signed-url): %s (HTTP %s)",
-                     "ok" if isinstance(signed, dict) and signed.get("url")
-                     else f"failed: {signed_error}", signed_status)
-        if probe != 200 and isinstance(signed, dict) and signed.get("url"):
-            # The CAS path is still not readable (registry lag or a changed
-            # layout): hand the runtime the signed read URL instead of a
-            # part that would die inside the turn.
-            payload["url"] = signed["url"]
-            payload["casProbe"] = probe
-            LOG.info("agent upload: falling back to the signed read URL")
+        # v6.12.7: no finalize call and no signed-URL riding - the website's
+        # agent path does neither.  The mint key travels to the composer and
+        # back inside the attachment, and build_append_body binds it into
+        # message.metadata.uploads; that binding is what makes the runtime
+        # resolve the file part.
+        LOG.info("agent upload: PUT complete; key present=%s",
+                 bool(minted.get("key")))
         return succeed(payload, arena_status=arena_status,
                        storage_status=storage_status)
     minted, error, arena_status = _arena_post_json(
@@ -9353,9 +9325,13 @@ def _log_file_parts(payload, where: str) -> None:
     try:
         parts = ((payload or {}).get("payload") or {}).get("message", {}).get("parts") or []
         fp = [pp for pp in parts if isinstance(pp, dict) and pp.get("type") == "file"]
-        if fp:
-            LOG.info("native append file parts (%s): %s", where,
-                     json.dumps(fp, ensure_ascii=False)[:900])
+        mu = (((payload or {}).get("payload") or {}).get("message", {})
+              .get("metadata", {}).get("uploads") or [])
+        if fp or mu:
+            LOG.info("native append file parts (%s): %s | metadata.uploads "
+                     "count=%d keys_present=%s", where,
+                     json.dumps(fp, ensure_ascii=False)[:600], len(mu),
+                     all(isinstance(u, dict) and u.get("key") for u in mu))
     except Exception:
         LOG.exception("file part logging failed")
 
@@ -9379,14 +9355,9 @@ def _agent_upload_payload(filename, media_type, digest, size, image_meta, minted
         # /api/chat/workspace/cas/user/<digest> shape was a guess that the
         # agent runtime cannot resolve - every file part built from it died
         # inside the turn.
-        key = str(minted.get("key") or "")
-        if key.startswith("cas/"):
-            payload["url"] = "/api/chat/workspace/" + key
-        elif key.startswith("user/"):
-            payload["url"] = "/api/chat/workspace/cas/" + key
-        elif key:
-            payload["url"] = f"/api/chat/workspace/cas/user/{key}"
-        payload["casPath"] = payload["url"]
+        # v6.12.7: the part url is always the hash path; the mint key rides
+        # alongside as its own field and lands in metadata.uploads.
+        payload["url"] = f"/api/chat/workspace/cas/user/{digest}"
     if isinstance(minted, dict):
         for key, val in minted.items():
             if key in ("uploadUrl",) or key in payload:
@@ -9411,46 +9382,6 @@ def _is_arena_cas_url(url: str) -> bool:
     if u.startswith(origin + "/"):
         u = u[len(origin):]
     return u.startswith("/api/chat/workspace/cas/") or u.startswith("https://")
-
-
-def _plain_read_probe(url: str, timeout: float = 30) -> int:
-    """HTTP status of an unauthenticated GET (a signed read URL, v6.12.6)."""
-    try:
-        resp = requests.get(url, stream=True, timeout=timeout)
-    except requests.RequestException:
-        return 0
-    try:
-        return resp.status_code
-    finally:
-        try:
-            resp.close()
-        except Exception:
-            pass
-
-
-def _cas_read_probe(client, url: str, timeout: float = 30) -> int:
-    """HTTP status of reading one CAS object back with the user's session.
-
-    200 means the blob is registered and the agent runtime will be able to
-    open the file part; anything else means the upload was never finalized
-    on Arena's side (v6.12.4).
-    """
-    u = (url or "").strip()
-    origin = contracts.ORIGIN.rstrip("/")
-    if not u.startswith(origin + "/"):
-        u = origin + u
-    try:
-        resp = client.session.get(u, stream=True, timeout=timeout)
-    except requests.RequestException:
-        return 0
-    try:
-        status = resp.status_code
-    finally:
-        try:
-            resp.close()
-        except Exception:
-            pass
-    return status
 
 
 def _request_attachments(data: dict, native_agent_files: bool):
@@ -9486,10 +9417,8 @@ def _request_attachments(data: dict, native_agent_files: bool):
                               "could not read it and the turn would die. Remove the file "
                               "and attach it again.")
             entry = {"filename": name, "mediaType": media, "url": url, "size": size}
-            for key in ("hash", "metadata", "validated",
-                        "uploadMetadata", "fileMetadata"):
-                if item.get(key) is not None:
-                    entry[key] = item[key]
+            if isinstance(item.get("key"), str) and item["key"]:
+                entry["key"] = item["key"]  # v6.12.7: metadata.uploads binding
             out.append(entry)
         else:
             out.append({"name": name, "contentType": media, "url": url, "size": size})

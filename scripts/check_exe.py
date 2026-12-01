@@ -104,9 +104,10 @@ def build_checks(modules, entries):
                    and b"createPairwiseFeedback" in engine))
 
     app = modules["arena.web.app"]
+    na = modules.get("arena.native_agent", b"")
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.12.6", b"6.12.6" in app))
+    checks.append(("app: APP_VERSION 6.12.7", b"6.12.7" in app))
     checks.append(("app: native create direct with genuine-cx ladder",
                    b"genuine-cx+connectors" in app and b"_native_drive" not in app))
     checks.append(("app: turn-complete record detection + drain resume",
@@ -477,18 +478,18 @@ def build_checks(modules, entries):
     checks.append(("6.12.2: agent turns refuse video/stale file parts before the wire",
                    b"_is_arena_cas_url" in app and b"AGENT_MIME_OK" in app_js
                    and b"stale or local" in app_js))
-    checks.append(("6.12.6: file part rides the mint readUrl when readable",
-                   b"part url = mint readUrl" in app and b"_plain_read_probe" in app))
-    checks.append(("6.12.5: CAS read path from mint key + local CAS proxy route",
+    checks.append(("6.12.7: metadata.uploads binds the mint key into the append",
+                   b"manifestNodeId" in na and b"metadata.uploads" in app
+                   and b"item.result.key" in app_js))
+    checks.append(("6.12.5: local CAS proxy route serves transcript thumbs",
                    b"/api/chat/workspace/cas/<path:tail>" in app
-                   and b"api_cas_proxy" in app and b"CAS read probe" in app))
-    checks.append(("6.12.4: agent uploads finalize via get-signed-url + CAS probe",
-                   b"_cas_read_probe" in app and b"storage_signed_url" in app
-                   and b"CAS read probe" in app))
-    checks.append(("6.12.3: file parts carry upload metadata; dead file turns retry text-only",
+                   and b"api_cas_proxy" in app))
+    checks.append(("6.12.4: evaluation uploads keep the signed-url finalize",
+                   b"_storage_put" in app and b"storage_signed_url" in app))
+    checks.append(("6.12.3: dead file turns retry text-only; composer carries mint key",
                    b"_agent_upload_payload" in app and b"_log_file_parts" in app
                    and b"retrying once with text only" in app
-                   and b"uploadMetadata" in app_js))
+                   and b"item.result.key" in app_js))
     checks.append(("6.12.1: arena error turns auto-retry once; no composer-paste delivery",
                    b"auto-retry" in app and b"pending_error_event" in app
                    and b"_NATIVE_AGENT_FILL_JS" not in app

@@ -97,11 +97,11 @@ def test_agent_upload_is_content_addressed(uploads):
     assert resp.status_code == 200, resp.get_json()
     digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
     out = resp.get_json()
-    # v6.12.4: the mint's object key wins over the local digest in the CAS path
-    assert out["url"] == "/api/chat/workspace/cas/user/k-a"
+    # v6.12.7: the part url is the hash path; the mint key rides alongside
+    assert out["url"] == f"/api/chat/workspace/cas/user/{digest}"
+    assert out["key"] == "k-a"
     assert out["hash"] == digest
     assert out["mediaType"] == "text/markdown" and out["filename"] == "notes.md"
-    assert ("cas-probe", "https://arena.ai/api/chat/workspace/cas/user/k-a") in calls["arena"]
     _, body = calls["arena"][0]
     assert body == {"hash": digest, "contentType": "text/markdown", "size": len(data)}
     assert len(digest) == 43
@@ -273,103 +273,6 @@ def test_agent_turn_rejects_non_cas_upload_links():
     assert err is None and ok
 
 
-def test_agent_upload_finalizes_with_signed_url(monkeypatch):
-    """The agent upload must call get-signed-url after the PUT (v6.12.4)."""
-    import arena.web.app as wa
-    calls = []
-
-    def fake_post_json(path, payload, timeout=30):
-        calls.append((path, payload))
-        if path == wa.contracts.PATHS["storage_agent_upload_url"]:
-            return {"key": "user/abc", "readUrl": "https://r/read",
-                    "uploadUrl": "https://r/put"}, None, 200
-        return {"url": "https://r/signed"}, None, 200
-
-    class _Resp:
-        status_code = 403  # CAS dark until the finalize call registers it
-        def close(self): pass
-
-    class _Sess:
-        def get(self, url, stream=True, timeout=30):
-            calls.append(("probe", url))
-            return _Resp()
-
-    class _Client:
-        session = _Sess()
-
-    monkeypatch.setattr(wa, "_arena_post_json", fake_post_json)
-    monkeypatch.setattr(wa, "_storage_put", lambda *a, **k: None)
-    monkeypatch.setattr(wa, "_signed_in_somewhere", lambda client: True)
-    monkeypatch.setattr(wa, "get_client", lambda: _Client())
-    monkeypatch.setattr(wa, "_plain_read_probe", lambda url: 0)
-    png = _png_bytes()
-    client = wa.app.test_client()
-    resp = client.post("/api/uploads", data={
-        "file": (io.BytesIO(png), "photo.png"), "kind": "agent"},
-        content_type="multipart/form-data")
-    assert resp.status_code == 200, resp.get_data(as_text=True)
-    paths = [c[0] for c in calls if isinstance(c[0], str)]
-    assert wa.contracts.PATHS["storage_signed_url"] in paths
-    assert any(c[0] == "probe" for c in calls)
-    body = resp.get_json()
-    # CAS stayed dark: the part rides the signed read URL instead
-    assert body["url"] == "https://r/signed"
-
-
-def test_agent_upload_prefers_mint_read_url(monkeypatch):
-    """v6.12.6: a readable signed readUrl becomes the file part url."""
-    wa, calls = _fake_upload_env(monkeypatch, "cas/users/u1/obj9")
-    # re-stub the mint to include a readUrl and make its plain probe answer
-    seen = {}
-
-    def fake_post_json(path, body, timeout=60):
-        seen[path] = body
-        if path.endswith("generate-agent-upload-url"):
-            return {"uploadUrl": "https://storage.example/put",
-                    "key": "cas/users/u1/obj9",
-                    "readUrl": "https://storage.example/read/signed"}, None, 200
-        return {"url": "https://storage.example/signed/x"}, None, 200
-
-    monkeypatch.setattr(wa, "_arena_post_json", fake_post_json)
-    monkeypatch.setattr(wa, "_plain_read_probe", lambda url: 200)
-    client = wa.app.test_client()
-    resp = client.post("/api/uploads", data={
-        "file": (io.BytesIO(_png_bytes()), "p.png"), "kind": "agent"},
-        content_type="multipart/form-data")
-    assert resp.status_code == 200, resp.get_data(as_text=True)
-    body = resp.get_json()
-    assert body["url"] == "https://storage.example/read/signed"
-    assert body["casPath"] == "/api/chat/workspace/cas/users/u1/obj9"
-    # readable readUrl: neither the CAS probe nor the finalize call happens
-    assert not any(c[0] == "probe" for c in calls)
-    assert not any(p.endswith("get-signed-url") for p in seen)
-
-
-def test_agent_file_part_carries_upload_metadata():
-    """v6.12.3: Arena rejects file parts without validated upload metadata."""
-    from arena import native_agent
-    msg = native_agent.user_message("look", files=[{
-        "url": "/api/chat/workspace/cas/user/abc", "mediaType": "image/png",
-        "filename": "a.png", "size": 12, "hash": "abc",
-        "metadata": {"validated": True}, "validated": True}])
-    part = msg["parts"][0]
-    assert part["type"] == "file"
-    assert part["size"] == 12 and part["hash"] == "abc"
-    assert part["metadata"] == {"validated": True} and part["validated"] is True
-
-
-def test_agent_upload_payload_passes_mint_extras():
-    import arena.web.app as wa
-    payload = wa._agent_upload_payload("a.png", "image/png", "abc", 12, None,
-                                       {"uploadUrl": "https://x/put",
-                                        "metadata": {"validated": True},
-                                        "weird": {"a": 1}})
-    assert payload["url"] == "/api/chat/workspace/cas/user/abc"
-    assert payload["metadata"] == {"validated": True}
-    assert payload["weird"] == {"a": 1}
-    assert "uploadUrl" not in payload
-
-
 def _fake_upload_env(monkeypatch, mint_key, probe_status=200, signed=True):
     import arena.web.app as wa
     calls = []
@@ -377,7 +280,8 @@ def _fake_upload_env(monkeypatch, mint_key, probe_status=200, signed=True):
     def fake_post_json(path, body, timeout=60):
         calls.append((path, body))
         if path.endswith("generate-agent-upload-url"):
-            return {"uploadUrl": "https://storage.example/put", "key": mint_key}, None, 200
+            return {"uploadUrl": "https://storage.example/put",
+                    "key": mint_key}, None, 200
         return ({"url": "https://storage.example/signed/x"} if signed else {}), \
             (None if signed else "nope"), 200
 
@@ -400,32 +304,36 @@ def _fake_upload_env(monkeypatch, mint_key, probe_status=200, signed=True):
     return wa, calls
 
 
-def test_agent_upload_uses_mint_key_as_read_path(monkeypatch):
-    """v6.12.5: the mint key IS the CAS read path below /api/chat/workspace/."""
+def test_agent_upload_returns_hash_path_and_mint_key(monkeypatch):
+    """v6.12.7: part url is the hash path; the mint key rides alongside."""
+    import base64 as b64
+    import hashlib
     wa, calls = _fake_upload_env(monkeypatch, "cas/users/u1/obj9")
+    png = _png_bytes()
+    digest = b64.urlsafe_b64encode(hashlib.sha256(png).digest()).decode().rstrip("=")
     client = wa.app.test_client()
     resp = client.post("/api/uploads", data={
-        "file": (io.BytesIO(_png_bytes()), "p.png"), "kind": "agent"},
+        "file": (io.BytesIO(png), "p.png"), "kind": "agent"},
         content_type="multipart/form-data")
     assert resp.status_code == 200, resp.get_data(as_text=True)
     body = resp.get_json()
-    assert body["url"] == "/api/chat/workspace/cas/users/u1/obj9"
-    assert ("probe", "https://arena.ai/api/chat/workspace/cas/users/u1/obj9") in calls
-    # readable on the first probe: no finalize call needed
-    assert not any(p.endswith("get-signed-url") for p, _ in calls if isinstance(p, str))
+    assert body["url"] == f"/api/chat/workspace/cas/user/{digest}"
+    assert body["key"] == "cas/users/u1/obj9"
+    # no finalize call, no probes: the website's agent path does neither
+    paths = [c[0] for c in calls if isinstance(c[0], str)]
+    assert not any(x.endswith("get-signed-url") for x in paths)
+    assert not any(c[0] == "probe" for c in calls)
 
 
-def test_agent_upload_falls_back_to_signed_url_when_cas_dark(monkeypatch):
-    wa, calls = _fake_upload_env(monkeypatch, "cas/users/u1/obj9", probe_status=403)
-    client = wa.app.test_client()
-    resp = client.post("/api/uploads", data={
-        "file": (io.BytesIO(_png_bytes()), "p.png"), "kind": "agent"},
-        content_type="multipart/form-data")
-    assert resp.status_code == 200, resp.get_data(as_text=True)
-    body = resp.get_json()
-    assert body["url"] == "https://storage.example/signed/x"
-    assert body["casProbe"] == 403
-    assert any(p.endswith("get-signed-url") for p, _ in calls if isinstance(p, str))
+def test_request_attachments_keeps_mint_key():
+    """The key must survive the sanitizer into the turn attachments."""
+    import arena.web.app as wa
+    out, err = wa._request_attachments({"attachments": [
+        {"name": "img.png", "mediaType": "image/png", "size": 5,
+         "url": "/api/chat/workspace/cas/user/xyz", "key": "cas/users/u1/obj9"}
+    ]}, True)
+    assert err is None and out[0]["key"] == "cas/users/u1/obj9"
+
 
 
 def test_cas_proxy_route_serves_objects(monkeypatch):

@@ -9294,13 +9294,9 @@ You can start with a more structured option: one script, short captions, and a c
       url: item.result.url,
       size: item.result.size ?? item.size,
       previewUrl: item.previewUrl || null,
-      // v6.12.3: whatever Arena's upload mint returned as validated metadata
-      // must travel back into the file part verbatim.
-      hash: item.result.hash || null,
-      metadata: item.result.metadata || null,
-      validated: item.result.validated ?? null,
-      uploadMetadata: item.result.uploadMetadata || null,
-      fileMetadata: item.result.fileMetadata || null
+      // v6.12.7: the mint key binds the upload in message.metadata.uploads;
+      // without it Arena's runtime cannot resolve the file part.
+      key: item.result.key || null
     }));
   }
   function normalizeUserAttachments(raw) {
@@ -9311,6 +9307,7 @@ You can start with a more structured option: one script, short captions, and a c
       mediaType: String(item.mediaType || item.contentType || ''),
       url: typeof item.url === 'string' ? item.url : '',
       size: Number(item.size) || 0,
+      key: typeof item.key === 'string' ? item.key : null,
       previewUrl: null
     }));
   }

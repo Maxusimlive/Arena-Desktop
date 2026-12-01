@@ -1,3 +1,12 @@
+## Arena Desktop v6.12.7
+
+### Fixed in 6.12.7 (the upload binding the agent runtime actually needs)
+
+- **The append body now carries `message.metadata.uploads`** - `{"manifestNodeId": null, "uploads": [{"key": <mint key verbatim>, "filename", "mediaType"}]}` - exactly as arena.ai's current composer builds it (reverse-engineered from the live frontend JS). Without that binding the runtime cannot resolve a file part and kills the turn with zero content; every earlier shape died for this reason.
+- **The file part is bare again**: `{"type","url","mediaType","filename"}` with `url = /api/chat/workspace/cas/user/<sha256>`; `size`/`hash`/metadata extras and the readUrl/CAS-path experiments are gone. Non-image files get an uploads entry but no file part, like the website.
+- The mint key survives the whole chain: `/api/uploads` result -> composer attachment -> turn attachments -> sanitizer -> `user_message()`; `build_append_body` copies `message.metadata` into the wire payload. The get-signed-url finalize and the read probes are removed from the agent path (the website's agent flow calls neither); the evaluation flow keeps its signed-url finalize.
+- Diagnostics: the append log line now also reports `metadata.uploads count=N keys_present=True/False`.
+
 ## Arena Desktop v6.12.6
 
 ### Fixed in 6.12.6

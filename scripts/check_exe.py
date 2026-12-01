@@ -106,7 +106,7 @@ def build_checks(modules, entries):
     app = modules["arena.web.app"]
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.12.0", b"6.12.0" in app))
+    checks.append(("app: APP_VERSION 6.12.1", b"6.12.1" in app))
     checks.append(("app: native create direct with genuine-cx ladder",
                    b"genuine-cx+connectors" in app and b"_native_drive" not in app))
     checks.append(("app: turn-complete record detection + drain resume",
@@ -474,6 +474,11 @@ def build_checks(modules, entries):
                    and b"_write_session_guide" in app and b"_bg_run" in app
                    and b"seen_msg_ids" in app
                    and b"pollNotifyInbox" in app_js and b"splitPreamble" in app_js))
+    checks.append(("6.12.1: arena error turns auto-retry once; no composer-paste delivery",
+                   b"auto-retry" in app and b"pending_error_event" in app
+                   and b"_NATIVE_AGENT_FILL_JS" not in app
+                   and b"/api/agent/native" not in app
+                   and b"openNativeAgent" not in app_js))
     dcm = modules.get("arena.desktop_connectors", b"")
     checks.append(("6.11.0: connectors expose their services' full public APIs",
                    b"push_kernel" in dcm and b"kernel_status" in dcm
@@ -512,8 +517,9 @@ def build_checks(modules, entries):
     checks.append(("6.9.0: a rate-limited picture turn retries the uploading session",
                    b"retrying over HTTPS" in app
                    and b"google http retry %d failed: %s" in app))
-    checks.append(("6.9.0: a picture is handed to the window's own composer first",
-                   b"_google_window_compose" in app and b"attach_picture" in google_ai_m2
+    checks.append(("6.12.1: no window automation delivers messages (Google composer gone)",
+                   b"_google_window_compose" not in app
+                   and b"attach_picture" in google_ai_m2
                    and b"__arenaPicker" in google_ai_m2 and b"DataTransfer" in google_ai_m2
                    and b"AI_HOME_URL" in google_ai_m2))
     checks.append(("6.9.0: the agent's shell runs without a console box either",
@@ -563,16 +569,13 @@ def build_checks(modules, entries):
                    and b"__arenaLensSess" in google_ai_m and b"__arenaLensUp" in google_ai_m
                    and b"/v1/gsessionid" in google_ai_m and b"/v1/crupload" in google_ai_m
                    and b"credentials" in google_ai_m and b"_poll_js" in google_ai_m))
-    checks.append(("6.5.0 app: the window uploads the picture in its own session",
-                   b"_google_window_upload" in app
-                   and b"lens_session" in app and b"lens_post" in app
-                   and b"google image uploaded in the window" in app
-                   and b"Uploading the picture inside the Google window" in app))
+    checks.append(("6.12.1: the window no longer uploads or answers for Google",
+                   b"_google_window_upload" not in app
+                   and b"lens_session" in google_ai_m and b"lens_post" in google_ai_m))
     checks.append(("6.5.0 google_http: the expired-file card is never an answer",
                    b"IMAGE_REF_MARKERS" in google_m and b"image_ref_expired" in google_m
                    and b"belongs to another session" in google_m
-                   and b"image_ref_expired" in app and b"image_access" in app
-                   and b"cannot read the uploaded picture" in app))
+                   and b"window_sent" not in app))
     checks.append(("6.5.0 orchestrator: the senior Google path reads the stored cookie",
                    b"_google_current_cookie" in orchestrator_m
                    and b"_google_cookies_for_http" not in orchestrator_m))

@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.0"
+APP_VERSION = "6.12.1"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -1057,7 +1057,7 @@ def _native_retry_dedup(history: list, message: str) -> list:
             and (last.get("text") or "").strip() == stripped:
         return history[:-1]
     if (isinstance(last, dict) and last.get("role") == "assistant"
-            and last.get("error") and not (last.get("text") or "").strip()
+            and not (last.get("text") or "").strip()
             and not last.get("tools") and len(history) >= 2):
         prev = history[-2]
         if (isinstance(prev, dict) and prev.get("role") == "user"
@@ -6903,6 +6903,9 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
     # chunks may be ended by a turn-complete / settled stream.
     turn_started = False
     turn_content_seen = False
+    arena_error_seen = False
+    pending_error_event = None
+    auto_retried = False
     last_activity = time.monotonic()
     deadline = time.monotonic() + 1800
     cycles = 0
@@ -7199,6 +7202,47 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                         # started yet, so this cannot be its end.
                         LOG.info("native stream: ignoring stale turn-complete before new-turn content")
                         continue
+                    if (arena_error_seen and not auto_retried and not pending_hitl
+                            and not result["text"] and not result["tools"]):
+                        # Arena refused the turn at the start with zero content
+                        # (its generic "Something went wrong"): transient more
+                        # often than not, so retry exactly once inside this same
+                        # generation. The transcript stays clean - a retry
+                        # replaces the failed attempt, and the held-back error
+                        # card is dropped.
+                        auto_retried = True
+                        pending_error_event = None
+                        arena_error_seen = False
+                        LOG.info("native stream: arena error with no content - one auto-retry")
+                        yield _sse({"type": "agent",
+                                    "stage": "Arena refused the turn - retrying once…"})
+                        time.sleep(3)
+                        fresh = _native_refresh_cursor(session_id)
+                        if fresh:
+                            last_event_id = _native_cursor_max(last_event_id, fresh)
+                        pre2 = {}
+                        if _engine_on():
+                            try:
+                                pre2 = ENGINE.native_preflight(
+                                    native_agent.RECAPTCHA_V3_ACTION) or {}
+                            except Exception:
+                                LOG.exception("native auto-retry preflight failed")
+                        payload2 = native_agent.build_append_body(
+                            message, trigger_address, timezone, connectors,
+                            cx=pre2.get("cx"), files=files)
+                        _, st2 = _native_append(client, trigger_address, pat, payload2,
+                                                part_id=native_agent.new_uuid())
+                        LOG.info("native auto-retry append: HTTP %s", st2)
+                        if st2 == 200:
+                            turn_started = False
+                            turn_content_seen = False
+                            saw_record = False
+                            cycles = 0
+                            stream_failures = 0
+                            last_activity = time.monotonic()
+                            deadline = time.monotonic() + 1800
+                            publish_native()
+                            continue
                     LOG.info("native stream: turn-complete record received")
                     if pending_hitl:
                         hitl_pause["now"] = True
@@ -7213,6 +7257,14 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                 if native_agent.is_control(chunk):
                     continue
                 for event in native_agent.map_chunk(chunk, tool_names, tool_inputs):
+                    if event["type"] == "error":
+                        # Held back until the turn truly ends: Arena's generic
+                        # "Something went wrong" usually survives one retry,
+                        # and an error card that later turns out wrong is worse
+                        # than a three-second pause.
+                        arena_error_seen = True
+                        pending_error_event = event
+                        continue
                     if event["type"] == "text":
                         result["text"] += event["text"]
                     elif event["type"] == "reasoning":
@@ -7341,6 +7393,14 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
             yield fail("The agent has not started responding in this session — the previous turn may still be "
                        "running on Arena. The session is saved; try again a little later.")
             break
+    if pending_error_event is not None and not result["text"] and not result["tools"]:
+        # The held-back Arena error is the turn's only outcome: surface it now
+        # and mark the result so the saved reply carries it (a manual retry
+        # then replaces this failed attempt instead of stacking).
+        result["error"] = str(pending_error_event.get("message")
+                              or pending_error_event.get("error") or "Agent error")
+        yield _sse(pending_error_event)
+        pending_error_event = None
     if not turn_done and not _stopped() and result["error"] is None and cycles >= 24:
         yield fail("The agent did not finish the turn in time. The session is saved — "
                    "the next message will pick it up.")
@@ -9926,85 +9986,6 @@ def _google_download_image(item, limit: int = None):
     return blob, str(item.get("contentType") or "")
 
 
-def _google_window_upload(engine, pictures, hl: str = "ru"):
-    """Upload the first picture through the Google window's own session.
-
-    A blob uploaded over plain HTTPS is owned by the saved cookie jar; when
-    the *window* answers the turn, that blob is invisible to it and Google
-    says the file expired (field log of 2026-11-30 11:52). Doing both Lens
-    calls from inside the page keeps upload and question in one session.
-    Returns the image reference, or None when the window could not do it.
-    """
-    try:
-        blob, declared = _google_download_image(pictures[0])
-        mime = google_http.image_mime(blob, declared)
-        if not mime:
-            LOG.info("google window upload skipped: not a picture")
-            return None
-        session = engine.lens_session()
-        routing = session.get("routing") or {}
-        meta = google_http.build_upload_meta(routing, mime, hl=hl)
-        body = google_http.build_crupload_request(routing, blob, mime, hl=hl, meta=meta)
-        reply = engine.lens_post(body, session.get("id") or "")
-        parsed = google_http.parse_crupload_response(reply.get("body") or "")
-        query_session = parsed.get("gsessionid") or session.get("gws") or ""
-        if not query_session:
-            LOG.info("google window upload: no session in the reply")
-            return None
-        ref = {"vsrid": google_http.vsrid_from_meta(meta), "gsessionid": query_session,
-               "mime": mime, "bytes": len(blob), "via": "window"}
-        LOG.info("google image uploaded in the window: %s bytes %s vsrid=%s…",
-                 ref["bytes"], ref["mime"], ref["vsrid"][:16])
-        return ref
-    except Exception as exc:
-        LOG.info("google window upload failed: %s: %s", type(exc).__name__, exc)
-        return None
-
-
-def _google_window_compose(engine, pictures, prompt: str, hl: str = "ru") -> bool:
-    """Ask *with* the picture through the window's own composer box.
-
-    A blob reference only means something to the session that uploaded it, and
-    every reference this app could build (jar upload, in-page Lens upload) was
-    quoted back by the window as "the uploaded file expired or you don't have
-    access to it". So do what a person does: put the file into the composer's
-    own file input and let Google's own JS upload and ask. One gesture, one
-    session, no reference to hand over. True when the question went that way.
-    """
-    try:
-        blob, declared = _google_download_image(pictures[0])
-    except Exception as exc:
-        LOG.info("google composer: the picture could not be read: %s: %s",
-                 type(exc).__name__, exc)
-        return False
-    mime = google_http.image_mime(blob, declared)
-    if not mime:
-        LOG.info("google composer: not a picture Google AI mode takes")
-        return False
-    payload = base64.b64encode(blob).decode("ascii")
-    if len(payload) > 8_000_000:
-        LOG.info("google composer: %s bytes is too big to hand to the page", len(blob))
-        return False
-    try:
-        host = str(getattr(engine, "host", "") or "")
-        if not host.endswith("google.com"):
-            engine.load(engine.ai_home_url(hl))
-            engine.wait_ready(20.0)
-        status = engine.attach_picture(payload, mime,
-                                       str(pictures[0].get("name") or "picture.png"))
-        if not str(status).startswith("attached"):
-            LOG.info("google composer: the page took no picture (%s)", status)
-            return False
-        # Google's own uploader needs a moment before the box will send.
-        time.sleep(2.5)
-        submitted = engine._submit_in_page(prompt)
-        LOG.info("google composer: picture attached, question submitted=%s", submitted)
-        return bool(submitted)
-    except Exception as exc:
-        LOG.info("google composer failed: %s: %s", type(exc).__name__, exc)
-        return False
-
-
 def _google_track_stream(chat_id, message, attachments=None):
     """One Google AI mode turn: drive the window, save what Google rendered."""
     existing = _load_chat(chat_id) or {}
@@ -10171,7 +10152,6 @@ def _google_track_stream(chat_id, message, attachments=None):
         # the page while the person signs in. It is never allowed to grind
         # silently for minutes on a question — that is what read as "Google
         # answers forever", with a hidden window chewing on it.
-        window_sent = False
         if not answer:
             engine = _google_engine()
             has_window = engine is not None and getattr(engine, "window", None) is not None
@@ -10186,151 +10166,17 @@ def _google_track_stream(chat_id, message, attachments=None):
                             "window": True})
                 has_window = False
             elif has_window and code == "throttled":
-                # Plain HTTP hit Google's JS interstitial, which a real WebView
-                # solves automatically! Load the search URL in the Google WebView
-                # and read the rendered AI Mode answer once it stabilizes.
-                yield _sse({"type": "agent", "stage": "Google AI mode (WebView)…"})
-                w_text = ""
-
-                expired_seen = False
-
-                def _poll_window():
-                    """Stream the window's answer until it stops growing."""
-                    nonlocal w_text, expired_seen
-                    t0 = time.time()
-                    deadline = t0 + 35.0
-                    last_seen = ""
-                    stable_since = 0.0
-                    poll_i = 0
-                    while time.time() < deadline:
-                        poll_i += 1
-                        time.sleep(1.0)
-                        cur = ""
-                        raw = None
-                        try:
-                            raw = engine._answer_text()
-                            if raw:
-                                cur = engine.clean_answer(raw, effective)
-                        except Exception as poll_exc:
-                            LOG.info("[google-fallback] poll #%d (%.1fs) eval error: %s",
-                                     poll_i, time.time() - t0, poll_exc)
-                            cur = ""
-                        if poll_i <= 5 or poll_i % 5 == 0 or (cur and cur != last_seen):
-                            LOG.info("[google-fallback] poll #%d (%.1fs) raw_type=%s raw_len=%d cur_len=%d preview=%r",
-                                     poll_i, time.time() - t0, type(raw).__name__,
-                                     len(raw) if isinstance(raw, str) else -1,
-                                     len(cur), cur[:80])
-                        if cur and google_http.image_ref_expired(cur):
-                            # "The uploaded file expired or you don't have access
-                            # to it" is Google's card for a blob this session
-                            # cannot read — never an answer, and never something
-                            # to stream into the bubble. Stop and upload again.
-                            LOG.info("[google-fallback] poll #%d (%.1fs): the window "
-                                     "quotes a picture it cannot read", poll_i, time.time() - t0)
-                            expired_seen = True
-                            w_text = ""
-                            break
-                        if cur and cur != last_seen:
-                            last_seen = cur
-                            stable_since = time.time()
-                            yield _sse({"type": "text", "text": cur, "model": "a"})
-                        elif cur and stable_since and (time.time() - stable_since) >= 2.0:
-                            w_text = cur
-                            LOG.info("[google-fallback] stabilized at poll #%d (%.1fs) len=%d",
-                                     poll_i, time.time() - t0, len(w_text))
-                            break
-                    if not w_text and last_seen and not expired_seen:
-                        w_text = last_seen
-                    LOG.info("[google-fallback] loop end: polls=%d elapsed=%.1fs w_text_len=%d expired=%s",
-                             poll_i, time.time() - t0, len(w_text), expired_seen)
-
-                try:
-                    composed = False
-                    if pictures:
-                        # Route 1: the page's own composer takes the file and
-                        # asks with it — upload and question in one session.
-                        yield _sse({"type": "agent", "model": "a",
-                                    "stage": "Handing the picture to Google's own box…"})
-                        composed = _google_window_compose(engine, pictures, effective, hl)
-                        if composed:
-                            LOG.info("[google-fallback] the composer took the picture")
-                            yield from _poll_window()
-                    if not composed and pictures:
-                        # Route 2: the Lens wire inside the page. A picture
-                        # uploaded over plain HTTPS belongs to the saved cookie
-                        # jar, not to this window's session; quoting it here is
-                        # what made Google answer "the uploaded file expired or
-                        # you don't have access to it".
-                        in_page = _google_window_upload(engine, pictures, hl)
-                        if in_page:
-                            image_ref = in_page
-                        else:
-                            image_ref = None
-                            yield _sse({"type": "notice", "model": "a",
-                                        "text": "The picture could not be uploaded inside the "
-                                                "Google window — the question goes as text only."})
-                    if composed:
-                        LOG.info("[google-fallback] composer answer: %s chars", len(w_text))
-                        if not w_text.strip():
-                            composed = False  # nothing came of it: try the wire
-                    if not composed:
-                        if pictures and str((image_ref or {}).get("via")) != "window":
-                            # The reference in hand belongs to the cookie jar,
-                            # which this window cannot read: make one here.
-                            in_page = _google_window_upload(engine, pictures, hl)
-                            if in_page:
-                                image_ref = in_page
-                            else:
-                                image_ref = None
-                        target_url = (google_http.image_query_url(effective, hl, image_ref)
-                                      if image_ref else engine.search_url(effective, hl))
-                        LOG.info("[google-fallback] start: url_len=%d window=%s ready=%s",
-                                 len(target_url), bool(engine.window),
-                                 getattr(engine, "_ready", None))
-                        engine.load(target_url)
-                        # Give WebView2 a moment to finish initial navigation
-                        # before evaluating JS (avoids the 6s eval timeout).
-                        time.sleep(3.5)
-                        yield from _poll_window()
-                    if expired_seen and pictures:
-                        # The page quoted a blob it cannot read: upload again in
-                        # this session and ask once more.
-                        expired_seen = False
-                        LOG.info("[google-fallback] the window quoted a dead picture; retrying in-page")
-                        yield _sse({"type": "agent",
-                                    "stage": "Uploading the picture inside the Google window…"})
-                        again = _google_window_upload(engine, pictures, hl)
-                        if again:
-                            image_ref = again
-                            w_text = ""
-                            engine.load(google_http.image_query_url(effective, hl, image_ref))
-                            time.sleep(3.5)
-                            yield from _poll_window()
-                except Exception as exc:
-                    LOG.exception("[google-fallback] crashed: %s", exc)
-                if expired_seen or (w_text.strip() and google_http.image_ref_expired(w_text)):
-                    # Never present Google's "the file expired" card as an answer.
-                    LOG.info("[google-fallback] the window still quotes a dead picture; not using it")
-                    http_error = google_http.GoogleHTTPError(
-                        "image_access",
-                        "Google answers that it cannot read the uploaded picture: the blob "
-                        "belongs to another session or has expired. Sign in to Google again "
-                        "inside the Google window (the session that reads the picture must be "
-                        "the one that uploads it), then send the picture once more.")
-                    w_text = ""
-                if w_text.strip():
-                    answer = w_text.strip()
-                    window_sent = True
-                else:
-                    engine.show()
-                    # The code the chat acts on is the one that is true *now*:
-                    # a dead picture reference is not "rate limited", and the
-                    # button it offers is a different one.
-                    code = getattr(http_error, "code", code) or code
-                    yield _sse({"type": "error", "code": code,
-                                "message": (http_error.message if http_error else "")
-                                           + " The Google window is open on that page.",
-                                "window": True})
+                # v6.12.1: no window automation for delivery, ever. The WebView
+                # only opens so a PERSON can clear Google's interstitial; the
+                # answer itself always arrives over plain HTTPS.
+                engine.load(google_http.image_query_url(effective, hl, image_ref)
+                            if image_ref else engine.search_url(effective, hl))
+                engine.show()
+                yield _sse({"type": "error", "code": code,
+                            "message": (http_error.message if http_error else "")
+                                       + " The Google window is open on that page: clear the "
+                                         "check there and send again. Answers only come over HTTPS.",
+                            "window": True})
                 has_window = False
             elif has_window and code == "human_check":
                 # Only a person can clear this: put the page in front of them
@@ -10361,8 +10207,7 @@ def _google_track_stream(chat_id, message, attachments=None):
                             "message": message_text})
         # The plan goes to the chat *now*: with the supervisor switch on the
         # executor can take minutes, and a silent card reads as a hung answer.
-        # Exactly once — the window may already have streamed its own text.
-        if answer and not window_sent:
+        if answer:
             yield _sse({"type": "text", "text": answer, "model": "a"})
 
         # Supervisor mode: the answer above is the plan, and an Arena Agent chat
@@ -12708,73 +12553,6 @@ def api_arena_connector_disconnect(slug):
 
 
 # ---------- Native Arena Agent ----------
-
-_NATIVE_AGENT_FILL_JS = r"""
-(function () {
-  var text = %s;
-  var tries = 0;
-  function setNative(el, v) {
-    var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype
-      : window.HTMLInputElement.prototype;
-    var desc = Object.getOwnPropertyDescriptor(proto, 'value');
-    if (desc && desc.set) desc.set.call(el, v); else el.value = v;
-    el.dispatchEvent(new InputEvent('input', {bubbles: true, data: v, inputType: 'insertText'}));
-    el.dispatchEvent(new Event('change', {bubbles: true}));
-  }
-  function attempt() {
-    tries += 1;
-    var el = document.querySelector('textarea:not([disabled])')
-      || document.querySelector('[contenteditable="true"]');
-    if (el) {
-      el.focus();
-      if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') setNative(el, text);
-      else {
-        document.execCommand('selectAll', false, null);
-        document.execCommand('insertText', false, text);
-      }
-      window.__apNativeFill = 'filled';
-      return;
-    }
-    if (tries < 40) setTimeout(attempt, 500); else window.__apNativeFill = 'not-found';
-  }
-  attempt();
-  return 'scheduled';
-})()
-"""
-
-
-@app.route("/api/agent/native", methods=["POST"])
-def api_agent_native():
-    """Open Arena's native Agent Mode in the Arena window and pre-fill the prompt.
-
-    The native agent runs on Arena's own runtime (separate from evaluations),
-    so nothing shows up as a Direct chat and no single model is exposed.
-    The local Agent loop remains available for folder tools.
-    """
-    client = get_client()
-    if not _signed_in_somewhere(client):
-        return jsonify({"error": "Not signed in. Press Sign in first.", "code": "auth"}), 401
-    data = request.get_json(silent=True) or {}
-    message = (data.get("message") or "").strip()
-    if not message:
-        return jsonify({"error": "Empty message"}), 400
-    fallback = f"{contracts.ORIGIN}/agent"
-    if not _engine_on():
-        return jsonify({"ok": False, "code": "engine_required", "fallback_url": fallback,
-                        "error": "Native Arena Agent opens in the desktop app's arena.ai window."}), 400
-    ENGINE.open_path("/agent")
-    ENGINE.show()
-
-    def _fill():
-        try:
-            if ENGINE.wait_ready(30):
-                ENGINE.run_script(_NATIVE_AGENT_FILL_JS % json.dumps(message, ensure_ascii=False))
-        except Exception:
-            LOG.exception("native agent prompt fill failed")
-
-    threading.Thread(target=_fill, daemon=True).start()
-    return jsonify({"ok": True, "url": fallback})
-
 
 # ---------- MCP connectors ----------
 

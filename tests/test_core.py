@@ -1472,30 +1472,6 @@ class _FakeNativeEngine:
         return "scheduled"
 
 
-def test_native_agent_requires_engine_and_message(web):
-    appmod, c, *_ = web
-    r = c.post("/api/agent/native", json={"message": "do it"})
-    assert r.status_code == 400
-    payload = r.get_json()
-    assert payload["code"] == "engine_required" and payload["fallback_url"].endswith("/agent")
-    r = c.post("/api/agent/native", json={"message": "  "})
-    assert r.status_code == 400
-
-
-def test_native_agent_opens_site_and_fills_prompt(web, monkeypatch):
-    import time as _time
-    appmod, c, *_ = web
-    engine = _FakeNativeEngine()
-    monkeypatch.setattr(appmod, "ENGINE", engine)
-    r = c.post("/api/agent/native", json={"message": "Сделай исследование рынка"})
-    assert r.status_code == 200 and r.get_json()["ok"] is True
-    assert engine.paths == ["/agent"] and engine.shown is True
-    deadline = _time.time() + 3
-    while _time.time() < deadline and not engine.scripts:
-        _time.sleep(0.05)
-    assert engine.scripts and "Сделай исследование рынка" in engine.scripts[0]
-
-
 def test_arena_chats_annotates_local_agent_mode(web, monkeypatch):
     appmod, c, *_ = web
     eval_id = "12345678-1234-1234-1234-123456789abc"
@@ -2982,6 +2958,34 @@ def test_background_process_notifies_chat_on_exit(web, tmp_path):
         _t.sleep(0.1)
     box = appmod.notify_items(chat)
     assert box and box[0]["kind"] == "process" and "finished-ok" in box[0]["text"]
+
+
+def test_legacy_composer_paste_route_is_gone(web):
+    """v6.12.1: nothing pastes messages into the arena.ai window any more."""
+    c = web[1]
+    assert c.post("/api/agent/native", json={"message": "hi"}).status_code == 404
+
+
+def test_retry_dedup_replaces_empty_reply(web):
+    appmod = web[0]
+    hist = [{"role": "user", "text": "do it"}, {"role": "assistant", "text": ""}]
+    assert appmod._native_retry_dedup(hist, "do it") == []
+
+
+def test_orchestrator_senior_google_is_https_only(web, monkeypatch):
+    """The senior-Google path must fail loudly instead of typing into a
+    WebView when HTTPS is throttled."""
+    appmod = web[0]
+    from arena import orchestrator_mcp, google_http
+
+    class _Boom(google_http.GoogleHTTP):
+        def __init__(self, *a, **k):
+            raise google_http.GoogleHTTPError("throttled", "slow down")
+
+    monkeypatch.setattr(google_http, "GoogleHTTP", _Boom)
+    monkeypatch.setattr(appmod, "_google_current_cookie", lambda: "x=1")
+    out = orchestrator_mcp._ask_senior_google("question")
+    assert out.startswith("[Orchestrator error: Google AI Mode is not available over HTTPS")
 
 
 def test_url_ampersands_survive_cmd_exe():
@@ -4664,79 +4668,6 @@ def _google_window_turn(web, monkeypatch, answers):
     return appmod, engine, response.get_data(as_text=True), google_http
 
 
-def test_google_window_fallback_uploads_the_picture_inside_the_window(web, monkeypatch):
-    """A picture the window answers about must be uploaded by the window.
-
-    Field evidence of 2026-11-30 11:52 (desktop-13.log + image-78.png): the
-    upload ran over plain HTTPS with the saved cookie jar, the turn was then
-    throttled and answered by the Google *window* — another session — and
-    Google replied "The uploaded file expired or you don't have access to it".
-    Both Lens calls now happen inside the page, and the question quotes that
-    page's own session.
-    """
-    _appmod, engine, body, google_http = _google_window_turn(
-        web, monkeypatch, ["Да, я вижу это же изображение."])
-    assert "вижу это же изображение" in body
-    # One in-page session, one in-page upload carrying the real bytes.
-    assert engine.sessions == 1 and len(engine.posts) == 1
-    posted, session_id = engine.posts[0]
-    assert session_id == "WIN-UPLOAD-1"
-    assert google_http._pb_read(posted, 1, 3, 1, 1) == GOOGLE_PNG
-    # The window was sent to the image turn of *its own* session, not the jar's.
-    assert len(engine.loaded) == 1
-    url = engine.loaded[0]
-    assert "vit=img" in url and "gsessionid=WIN-QUERY-1" in url
-    assert "JAR-VSRID" not in url and "JAR-SESSION" not in url
-    assert EXPIRED_CARD not in body
-
-
-def test_google_window_uploads_again_when_the_page_quotes_a_dead_picture(web, monkeypatch):
-    """The expired-file card is a signal to re-upload, never an answer."""
-    _appmod, engine, body, _gh = _google_window_turn(
-        web, monkeypatch, [EXPIRED_CARD, "Теперь вижу: на фото кот."])
-    assert "на фото кот" in body
-    assert EXPIRED_CARD not in body and "expired" not in body
-    assert engine.sessions == 2 and len(engine.posts) == 2
-    assert len(engine.loaded) == 2
-    assert "gsessionid=WIN-QUERY-2" in engine.loaded[1]
-
-
-def test_google_window_never_hands_back_the_expired_picture_card(web, monkeypatch):
-    """When even the window cannot read the blob, the turn says so — in its own words."""
-    _appmod, engine, body, _gh = _google_window_turn(web, monkeypatch, [EXPIRED_CARD])
-    assert "image_access" in body
-    assert "cannot read the uploaded picture" in body
-    # The card itself never reaches the bubble, and the window is left open so
-    # the person can sign in again in the session that must read the picture.
-    assert EXPIRED_CARD not in body
-    assert engine.shown == 1
-    assert engine.sessions == 2  # it tried once more before giving up
-
-
-def test_google_window_fallback_without_a_picture_still_loads_the_search_page(web, monkeypatch):
-    """No picture, no Lens calls: the window just renders the question."""
-    from arena import google_http
-    appmod, c, *_ = web
-    real_sleep = time.sleep
-    monkeypatch.setattr(appmod.time, "sleep", lambda seconds: real_sleep(0.05))
-    engine = FakeGoogleWindow(["Обычный ответ без картинки."])
-    monkeypatch.setattr(appmod, "GOOGLE_ENGINE", engine)
-
-    class NoUploadGoogle:
-        hl = "ru"
-
-        def ask(self, query, image=None):
-            raise google_http.GoogleHTTPError("throttled", "Google is showing its JS check.")
-
-    monkeypatch.setattr(appmod, "_google_http_client", lambda hl="", cookie="": NoUploadGoogle())
-    r = c.post("/api/chat", json={"message": "привет", "track": "google",
-                                  "chat_id": "cccccccc-dddd-4eee-8fff-cccccccccccc"})
-    body = r.get_data(as_text=True)
-    assert "Обычный ответ без картинки." in body
-    assert engine.sessions == 0 and engine.posts == []
-    assert "udm=50" in engine.loaded[0]
-
-
 def test_vote_probe_targets_the_chat_route_with_the_router_tree():
     """The action is dispatched against /c/<session>, like the website does.
 
@@ -5467,35 +5398,6 @@ class _ComposerEngine:
         raise AssertionError("the composer route must not touch the Lens wire")
 
 
-def test_a_picture_goes_through_the_windows_own_composer(web, monkeypatch):
-    """Google's "the uploaded file expired" card is what a reference from one
-    session looks like in another. Handing the file to the page's own input
-    keeps upload and question inside one gesture and one session."""
-    appmod, c, *_ = web
-    monkeypatch.setattr(appmod, "_google_download_image",
-                        lambda item: (b"\x89PNG\r\n\x1a\nfake", "image/png"))
-    monkeypatch.setattr(appmod.google_http, "image_mime", lambda blob, declared: "image/png")
-
-    engine = _ComposerEngine()
-    assert appmod._google_window_compose(engine, [{"name": "cat.png"}], "what is this?", "ru") is True
-    kinds = [call[0] for call in engine.calls]
-    assert "attach" in kinds and "submit" in kinds
-    assert "lens_session" not in kinds and "lens_post" not in kinds
-    assert dict(engine.calls[-1] and {}) is not None
-    assert engine.calls[-1] == ("submit", "what is this?")
-
-    # A page with no picture input falls back to the Lens wire instead.
-    stubborn = _ComposerEngine(attach="no-input")
-    assert appmod._google_window_compose(stubborn, [{"name": "cat.png"}], "q", "ru") is False
-    assert all(call[0] != "submit" for call in stubborn.calls)
-
-    # Off google.com the composer page is loaded first.
-    away = _ComposerEngine(host="accounts.google.com.signin")
-    away.host = "example.com"
-    assert appmod._google_window_compose(away, [{"name": "cat.png"}], "q", "ru") is True
-    assert away.calls[0][0] in ("home", "load") or "load" in [c0[0] for c0 in away.calls]
-
-
 def test_the_picture_button_never_opens_a_native_file_dialog():
     """Clicking Google's picture button clicks a hidden file input, which on
     Windows opens a modal picker this app cannot fill — so the click is
@@ -5508,16 +5410,6 @@ def test_the_picture_button_never_opens_a_native_file_dialog():
     assert "DataTransfer" in src and "dt.items.add(file)" in src
     assert "no-window" in src and "picker-timeout" in src
     assert "AI_HOME_URL" in src
-
-
-def test_a_rate_limited_picture_turn_prefers_the_composer_then_the_wire():
-    src = (Path(__file__).resolve().parent.parent / "arena" / "web" / "app.py").read_text(encoding="utf-8")
-    start = src.index("                    composed = False\n")
-    block = src[start:start + 2600]
-    assert "_google_window_compose(engine, pictures, effective, hl)" in block
-    order = block.index("_google_window_compose") < block.index("_google_window_upload")
-    assert order, "the composer must be tried before the Lens wire"
-    assert 'str((image_ref or {}).get("via")) != "window"' in block
 
 
 def test_a_stopped_turn_stays_stopped_after_the_next_send(web):

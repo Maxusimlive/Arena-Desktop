@@ -753,7 +753,6 @@
     setConnectorEnabled(name, enabled) { return this.request(`/api/connectors/${encodeURIComponent(name)}/enabled`, { method: 'POST', body: { enabled } }); },
     deleteConnector(name) { return this.request(`/api/connectors/${encodeURIComponent(name)}/delete`, { method: 'POST', body: {} }); },
     getArenaConnectors() { return this.request('/api/arena-connectors'); },
-    openNativeAgent(message) { return this.request('/api/agent/native', { method: 'POST', body: { message } }); },
     connectArenaConnector(slug) { return this.request(`/api/arena-connectors/${encodeURIComponent(slug)}/connect`, { method: 'POST', body: {} }); },
     pollArenaConnector(slug) { return this.request(`/api/arena-connectors/${encodeURIComponent(slug)}/connect/poll`); },
     disconnectArenaConnector(slug) { return this.request(`/api/arena-connectors/${encodeURIComponent(slug)}/disconnect`, { method: 'POST', body: {} }); },
@@ -1715,7 +1714,6 @@
       if (item) { item.auth_status = 'disconnected'; item.connected = false; }
       return { ok: true, slug, demo: true, connectors: demoClone(demoStore.arenaConnectors) };
     },
-    async openNativeAgent() { await sleep(160); return { ok: true, demo: true, url: 'https://arena.ai/agent' }; },
     async saveMedia() { await sleep(180); return { ok: true, path: `${demoStore.workspace}\\demo-media.png`, demo: true }; },
     async getDoctor() {
       await sleep(220);

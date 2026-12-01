@@ -1,4 +1,15 @@
-## Arena Desktop v6.12.0
+## Arena Desktop v6.12.1
+
+### Fixed in 6.12.1
+
+- **Arena's transient "Something went wrong. Please try again." no longer ends the turn.** When a native turn dies at the start with zero content (Arena's generic refusal, usually 2 records: the error chunk and the turn boundary), the app now waits three seconds, re-aligns the stream cursor and re-appends the same message exactly once inside the same generation. The error card is held back until the turn truly ends, so a successful retry shows no error at all; a failed retry shows the card once, and the saved empty reply is replaced by your manual resend instead of stacking.
+
+### Removed in 6.12.1 (no window automation for message delivery)
+
+- **The legacy "/api/agent/native" composer-paste route is gone**: it opened the arena.ai window and typed the prompt into the website's composer through injected JS. Native agent messages travel only as clean HTTPS POST appends to Arena's session endpoint.
+- **Google AI mode no longer answers through the hidden WebView.** The throttled/interstitial fallback that loaded the search URL into the window, uploaded pictures inside the page and read the rendered answer is removed; plain HTTPS (google_http) is the only transport. When Google throttles, the window opens for a HUMAN to clear the check and the chat says so - it never grinds on the question silently. The orchestrator's senior-Google path lost its WebView fallback the same way.
+- Kept by design (not message delivery): the hidden window still mints the reCAPTCHA token that Arena requires in turn metadata (without it Arena answers 429 "prompt failed"), and it still opens for human login checks and deep-link pairing.
+
 
 ### Fixed in 6.12.0
 

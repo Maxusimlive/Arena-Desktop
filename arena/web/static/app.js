@@ -9351,7 +9351,13 @@ You can start with a more structured option: one script, short captions, and a c
           if (els.prompt) { els.prompt.value = ''; saveComposerDraft(); resizePrompt(); }
           updateComposerState();
           renderQueuedBar();
-          toast("In the agent's inbox — it gets this the moment the current round ends.", 'info', "Notification queued");
+          if (res && res.delivered === 'live') {
+            // v6.12.8: the note was appended straight into the running
+            // Arena session - the working agent reads it between steps.
+            toast("Delivered straight into the running turn - the agent reads it between its steps.", 'success', "Sent to the working agent");
+          } else {
+            toast("In the agent's inbox — it gets this the moment the current round ends.", 'info', "Notification queued");
+          }
         } catch (error) { toast(errorMessage(error), 'error', "Notify failed"); }
       } else {
         toast("This chat is still working on the previous message. You can use other chats meanwhile.", 'warning', "Generation is already in progress");

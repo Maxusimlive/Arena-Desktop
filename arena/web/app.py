@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.7"
+APP_VERSION = "6.12.8"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -6627,6 +6627,28 @@ _NOTIFY_INBOX: Dict[str, list] = {}
 _NOTIFY_LOCK = threading.Lock()
 _NOTIFY_CAP = 8
 
+# v6.12.8: chats whose native Arena turn is live RIGHT NOW, with the session
+# coordinates a mid-turn note needs.  A note appended into a running session
+# reaches the working agent between its steps - that is the delivery the
+# inbox queue was never meant to replace.
+_NATIVE_LIVE: Dict[str, dict] = {}
+_NATIVE_LIVE_LOCK = threading.Lock()
+
+
+def _native_live_register(chat_id: str, native: dict) -> None:
+    sid = str((native or {}).get("session_id") or "")
+    addr = str((native or {}).get("trigger_address") or "")
+    if not sid or not addr:
+        return
+    with _NATIVE_LIVE_LOCK:
+        _NATIVE_LIVE[str(chat_id)] = {"session_id": sid, "trigger_address": addr,
+                                      "at": time.time()}
+
+
+def _native_live_unregister(chat_id: str) -> None:
+    with _NATIVE_LIVE_LOCK:
+        _NATIVE_LIVE.pop(str(chat_id), None)
+
 
 def notify_push(chat_id: str, kind: str, text: str) -> int:
     """Queue one notification; returns the inbox length. Coalesces repeats."""
@@ -6675,6 +6697,36 @@ def notify_drain(chat_id: str) -> str:
               "If a note changes the task, follow the newest instruction.")
 
 
+def _native_live_steer(chat_id: str, text: str):
+    """Append the user's note straight into the running native turn.
+
+    Returns the append HTTP status, or None when no native turn of this
+    chat is live.  The Arena agent runtime re-reads its session between
+    steps, so the appended user record steers the working agent at once -
+    no queue, no waiting for the round to end.
+    """
+    with _NATIVE_LIVE_LOCK:
+        live = dict(_NATIVE_LIVE.get(str(chat_id)) or {})
+    if not live.get("session_id") or not live.get("trigger_address"):
+        return None
+    client = get_client()
+    pre = {}
+    if _engine_on():
+        try:
+            pre = ENGINE.native_preflight(native_agent.RECAPTCHA_V3_ACTION) or {}
+        except Exception:
+            LOG.exception("live steer preflight failed")
+    payload = native_agent.build_append_body(
+        text, live["trigger_address"], None, None, cx=pre.get("cx"))
+    try:
+        _, status = _native_append(client, live["trigger_address"], None,
+                                   payload, part_id=native_agent.new_uuid())
+    except Exception:
+        LOG.exception("live steer append failed")
+        return 0
+    return status
+
+
 @app.route("/api/chats/<chat_id>/notify", methods=["GET", "POST"])
 def api_chat_notify(chat_id):
     if not _validate_chat_id(chat_id):
@@ -6684,6 +6736,14 @@ def api_chat_notify(chat_id):
         text = str(data.get("text") or "").strip()
         if not text:
             return jsonify({"error": "Empty notification"}), 400
+        status = _native_live_steer(chat_id, text)
+        if status == 200:
+            LOG.info("notify: note delivered LIVE into the running turn of %s",
+                     str(chat_id)[:8])
+            return jsonify({"ok": True, "delivered": "live", "count": 0,
+                            "items": notify_items(chat_id)})
+        if status is not None:
+            LOG.info("notify: live steer append HTTP %s - inbox fallback", status)
         return jsonify({"ok": True, "count": notify_push(chat_id, "user", text),
                         "items": notify_items(chat_id)})
     return jsonify({"ok": True, "items": notify_items(chat_id)})
@@ -11349,6 +11409,8 @@ def _api_chat_impl():
                    "native": existing.get("native"), "error": None}
             saved = False
             session_persisted = bool((existing.get("native") or {}).get("session_id"))
+            if session_persisted:
+                _native_live_register(chat_id, existing.get("native"))
             try:
                 run = _native_agent_run(client, native_message, existing, tz, result=out,
                                         files=turn_attachments or None)
@@ -11364,6 +11426,7 @@ def _api_chat_impl():
                     # even while the agent is still working.
                     if not session_persisted and (out.get("native") or {}).get("session_id"):
                         session_persisted = True
+                        _native_live_register(chat_id, out.get("native"))
                         try:
                             _save_chat(chat_id, title=title, messages=list(nat_history), mode="agent",
                                        modality="text", model_a=None, model_b=None,
@@ -11380,6 +11443,7 @@ def _api_chat_impl():
                     out["native"] = bridge_state
                     yield from _native_file_bridge(out["files"], bridge_state)
             finally:
+                _native_live_unregister(chat_id)
                 if not saved:
                     saved = True
                     reply = {"role": "assistant", "text": out.get("text", ""), "text_b": "",

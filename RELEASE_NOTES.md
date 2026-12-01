@@ -1,3 +1,11 @@
+## Arena Desktop v6.12.8
+
+### Changed in 6.12.8 (the inbox became a fallback, not the delivery)
+
+- **A message you type while the agent is working is appended straight into the running Arena session** (`/api/chats/<id>/notify` now tries a live steer first): the working agent reads it between its steps, in the same turn - no queue, no waiting for the round to end. The composer confirms it with "Sent to the working agent".
+- The notify inbox keeps its old role only as a FALLBACK: when no native turn of the chat is live right now, or when the live append is refused (anything but HTTP 200), the note is queued and drained at turn end exactly as before (cap 8, 60 s coalescing).
+- Live registration is tied to the generation lifecycle: the chat registers its session coordinates when the native turn starts (or when a stored session is continued) and unregisters in the generation's finally-block, so a stopped or finished turn never receives a "live" note by mistake.
+
 ## Arena Desktop v6.12.7
 
 ### Fixed in 6.12.7 (the upload binding the agent runtime actually needs)

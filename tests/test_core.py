@@ -5497,3 +5497,54 @@ def test_a_closed_arena_window_is_rebuilt_instead_of_refusing_the_turn(web, monk
                    "the vote is submitted by the arena.ai page itself."):
         block = src[max(0, src.index(needle) - 400):src.index(needle)]
         assert "_engine_ready_for_work" in block, needle
+
+
+def test_notify_delivers_live_into_running_native_turn(web, monkeypatch):
+    """v6.12.8: a note sent while the agent works is appended into the live
+    session instead of waiting in the inbox queue."""
+    appmod, c = web[0], web[1]
+    chat = "01a2167b-0002-711b-9dbb-6d55e1bdc80e"
+    sent = {}
+
+    def fake_append(client, addr, pat, payload, part_id=None):
+        sent["addr"] = addr
+        sent["payload"] = payload
+        return {}, 200
+
+    monkeypatch.setattr(appmod, "_native_append", fake_append)
+    monkeypatch.setattr(appmod, "_engine_on", lambda: False)
+    appmod._native_live_register(chat, {"session_id": "s1",
+                                        "trigger_address": "https://arena.ai/agent?c=s1"})
+    res = c.post(f"/api/chats/{chat}/notify", json={"text": "use the red frame"}).get_json()
+    assert res["delivered"] == "live" and res["count"] == 0
+    assert sent["addr"] == "https://arena.ai/agent?c=s1"
+    body = sent["payload"]["payload"]["message"]
+    assert body["parts"][-1]["text"] == "use the red frame"
+    # nothing of MINE queued (other tests may share this chat's inbox)
+    assert [i for i in appmod.notify_items(chat)
+            if i.get("kind") == "user" and i.get("text") == "use the red frame"] == []
+    appmod._native_live_unregister(chat)
+
+
+def test_notify_falls_back_to_inbox_without_live_turn(web, monkeypatch):
+    appmod, c = web[0], web[1]
+    chat = "01a2167b-0003-711b-9dbb-6d55e1bdc80e"
+    called = []
+    monkeypatch.setattr(appmod, "_native_append",
+                        lambda *a, **k: called.append(1) or ({}, 200))
+    res = c.post(f"/api/chats/{chat}/notify", json={"text": "wait for me"}).get_json()
+    assert res.get("delivered") != "live" and res["count"] == 1
+    assert called == []  # no live turn: straight to the inbox
+    assert appmod.notify_items(chat)[0]["text"] == "wait for me"
+
+
+def test_notify_falls_back_when_live_append_fails(web, monkeypatch):
+    appmod, c = web[0], web[1]
+    chat = "01a2167b-0004-711b-9dbb-6d55e1bdc80e"
+    monkeypatch.setattr(appmod, "_native_append", lambda *a, **k: ({}, 500))
+    monkeypatch.setattr(appmod, "_engine_on", lambda: False)
+    appmod._native_live_register(chat, {"session_id": "s2",
+                                        "trigger_address": "https://arena.ai/agent?c=s2"})
+    res = c.post(f"/api/chats/{chat}/notify", json={"text": "plan b"}).get_json()
+    assert res.get("delivered") != "live" and res["count"] == 1
+    appmod._native_live_unregister(chat)

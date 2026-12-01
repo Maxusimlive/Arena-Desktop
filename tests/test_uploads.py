@@ -37,7 +37,7 @@ def uploads(monkeypatch):
         if path.endswith("generate-upload-url"):
             return {"uploadUrl": "https://storage.example/put", "key": "k-1"}, None, 200
         if path.endswith("get-signed-url"):
-            assert body == {"key": "k-1"}
+            assert body["key"] in ("k-1", "k-a")
             return {"url": "https://storage.example/signed/a.png"}, None, 200
         raise AssertionError(f"unexpected arena call {path}")
 
@@ -48,7 +48,19 @@ def uploads(monkeypatch):
     monkeypatch.setattr(web, "_arena_post_json", fake_post_json)
     monkeypatch.setattr(web, "_storage_put", fake_put)
     monkeypatch.setattr(web, "_signed_in_somewhere", lambda client: True)
-    monkeypatch.setattr(web, "get_client", lambda: object())
+    class _ProbeResp:
+        status_code = 200
+        def close(self): pass
+
+    class _ProbeSession:
+        def get(self, url, stream=True, timeout=30):
+            calls["arena"].append(("cas-probe", url))
+            return _ProbeResp()
+
+    class _ProbeClient:
+        session = _ProbeSession()
+
+    monkeypatch.setattr(web, "get_client", lambda: _ProbeClient())
     return web.app.test_client(), calls
 
 
@@ -85,8 +97,11 @@ def test_agent_upload_is_content_addressed(uploads):
     assert resp.status_code == 200, resp.get_json()
     digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
     out = resp.get_json()
-    assert out["url"] == f"/api/chat/workspace/cas/user/{digest}"
+    # v6.12.4: the mint's object key wins over the local digest in the CAS path
+    assert out["url"] == "/api/chat/workspace/cas/user/k-a"
+    assert out["hash"] == digest
     assert out["mediaType"] == "text/markdown" and out["filename"] == "notes.md"
+    assert ("cas-probe", "https://arena.ai/api/chat/workspace/cas/user/k-a") in calls["arena"]
     _, body = calls["arena"][0]
     assert body == {"hash": digest, "contentType": "text/markdown", "size": len(data)}
     assert len(digest) == 43
@@ -250,6 +265,53 @@ def test_agent_turn_rejects_non_cas_upload_links():
     assert err is None and ok
     # user_message() later trims the arena.ai origin to the same-origin CAS path
     assert ok[0]["url"] == "https://arena.ai/api/chat/workspace/cas/user/xyz"
+    # v6.12.4: a signed R2 read URL is readable by the runtime too
+    ok, err = wa._request_attachments({"attachments": [
+        {"name": "img.png", "mediaType": "image/png",
+         "url": "https://messages-prod.r2.cloudflarestorage.com/a/b.png?X-Amz-Signature=c"}
+    ]}, True)
+    assert err is None and ok
+
+
+def test_agent_upload_finalizes_with_signed_url(monkeypatch):
+    """The agent upload must call get-signed-url after the PUT (v6.12.4)."""
+    import arena.web.app as wa
+    calls = []
+
+    def fake_post_json(path, payload, timeout=30):
+        calls.append((path, payload))
+        if path == wa.contracts.PATHS["storage_agent_upload_url"]:
+            return {"key": "user/abc", "readUrl": "https://r/read",
+                    "uploadUrl": "https://r/put"}, None, 200
+        return {"url": "https://r/signed"}, None, 200
+
+    class _Resp:
+        status_code = 200
+        def close(self): pass
+
+    class _Sess:
+        def get(self, url, stream=True, timeout=30):
+            calls.append(("probe", url))
+            return _Resp()
+
+    class _Client:
+        session = _Sess()
+
+    monkeypatch.setattr(wa, "_arena_post_json", fake_post_json)
+    monkeypatch.setattr(wa, "_storage_put", lambda *a, **k: None)
+    monkeypatch.setattr(wa, "_signed_in_somewhere", lambda client: True)
+    monkeypatch.setattr(wa, "get_client", lambda: _Client())
+    png = _png_bytes()
+    client = wa.app.test_client()
+    resp = client.post("/api/uploads", data={
+        "file": (io.BytesIO(png), "photo.png"), "kind": "agent"},
+        content_type="multipart/form-data")
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    paths = [c[0] for c in calls if isinstance(c[0], str)]
+    assert wa.contracts.PATHS["storage_signed_url"] in paths
+    assert any(c[0] == "probe" for c in calls)
+    body = resp.get_json()
+    assert body["url"] == "/api/chat/workspace/cas/user/" or body["url"].startswith("/api/chat/workspace/cas/user/")
 
 
 def test_agent_file_part_carries_upload_metadata():

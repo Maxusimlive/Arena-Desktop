@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.3"
+APP_VERSION = "6.12.4"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -9217,29 +9217,55 @@ def api_uploads():
         if error or not isinstance(minted, dict):
             return fail("mint_upload", 502, "arena_upload",
                         error or "Arena did not accept the file.", arena_status=arena_status)
-        LOG.info("agent upload mint response keys=%s", sorted(minted.keys())
-                 if isinstance(minted, dict) else type(minted).__name__)
-        if not minted.get("uploadUrl"):
+        LOG.info("agent upload mint response keys=%s key=%s digest=%s",
+                 sorted(minted.keys()) if isinstance(minted, dict)
+                 else type(minted).__name__,
+                 str(minted.get("key") or "")[:80], digest[:24])
+        deduped = not minted.get("uploadUrl")
+        if deduped:
             # CAS dedupe: the identical blob is already stored for this
             # account, so Arena mints no PUT URL.  That is a success — the
             # Agent reads the file by its content hash either way.
-            if minted.get("alreadyExists") or minted.get("already_exists") or minted.get("exists"):
-                payload = _agent_upload_payload(filename, media_type, digest,
-                                                 len(data), image_meta, minted)
-                payload["deduped"] = True
-                return succeed(payload, arena_status=arena_status,
-                               storage_status=None)
-            return fail("mint_upload", 502, "arena_upload",
-                        "Arena did not accept the file.", arena_status=arena_status)
-        _tl.upload_storage_status = None
-        put_error = _storage_put(minted["uploadUrl"], data, media_type)
-        storage_status = getattr(_tl, "upload_storage_status", None)
-        if put_error:
-            return fail("storage_put", 502, "arena_upload", put_error,
-                        arena_status=arena_status, storage_status=storage_status)
-        return succeed(_agent_upload_payload(filename, media_type, digest,
-                                              len(data), image_meta, minted),
-                       arena_status=arena_status, storage_status=storage_status)
+            if not (minted.get("alreadyExists") or minted.get("already_exists")
+                    or minted.get("exists") or minted.get("key")):
+                return fail("mint_upload", 502, "arena_upload",
+                            "Arena did not accept the file.", arena_status=arena_status)
+        else:
+            _tl.upload_storage_status = None
+            put_error = _storage_put(minted["uploadUrl"], data, media_type)
+            storage_status = getattr(_tl, "upload_storage_status", None)
+            if put_error:
+                return fail("storage_put", 502, "arena_upload", put_error,
+                            arena_status=arena_status, storage_status=storage_status)
+        # v6.12.4: the evaluation flow (and Arena's own composer) finishes an
+        # upload by asking for a signed read URL; that call is what registers
+        # the blob in Arena's read registry.  Without it the CAS object stays
+        # invisible: the transcript thumbnail 404s and the agent runtime kills
+        # the turn that carries the file part, with zero content.
+        payload = _agent_upload_payload(filename, media_type, digest,
+                                        len(data), image_meta, minted)
+        if deduped:
+            payload["deduped"] = True
+        signed, signed_error, signed_status = (None, None, None)
+        if minted.get("key"):
+            signed, signed_error, signed_status = _arena_post_json(
+                contracts.PATHS["storage_signed_url"], {"key": minted["key"]},
+                timeout=60)
+            LOG.info("agent upload finalize(get-signed-url): %s",
+                     "ok" if isinstance(signed, dict) and signed.get("url")
+                     else f"failed: {signed_error}")
+        probe = _cas_read_probe(client, payload["url"])
+        LOG.info("agent upload: CAS read probe HTTP %s for %s", probe,
+                 payload["url"][:60])
+        if probe != 200 and isinstance(signed, dict) and signed.get("url"):
+            # The CAS path is still not readable (registry lag or a changed
+            # layout): hand the runtime the signed read URL instead of a
+            # part that would die inside the turn.
+            payload["url"] = signed["url"]
+            payload["casProbe"] = probe
+            LOG.info("agent upload: falling back to the signed read URL")
+        return succeed(payload, arena_status=arena_status,
+                       storage_status=storage_status)
     minted, error, arena_status = _arena_post_json(
         contracts.PATHS["storage_upload_url"],
         {"fileName": filename, "contentType": media_type}, timeout=60)
@@ -9289,6 +9315,14 @@ def _agent_upload_payload(filename, media_type, digest, size, image_meta, minted
                "name": filename, "url": f"/api/chat/workspace/cas/user/{digest}",
                "size": size, "hash": digest, "image": image_meta}
     if isinstance(minted, dict):
+        # v6.12.4: Arena's mint answer names the object key; when it differs
+        # from our local digest the key wins - the CAS path must point at
+        # the object Arena actually registered.
+        key = str(minted.get("key") or "")
+        if key:
+            tail = key[len("user/"):] if key.startswith("user/") else key
+            payload["url"] = f"/api/chat/workspace/cas/user/{tail}"
+    if isinstance(minted, dict):
         for key, val in minted.items():
             if key in ("uploadUrl",) or key in payload:
                 continue
@@ -9298,18 +9332,45 @@ def _agent_upload_payload(filename, media_type, digest, size, image_meta, minted
 
 
 def _is_arena_cas_url(url: str) -> bool:
-    """True for Arena's own content-addressed storage paths (v6.12.2).
+    """True for urls the Arena agent runtime can actually read (v6.12.4).
 
-    A file part whose url points anywhere else (a local preview link, a
-    stale draft) makes Arena's agent runtime die inside the turn with its
-    generic "Something went wrong" - the append itself looks perfectly
-    valid, so the refusal is only visible as a dead turn.
+    That is Arena's own content-addressed storage paths, or any https URL
+    (a signed R2 read URL falls back into this set when the CAS probe
+    fails).  A local preview link or a stale draft makes Arena's agent
+    runtime die inside the turn with its generic "Something went wrong" -
+    the append itself looks perfectly valid, so the refusal is only
+    visible as a dead turn.
     """
     u = (url or "").strip()
     origin = contracts.ORIGIN.rstrip("/")
     if u.startswith(origin + "/"):
         u = u[len(origin):]
-    return u.startswith("/api/chat/workspace/cas/")
+    return u.startswith("/api/chat/workspace/cas/") or u.startswith("https://")
+
+
+def _cas_read_probe(client, url: str, timeout: float = 30) -> int:
+    """HTTP status of reading one CAS object back with the user's session.
+
+    200 means the blob is registered and the agent runtime will be able to
+    open the file part; anything else means the upload was never finalized
+    on Arena's side (v6.12.4).
+    """
+    u = (url or "").strip()
+    origin = contracts.ORIGIN.rstrip("/")
+    if not u.startswith(origin + "/"):
+        u = origin + u
+    try:
+        resp = client.session.get(u, stream=True, timeout=timeout)
+    except requests.RequestException:
+        return 0
+    try:
+        status = resp.status_code
+    finally:
+        try:
+            resp.close()
+        except Exception:
+            pass
+    return status
 
 
 def _request_attachments(data: dict, native_agent_files: bool):

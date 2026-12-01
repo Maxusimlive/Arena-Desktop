@@ -9333,7 +9333,7 @@ You can start with a more structured option: one script, short captions, and a c
         .filter((item) => {
           const u = String(item?.result?.url || '');
           if (state.mode === 'agent' && state.track !== 'google') {
-            return u.startsWith('/api/chat/workspace/cas/') || u.startsWith('https://arena.ai/api/chat/workspace/cas/');
+            return u.startsWith('/api/chat/workspace/cas/') || u.startsWith('https://');
           }
           return Boolean(u);
         })
@@ -9511,7 +9511,7 @@ You can start with a more structured option: one script, short captions, and a c
         const badType = sentAttachments.find((a) => !AGENT_MIME_OK.includes(String(a.mediaType || '').toLowerCase()));
         const badLink = sentAttachments.find((a) => {
           const u = String(a.url || '');
-          return !(u.startsWith('/api/chat/workspace/cas/') || u.startsWith('https://arena.ai/api/chat/workspace/cas/'));
+          return !(u.startsWith('/api/chat/workspace/cas/') || u.startsWith('https://'));
         });
         if (badType) {
           toast("Agent Mode cannot take video/audio files - Arena refuses them inside the turn. Remove the attachment, or send it in a Battle/Video chat.", 'error', "Unsupported attachment");

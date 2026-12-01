@@ -1,3 +1,12 @@
+## Arena Desktop v6.12.4
+
+### Fixed in 6.12.4
+
+- **Agent uploads are now finalized the way Arena's own composer finalizes them.** After the presigned PUT the app calls `/api/storage/get-signed-url` with the minted object key - the call that registers the blob in Arena's read registry. Without it the CAS object stayed invisible: the transcript thumbnail 404'd and the agent runtime killed the turn that carried the file part with zero content (the generic "Something went wrong"). The 6.12.3 metadata forwarding turned out to be a dead end: the agent mint returns only key/readUrl/uploadUrl.
+- **The file part points at the object Arena registered.** When the mint's object key differs from our local SHA-256 digest, the key wins in the CAS path.
+- **A read probe verifies the blob before the turn goes out.** The app reads the CAS object back with the user's session; if it is still not readable (registry lag), the file part falls back to the signed read URL from the finalize call instead of dying inside the turn. Probe status and finalize outcome are logged.
+- Agent-mode attachment links now also accept https read URLs (the signed fallback); plain local links are still refused before the wire.
+
 ## Arena Desktop v6.12.3
 
 ### Fixed in 6.12.3

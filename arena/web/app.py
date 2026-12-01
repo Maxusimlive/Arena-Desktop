@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.4"
+APP_VERSION = "6.12.5"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -2901,6 +2901,47 @@ def api_media_choice_answer(choice_id):
     return jsonify({"ok": True, "selected_index": selected,
                     "selection_method": "skip" if skip else "user",
                     **({key: answer[key] for key in ("play_counts", "listen_seconds", "voice_id") if key in answer})})
+
+
+@app.route("/api/chat/workspace/cas/<path:tail>")
+def api_cas_proxy(tail):
+    """Same-origin proxy for Arena CAS objects (v6.12.5).
+
+    Transcript thumbnails and the composer preview reference the file part
+    url as-is; without this route every one of them 404'd on the local
+    server ("Resource failed IMG" in every log since November).
+    """
+    client = get_client()
+    if _engine_on():
+        if ENGINE.ready():
+            try:
+                ENGINE.sync_to(client)
+            except Exception:
+                LOG.exception("cas proxy: engine cookie sync failed")
+        elif not client.cookie_str:
+            return jsonify({"error": "arena.ai session is still loading"}), 503
+    if not _signed_in_somewhere(client):
+        return jsonify({"error": "Not signed in"}), 401
+    try:
+        upstream = client.session.get(
+            f"{contracts.ORIGIN}/api/chat/workspace/cas/{tail}",
+            timeout=60, stream=True)
+    except requests.RequestException as exc:
+        return jsonify({"error": f"Could not load this file: {exc}"}), 503
+    if upstream.status_code != 200:
+        upstream.close()
+        return jsonify({"error": f"Arena returned HTTP {upstream.status_code} for this file"}), (
+            upstream.status_code if 400 <= upstream.status_code < 600 else 502)
+    content = upstream.content or b""
+    upstream.close()
+    if len(content) > 35 * 1024 * 1024:
+        return jsonify({"error": "This file is too large to preview"}), 413
+    response = Response(content,
+                        content_type=upstream.headers.get("Content-Type")
+                        or "application/octet-stream")
+    response.headers["Cache-Control"] = "private, max-age=3600"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 @app.route("/api/native-cas/<media_hash>")
@@ -9247,16 +9288,19 @@ def api_uploads():
         if deduped:
             payload["deduped"] = True
         signed, signed_error, signed_status = (None, None, None)
-        if minted.get("key"):
+        probe = _cas_read_probe(client, payload["url"])
+        LOG.info("agent upload: CAS read probe HTTP %s for %s", probe,
+                 payload["url"][:80])
+        if probe != 200 and minted.get("key"):
+            # The object is not readable yet: finish the upload the way the
+            # evaluation flow does (get-signed-url registers the blob) and
+            # fall back to the signed read URL if the CAS path stays dark.
             signed, signed_error, signed_status = _arena_post_json(
                 contracts.PATHS["storage_signed_url"], {"key": minted["key"]},
                 timeout=60)
-            LOG.info("agent upload finalize(get-signed-url): %s",
+            LOG.info("agent upload finalize(get-signed-url): %s (HTTP %s)",
                      "ok" if isinstance(signed, dict) and signed.get("url")
-                     else f"failed: {signed_error}")
-        probe = _cas_read_probe(client, payload["url"])
-        LOG.info("agent upload: CAS read probe HTTP %s for %s", probe,
-                 payload["url"][:60])
+                     else f"failed: {signed_error}", signed_status)
         if probe != 200 and isinstance(signed, dict) and signed.get("url"):
             # The CAS path is still not readable (registry lag or a changed
             # layout): hand the runtime the signed read URL instead of a
@@ -9315,13 +9359,19 @@ def _agent_upload_payload(filename, media_type, digest, size, image_meta, minted
                "name": filename, "url": f"/api/chat/workspace/cas/user/{digest}",
                "size": size, "hash": digest, "image": image_meta}
     if isinstance(minted, dict):
-        # v6.12.4: Arena's mint answer names the object key; when it differs
-        # from our local digest the key wins - the CAS path must point at
-        # the object Arena actually registered.
+        # v6.12.5: Arena's mint answer names the object key, and the key IS
+        # the read path below /api/chat/workspace/ (observed in the wild:
+        # "cas/users/<account>/<digest>").  The historical
+        # /api/chat/workspace/cas/user/<digest> shape was a guess that the
+        # agent runtime cannot resolve - every file part built from it died
+        # inside the turn.
         key = str(minted.get("key") or "")
-        if key:
-            tail = key[len("user/"):] if key.startswith("user/") else key
-            payload["url"] = f"/api/chat/workspace/cas/user/{tail}"
+        if key.startswith("cas/"):
+            payload["url"] = "/api/chat/workspace/" + key
+        elif key.startswith("user/"):
+            payload["url"] = "/api/chat/workspace/cas/" + key
+        elif key:
+            payload["url"] = f"/api/chat/workspace/cas/user/{key}"
     if isinstance(minted, dict):
         for key, val in minted.items():
             if key in ("uploadUrl",) or key in payload:

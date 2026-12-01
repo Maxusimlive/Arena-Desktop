@@ -1,3 +1,11 @@
+## Arena Desktop v6.12.5
+
+### Fixed in 6.12.5
+
+- **The file part finally points at the object Arena can read.** The agent upload mint returns an object key shaped `cas/users/<account>/<digest>` - that key IS the read path below `/api/chat/workspace/`. Every earlier build sent `/api/chat/workspace/cas/user/<digest>` (a guessed shape the runtime cannot resolve), so the agent runtime killed each turn that carried a photo, and the transcript thumbnails 404'd. The part url is now built from the mint key verbatim.
+- **A local same-origin proxy serves CAS objects** (`/api/chat/workspace/cas/...`): transcript and composer images stopped being "Resource failed IMG" 404s on the local server.
+- **The read probe runs right after the upload; the get-signed-url finalize is only called when the probe is not 200**, and the signed read URL becomes the part url only if the CAS path stays unreadable. Probe status, finalize outcome and the mint key are logged.
+
 ## Arena Desktop v6.12.4
 
 ### Fixed in 6.12.4

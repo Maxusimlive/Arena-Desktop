@@ -286,7 +286,7 @@ def test_agent_upload_finalizes_with_signed_url(monkeypatch):
         return {"url": "https://r/signed"}, None, 200
 
     class _Resp:
-        status_code = 200
+        status_code = 403  # CAS dark until the finalize call registers it
         def close(self): pass
 
     class _Sess:
@@ -311,7 +311,8 @@ def test_agent_upload_finalizes_with_signed_url(monkeypatch):
     assert wa.contracts.PATHS["storage_signed_url"] in paths
     assert any(c[0] == "probe" for c in calls)
     body = resp.get_json()
-    assert body["url"] == "/api/chat/workspace/cas/user/" or body["url"].startswith("/api/chat/workspace/cas/user/")
+    # CAS stayed dark: the part rides the signed read URL instead
+    assert body["url"] == "https://r/signed"
 
 
 def test_agent_file_part_carries_upload_metadata():
@@ -337,3 +338,87 @@ def test_agent_upload_payload_passes_mint_extras():
     assert payload["metadata"] == {"validated": True}
     assert payload["weird"] == {"a": 1}
     assert "uploadUrl" not in payload
+
+
+def _fake_upload_env(monkeypatch, mint_key, probe_status=200, signed=True):
+    import arena.web.app as wa
+    calls = []
+
+    def fake_post_json(path, body, timeout=60):
+        calls.append((path, body))
+        if path.endswith("generate-agent-upload-url"):
+            return {"uploadUrl": "https://storage.example/put", "key": mint_key}, None, 200
+        return ({"url": "https://storage.example/signed/x"} if signed else {}), \
+            (None if signed else "nope"), 200
+
+    class _Resp:
+        def __init__(self, status): self.status_code = status
+        def close(self): pass
+
+    class _Sess:
+        def get(self, url, stream=True, timeout=30):
+            calls.append(("probe", url))
+            return _Resp(probe_status)
+
+    class _Client:
+        session = _Sess()
+
+    monkeypatch.setattr(wa, "_arena_post_json", fake_post_json)
+    monkeypatch.setattr(wa, "_storage_put", lambda *a, **k: None)
+    monkeypatch.setattr(wa, "_signed_in_somewhere", lambda client: True)
+    monkeypatch.setattr(wa, "get_client", lambda: _Client())
+    return wa, calls
+
+
+def test_agent_upload_uses_mint_key_as_read_path(monkeypatch):
+    """v6.12.5: the mint key IS the CAS read path below /api/chat/workspace/."""
+    wa, calls = _fake_upload_env(monkeypatch, "cas/users/u1/obj9")
+    client = wa.app.test_client()
+    resp = client.post("/api/uploads", data={
+        "file": (io.BytesIO(_png_bytes()), "p.png"), "kind": "agent"},
+        content_type="multipart/form-data")
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    body = resp.get_json()
+    assert body["url"] == "/api/chat/workspace/cas/users/u1/obj9"
+    assert ("probe", "https://arena.ai/api/chat/workspace/cas/users/u1/obj9") in calls
+    # readable on the first probe: no finalize call needed
+    assert not any(p.endswith("get-signed-url") for p, _ in calls if isinstance(p, str))
+
+
+def test_agent_upload_falls_back_to_signed_url_when_cas_dark(monkeypatch):
+    wa, calls = _fake_upload_env(monkeypatch, "cas/users/u1/obj9", probe_status=403)
+    client = wa.app.test_client()
+    resp = client.post("/api/uploads", data={
+        "file": (io.BytesIO(_png_bytes()), "p.png"), "kind": "agent"},
+        content_type="multipart/form-data")
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    body = resp.get_json()
+    assert body["url"] == "https://storage.example/signed/x"
+    assert body["casProbe"] == 403
+    assert any(p.endswith("get-signed-url") for p, _ in calls if isinstance(p, str))
+
+
+def test_cas_proxy_route_serves_objects(monkeypatch):
+    import arena.web.app as wa
+
+    class _Resp:
+        status_code = 200
+        content = b"PNGDATA"
+        headers = {"Content-Type": "image/png"}
+        def close(self): pass
+
+    class _Sess:
+        def get(self, url, stream=True, timeout=60):
+            assert url.endswith("/api/chat/workspace/cas/users/u1/obj9")
+            return _Resp()
+
+    class _Client:
+        cookie_str = "x"
+        session = _Sess()
+
+    monkeypatch.setattr(wa, "_signed_in_somewhere", lambda client: True)
+    monkeypatch.setattr(wa, "get_client", lambda: _Client())
+    monkeypatch.setattr(wa, "_engine_on", lambda: False)
+    client = wa.app.test_client()
+    resp = client.get("/api/chat/workspace/cas/users/u1/obj9")
+    assert resp.status_code == 200 and resp.data == b"PNGDATA"

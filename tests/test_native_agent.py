@@ -618,3 +618,41 @@ def test_agent_urls_strip_the_trigger_address_prefix():
     # A bare uuid (and a plain session id) pass through untouched.
     assert na.chat_input_url("https://arena.ai", bare).endswith(f"/api/chat/{bare}/input")
     assert "%3A" not in na.chat_input_url("https://arena.ai", address)
+
+
+def test_user_message_binds_uploads_metadata():
+    """v6.12.7: image part + metadata.uploads entry with the mint key."""
+    from arena import native_agent as na
+    msg = na.user_message("look", files=[{
+        "url": "/api/chat/workspace/cas/user/abc",
+        "mediaType": "image/png", "filename": "i.png",
+        "key": "cas/users/u1/abc", "size": 10, "hash": "abc"}])
+    part = msg["parts"][0]
+    assert part == {"type": "file", "url": "/api/chat/workspace/cas/user/abc",
+                    "mediaType": "image/png", "filename": "i.png"}
+    assert msg["metadata"] == {"manifestNodeId": None, "uploads": [
+        {"key": "cas/users/u1/abc", "filename": "i.png",
+         "mediaType": "image/png"}]}
+
+
+def test_user_message_non_image_gets_upload_entry_only():
+    from arena import native_agent as na
+    msg = na.user_message("read", files=[{
+        "url": "/api/chat/workspace/cas/user/def",
+        "mediaType": "application/pdf", "filename": "d.pdf",
+        "key": "cas/users/u1/def"}])
+    assert all(p.get("type") != "file" for p in msg["parts"])
+    assert msg["metadata"]["uploads"] == [
+        {"key": "cas/users/u1/def", "filename": "d.pdf",
+         "mediaType": "application/pdf"}]
+
+
+def test_build_append_body_carries_metadata():
+    from arena import native_agent as na
+    body = na.build_append_body(
+        "look", "https://arena.ai/agent?c=1", files=[{
+            "url": "/api/chat/workspace/cas/user/abc",
+            "mediaType": "image/png", "key": "cas/users/u1/abc"}])
+    meta = body["payload"]["message"]["metadata"]
+    assert meta["uploads"][0]["key"] == "cas/users/u1/abc"
+    assert meta["manifestNodeId"] is None

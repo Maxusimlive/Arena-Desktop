@@ -6700,3 +6700,9 @@ body[data-track="google"] .assistant-lane.is-streaming { border-color: rgba(110,
 }
 .question-custom .button:hover { background: #262b2a; border-color: #414a47; }
 .plan-text { color: #dfe7e0; font-size: 12.5px; }
+
+/* v6.12: session guide pointer + collapsed legacy preamble */
+.user-guide-chip{margin:0 0 6px;padding:3px 8px;border:1px solid #3a3f4a;border-radius:999px;color:#9aa0ad;font-size:11px;background:#1b1e24;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.preamble-card{margin:0 0 6px;border:1px dashed #3a3f4a;border-radius:8px;background:#171a20}
+.preamble-card summary{cursor:pointer;padding:4px 8px;color:#9aa0ad;font-size:11px}
+.preamble-text{margin:0;padding:6px 8px;max-height:220px;overflow:auto;white-space:pre-wrap;color:#8b8f9a;font-size:11px}

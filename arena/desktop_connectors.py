@@ -83,6 +83,37 @@ def _http_json(
         raise RuntimeError(f"HTTP {e.code}: {err_body[:400]}") from e
 
 
+_UNHANDLED = object()  # an extension method did not know this tool name
+
+
+def _http_multipart(url: str, *, headers: Optional[Dict[str, str]] = None,
+                    fields: Optional[Dict[str, str]] = None,
+                    files: Optional[List[Tuple[str, str, bytes]]] = None,
+                    timeout: int = 90) -> Any:
+    """``multipart/form-data`` POST (kernel pushes, dataset and file uploads)."""
+    boundary = "----ArenaDesktop" + os.urandom(8).hex()
+    chunks: List[bytes] = []
+    for name, value in (fields or {}).items():
+        chunks.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n".encode("utf-8"))
+        chunks.append(str(value).encode("utf-8") + b"\r\n")
+    for name, filename, blob in (files or []):
+        chunks.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; "
+                       f"filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n").encode("utf-8"))
+        chunks.append(blob + b"\r\n")
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    hdrs = {"User-Agent": "ArenaDesktop/6.0", "Accept": "application/json",
+            "Content-Type": f"multipart/form-data; boundary={boundary}"}
+    hdrs.update(headers or {})
+    req = urllib.request.Request(url, data=b"".join(chunks), headers=hdrs, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(512_000).decode("utf-8", errors="replace")
+            return json.loads(raw) if raw.strip() else {"ok": True}
+    except urllib.error.HTTPError as e:
+        err_body = e.read(4096).decode("utf-8", errors="replace")
+        raise RuntimeError(f"HTTP {e.code}: {err_body[:400]}") from e
+
+
 def _strip_html(raw: str) -> str:
     cleaned = re.sub(r"(?is)<(script|style|noscript).*?>.*?</\1>", " ", raw)
     cleaned = re.sub(r"(?s)<[^>]+>", " ", cleaned)
@@ -860,6 +891,157 @@ BUILTIN_TOOL_SLUGS: Dict[str, str] = {
 }
 
 
+# --------------------------------------------------------------------------
+def _tool_spec(name: str, desc: str, ro: bool, props: Dict[str, str],
+               required: Optional[List[str]] = None) -> Dict[str, Any]:
+    schema: Dict[str, Any] = {"type": "object",
+                              "properties": {k: {"type": v} for k, v in props.items()}}
+    if required:
+        schema["required"] = required
+    return {"name": name, "description": desc, "read_only": ro, "input_schema": schema}
+
+
+# Full-coverage additions: the rest of each service's public API, so a
+# connector is no longer a read-only peek (Kaggle kernels can be RUN, Drive
+# can be written, GitHub can merge, Telegram can edit, ...).
+# --------------------------------------------------------------------------
+_BUILTIN_EXT_TOOLS: Dict[str, List[Dict[str, Any]]] = {
+    "kaggle": [
+        _tool_spec("list_kernels", "List public kernels/notebooks (optionally filtered by search).", True,
+          {"search": "string", "page": "integer"}),
+        _tool_spec("kernel_status", "Status of a pushed kernel: queue/runnable/complete/error + failure message.", True,
+          {"kernel_ref": "string"}, ["kernel_ref"]),
+        _tool_spec("kernel_output", "Output files of a finished kernel (name, size, url).", True,
+          {"kernel_ref": "string"}, ["kernel_ref"]),
+        _tool_spec("push_kernel", "Upload and RUN a notebook/kernel on Kaggle (the official 'kernels push'): metadata + code files from the Workspace; then poll kernel_status.", False,
+          {"metadata": "object", "files": "array"}, ["metadata", "files"]),
+        _tool_spec("list_datasets", "List datasets (optionally filtered by search).", True,
+          {"search": "string", "page": "integer"}),
+        _tool_spec("create_dataset_version", "Upload Workspace files as a new dataset or a new version of an existing one.", False,
+          {"metadata": "object", "files": "array"}, ["metadata", "files"]),
+        _tool_spec("list_models", "List public Kaggle models.", True, {"search": "string"}),
+    ],
+    "github": [
+        _tool_spec("list_repos", "List repositories of the token owner (or of ?user=).", True,
+          {"user": "string", "limit": "integer"}),
+        _tool_spec("get_file", "Read a file's text content and sha from a repository.", True,
+          {"repo": "string", "path": "string"}, ["repo", "path"]),
+        _tool_spec("write_file", "Create or update a file in a repository (pass sha to update).", False,
+          {"repo": "string", "path": "string", "content": "string", "message": "string", "sha": "string"},
+          ["repo", "path", "content"]),
+        _tool_spec("list_commits", "Recent commits of a repository.", True, {"repo": "string", "limit": "integer"}, ["repo"]),
+        _tool_spec("comment_issue", "Comment on an issue or pull request.", False,
+          {"repo": "string", "number": "integer", "body": "string"}, ["repo", "number", "body"]),
+        _tool_spec("set_issue_state", "Close or reopen an issue/pull.", False,
+          {"repo": "string", "number": "integer", "state": "string"}, ["repo", "number"]),
+        _tool_spec("create_pull", "Open a pull request (head/base branch names).", False,
+          {"repo": "string", "title": "string", "head": "string", "base": "string", "body": "string"},
+          ["repo", "title", "head", "base"]),
+        _tool_spec("merge_pull", "Merge a pull request (merge/squash/rebase).", False,
+          {"repo": "string", "number": "integer", "merge_method": "string"}, ["repo", "number"]),
+        _tool_spec("list_workflows", "List Actions workflows of a repository.", True, {"repo": "string"}, ["repo"]),
+        _tool_spec("trigger_workflow", "Dispatch a workflow_dispatch run on a ref.", False,
+          {"repo": "string", "workflow_id": "string", "ref": "string"}, ["repo", "workflow_id"]),
+        _tool_spec("create_release", "Create a GitHub release for a tag.", False,
+          {"repo": "string", "tag": "string", "name": "string", "body": "string"}, ["repo", "tag"]),
+    ],
+    "notion": [
+        _tool_spec("list_databases", "List databases the integration can see.", True, {}),
+        _tool_spec("query_database", "Query a database: rows with flattened property values.", True,
+          {"database_id": "string", "limit": "integer"}, ["database_id"]),
+        _tool_spec("update_page", "Update page properties (title, status, select, dates...).", False,
+          {"page_id": "string", "properties": "object"}, ["page_id", "properties"]),
+        _tool_spec("list_blocks", "List child blocks of a page/block with their text.", True,
+          {"block_id": "string"}, ["block_id"]),
+        _tool_spec("delete_block", "Archive (delete) a block.", False, {"block_id": "string"}, ["block_id"]),
+        _tool_spec("create_comment", "Add a comment to a page.", False,
+          {"page_id": "string", "text": "string"}, ["page_id", "text"]),
+    ],
+    "google_drive": [
+        _tool_spec("upload_text_file", "Create a new text file in Drive (optionally inside a folder).", False,
+          {"name": "string", "content": "string", "folder_id": "string"}, ["name", "content"]),
+        _tool_spec("update_file_text", "Replace the text content of an existing file.", False,
+          {"file_id": "string", "content": "string"}, ["file_id", "content"]),
+        _tool_spec("delete_file", "Move a file or folder to the trash.", False, {"file_id": "string"}, ["file_id"]),
+        _tool_spec("copy_file", "Copy a file under a new name.", False,
+          {"file_id": "string", "name": "string"}, ["file_id"]),
+        _tool_spec("move_file", "Move a file between folders (add/remove parent ids).", False,
+          {"file_id": "string", "add_parent_id": "string", "remove_parent_id": "string"}, ["file_id"]),
+        _tool_spec("create_folder", "Create a folder (optionally inside a parent).", False,
+          {"name": "string", "parent_id": "string"}, ["name"]),
+        _tool_spec("share_file", "Share a file: role reader/writer/commenter with a user email, or type 'anyone'.", False,
+          {"file_id": "string", "role": "string", "email": "string", "type": "string"}, ["file_id"]),
+        _tool_spec("list_comments", "List comments on a file.", True, {"file_id": "string"}, ["file_id"]),
+        _tool_spec("add_comment", "Add a comment to a file.", False,
+          {"file_id": "string", "content": "string"}, ["file_id", "content"]),
+    ],
+    "gmail": [
+        _tool_spec("list_labels", "List mailbox labels (INBOX, SENT, custom...).", True, {}),
+        _tool_spec("modify_message_labels", "Add/remove labels on a message (archive, mark read...).", False,
+          {"message_id": "string", "add_labels": "array", "remove_labels": "array"}, ["message_id"]),
+        _tool_spec("trash_message", "Move a message to Trash.", False, {"message_id": "string"}, ["message_id"]),
+        _tool_spec("list_threads", "List conversation threads (optional Gmail search query).", True,
+          {"query": "string", "limit": "integer"}),
+        _tool_spec("read_thread", "Read a whole thread: every message's headers and snippet.", True,
+          {"thread_id": "string"}, ["thread_id"]),
+        _tool_spec("create_draft", "Create a draft (to/subject/body).", False,
+          {"to": "string", "subject": "string", "body": "string"}, ["to", "subject", "body"]),
+        _tool_spec("send_draft", "Send an existing draft.", False, {"draft_id": "string"}, ["draft_id"]),
+        _tool_spec("get_attachment", "Download a message attachment into the Workspace folder.", False,
+          {"message_id": "string", "attachment_id": "string", "name": "string"},
+          ["message_id", "attachment_id"]),
+    ],
+    "telegram": [
+        _tool_spec("send_photo", "Send a photo by URL or file_id, with an optional caption.", False,
+          {"chat_id": "string", "photo": "string", "caption": "string"}, ["photo"]),
+        _tool_spec("send_document", "Send a document by URL or file_id.", False,
+          {"chat_id": "string", "document": "string", "caption": "string"}, ["document"]),
+        _tool_spec("edit_message", "Edit the text of a sent message.", False,
+          {"chat_id": "string", "message_id": "integer", "text": "string"}, ["message_id", "text"]),
+        _tool_spec("delete_message", "Delete a sent message.", False,
+          {"chat_id": "string", "message_id": "integer"}, ["message_id"]),
+        _tool_spec("forward_message", "Forward a message into the configured chat.", False,
+          {"chat_id": "string", "from_chat_id": "string", "message_id": "integer"},
+          ["from_chat_id", "message_id"]),
+        _tool_spec("send_chat_action", "Show a chat action (typing, upload_photo...).", False,
+          {"chat_id": "string", "action": "string"}),
+        _tool_spec("get_chat", "Chat info (title, type, member count).", True, {"chat_id": "string"}),
+        _tool_spec("download_file", "Download a bot-visible file into the Workspace folder.", False,
+          {"file_id": "string"}, ["file_id"]),
+    ],
+    "slack": [
+        _tool_spec("read_thread", "Read a message thread (all replies).", True,
+          {"channel_id": "string", "thread_ts": "string"}, ["channel_id", "thread_ts"]),
+        _tool_spec("post_reply", "Reply inside a thread.", False,
+          {"channel_id": "string", "thread_ts": "string", "text": "string"},
+          ["channel_id", "thread_ts", "text"]),
+        _tool_spec("add_reaction", "Add an emoji reaction to a message.", False,
+          {"channel_id": "string", "timestamp": "string", "name": "string"},
+          ["channel_id", "timestamp", "name"]),
+        _tool_spec("list_users", "List workspace members.", True, {}),
+        _tool_spec("search_messages", "Search messages the bot can see.", True, {"query": "string"}, ["query"]),
+        _tool_spec("upload_file", "Upload text content as a file into a channel.", False,
+          {"channel_id": "string", "content": "string", "title": "string", "filename": "string"},
+          ["content"]),
+    ],
+    "discord": [
+        _tool_spec("list_guilds", "List servers the bot is a member of.", True, {}),
+        _tool_spec("list_channels", "List channels of a guild.", True, {"guild_id": "string"}, ["guild_id"]),
+        _tool_spec("edit_message", "Edit one of the bot's messages.", False,
+          {"channel_id": "string", "message_id": "string", "content": "string"},
+          ["channel_id", "message_id", "content"]),
+        _tool_spec("delete_message", "Delete a message.", False,
+          {"channel_id": "string", "message_id": "string"}, ["channel_id", "message_id"]),
+        _tool_spec("add_reaction", "React to a message with an emoji.", False,
+          {"channel_id": "string", "message_id": "string", "emoji": "string"},
+          ["channel_id", "message_id", "emoji"]),
+        _tool_spec("list_members", "List guild members (first 100).", True, {"guild_id": "string"}, ["guild_id"]),
+    ],
+}
+for _slug, _tools in _BUILTIN_EXT_TOOLS.items():
+    BUILTIN_SPECS[_slug]["tools"].extend(_tools)
+
+
 META_TOOLS_SCHEMA: Dict[str, Tuple[bool, str, Dict[str, Any]]] = {
     "desktop_list_connector_tools": (
         True,
@@ -938,6 +1120,10 @@ class DesktopConnectorManager:
         self._lock = threading.RLock()
         self._roblox_client: Any = None
         self._roblox_cmd_sig: Optional[Tuple[str, ...]] = None
+        # Per-connector network health: region/auth refusals are counted and,
+        # after three in a row, the connector turns itself OFF with a notice
+        # instead of letting the agent keep hitting a wall it cannot see.
+        self._health: Dict[str, Dict[str, Any]] = {}
 
     def _load_state(self) -> Dict[str, Any]:
         if not self._state_path.exists():
@@ -1332,22 +1518,474 @@ class DesktopConnectorManager:
         try:
             if slug in BUILTIN_SPECS:
                 res = self._exec_builtin(slug, tool, args)
+                self._health_ok(slug)
                 return json.dumps({"status": "success", "connector": slug, "tool": tool, "result": res}, ensure_ascii=False)
             if self._mcp is not None:
                 tmap = self._mcp.ensure_started(timeout=20) or {}
                 for alias, entry in tmap.items():
                     if entry.get("server") == slug and entry.get("tool") == tool:
                         out = self._mcp.call(alias, args)
+                        self._health_ok(slug)
                         return json.dumps({"status": "success", "connector": slug, "tool": tool, "result": out}, ensure_ascii=False)
                 return json.dumps({"status": "error", "error": f"Tool '{tool}' not found on connector '{slug}'."}, ensure_ascii=False)
         except Exception as e:
-            return json.dumps({"status": "error", "connector": slug, "tool": tool, "error": f"{type(e).__name__}: {e}"}, ensure_ascii=False)
+            notice = self._health_fail(slug, e)
+            payload: Dict[str, Any] = {"status": "error", "connector": slug, "tool": tool,
+                                       "error": f"{type(e).__name__}: {e}"}
+            if notice:
+                payload["notice"] = notice
+            return json.dumps(payload, ensure_ascii=False)
         return json.dumps({"status": "error", "error": f"Connector '{slug}' unavailable."}, ensure_ascii=False)
+
+    # ---------- full-coverage extensions (official public APIs) ----------
+    # Each method implements the rest of a service's public API surface; a
+    # tool name it does not know returns _UNHANDLED so the legacy branch (or
+    # the "unknown tool" error) still applies.
+
+    def _ext_kaggle(self, tool: str, args: Dict[str, Any], cfg: Dict[str, str]) -> Any:
+        auth = resolve_kaggle_auth(cfg)
+        if not auth:
+            raise RuntimeError("Kaggle API credentials are not set. Open Settings \u2192 Connectors \u2192 Kaggle \u2192 Configure.")
+        base = "https://www.kaggle.com/api/v1"
+        if tool == "list_kernels":
+            q = urllib.parse.quote(str(args.get("search") or ""))
+            page = max(1, int(args.get("page") or 1))
+            items = _http_json(f"{base}/kernels/list?group=everyone&search={q}&page={page}", headers=auth)
+            return [{"ref": k.get("ref"), "title": k.get("title"), "language": k.get("language"),
+                     "status": k.get("status"), "votes": k.get("totalVotes"),
+                     "url": f"https://www.kaggle.com/code/{k.get('ref')}"} for k in (items if isinstance(items, list) else [])[:20]]
+        if tool == "kernel_status":
+            ref = urllib.parse.quote(str(args["kernel_ref"]).strip())
+            st = _http_json(f"{base}/kernels/status?kernelRef={ref}", headers=auth)
+            return {"status": st.get("status"), "failureMessage": st.get("failureMessage")}
+        if tool == "kernel_output":
+            ref = urllib.parse.quote(str(args["kernel_ref"]).strip())
+            out = _http_json(f"{base}/kernels/output?kernelRef={ref}", headers=auth)
+            blobs = out.get("blobs") if isinstance(out, dict) else out
+            return [{"name": b.get("name"), "size": b.get("totalBytes"),
+                     "url": b.get("url")} for b in (blobs or [])[:20]]
+        if tool == "push_kernel":
+            # The official CLI's "kernels push": upload metadata + code files;
+            # Kaggle then RUNS the notebook/kernel and reports status.
+            meta = args.get("metadata")
+            if isinstance(meta, str):
+                meta = json.loads(meta)
+            meta = dict(meta or {})
+            for key in ("id", "title", "language", "kernelType"):
+                if not meta.get(key):
+                    raise ValueError(f"kernel metadata needs '{key}' (e.g. id='user/slug', language='python', kernelType='notebook').")
+            meta.setdefault("isGpuEnabled", False)
+            meta.setdefault("isInternetEnabled", True)
+            paths = [str(x) for x in (args.get("files") or [])]
+            files: List[Tuple[str, str, bytes]] = []
+            ws = self._workspace_provider()
+            for i, rel in enumerate(paths[:10], start=1):
+                path = Path(rel)
+                if not path.is_absolute() and ws:
+                    path = Path(ws) / rel
+                if not path.is_file():
+                    raise ValueError(f"Kernel file not found: {rel}")
+                files.append((f"file{i}", path.name, path.read_bytes()[:8_000_000]))
+            if not files:
+                raise ValueError("Provide 'files': workspace-relative paths of the notebook/script to run.")
+            return _http_multipart(f"{base}/kernels/push", headers=auth,
+                                   fields={"kernelMetadata": json.dumps(meta)}, files=files)
+        if tool == "list_datasets":
+            q = urllib.parse.quote(str(args.get("search") or ""))
+            page = max(1, int(args.get("page") or 1))
+            items = _http_json(f"{base}/datasets/list?search={q}&page={page}", headers=auth)
+            return [{"ref": d.get("ref"), "title": d.get("title"), "size": d.get("totalBytes"),
+                     "url": f"https://www.kaggle.com/datasets/{d.get('ref')}"} for d in (items if isinstance(items, list) else [])[:20]]
+        if tool == "create_dataset_version":
+            meta = args.get("metadata")
+            if isinstance(meta, str):
+                meta = json.loads(meta)
+            meta = dict(meta or {})
+            if not meta.get("title") or not meta.get("slug") or not meta.get("owner"):
+                raise ValueError("dataset metadata needs 'owner', 'slug' and 'title'.")
+            paths = [str(x) for x in (args.get("files") or [])]
+            files = []
+            ws = self._workspace_provider()
+            for i, rel in enumerate(paths[:50], start=1):
+                path = Path(rel)
+                if not path.is_absolute() and ws:
+                    path = Path(ws) / rel
+                if not path.is_file():
+                    raise ValueError(f"Dataset file not found: {rel}")
+                files.append((f"file{i}", path.name, path.read_bytes()[:200_000_000]))
+            if not files:
+                raise ValueError("Provide 'files': workspace-relative paths to upload.")
+            return _http_multipart(f"{base}/datasets/create", headers=auth,
+                                   fields={"datasetMetadata": json.dumps(meta)}, files=files)
+        if tool == "list_models":
+            q = urllib.parse.quote(str(args.get("search") or ""))
+            items = _http_json(f"{base}/models/list?search={q}", headers=auth)
+            return [{"ref": m.get("ref"), "title": m.get("title"),
+                     "url": m.get("url")} for m in (items if isinstance(items, list) else [])[:20]]
+        return _UNHANDLED
+
+    def _ext_github(self, tool: str, args: Dict[str, Any], cfg: Dict[str, str]) -> Any:
+        token = cfg.get("token") or os.environ.get("GITHUB_TOKEN") or ""
+        if not token:
+            return _UNHANDLED
+        hdr = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+        repo = str(args.get("repo") or "").strip()
+        limit = max(1, min(int(args.get("limit") or 10), 30))
+        if tool == "list_repos":
+            user = str(args.get("user") or "").strip()
+            url = f"https://api.github.com/users/{user}/repos?per_page={limit}" if user else f"https://api.github.com/user/repos?per_page={limit}"
+            return [{"full_name": r.get("full_name"), "private": r.get("private"),
+                     "default_branch": r.get("default_branch"), "url": r.get("html_url")} for r in _http_json(url, headers=hdr)]
+        if not repo:
+            raise ValueError("Provide 'repo' as 'owner/name'.")
+        if tool == "get_file":
+            path = urllib.parse.quote(str(args["path"]).strip())
+            item = _http_json(f"https://api.github.com/repos/{repo}/contents/{path}", headers=hdr)
+            content = base64.b64decode(item.get("content") or b"").decode("utf-8", errors="replace") if item.get("encoding") == "base64" else ""
+            return {"path": item.get("path"), "sha": item.get("sha"), "size": item.get("size"), "text": content[:20000]}
+        if tool == "write_file":
+            path = urllib.parse.quote(str(args["path"]).strip())
+            body = {"message": str(args.get("message") or f"update {args['path']}"),
+                    "content": base64.b64encode(str(args["content"]).encode("utf-8")).decode("ascii")}
+            if args.get("sha"):
+                body["sha"] = str(args["sha"])
+            done = _http_json(f"https://api.github.com/repos/{repo}/contents/{path}", method="PUT", headers=hdr, body=body)
+            return {"path": (done.get("content") or {}).get("path"), "sha": (done.get("content") or {}).get("sha")}
+        if tool == "list_commits":
+            items = _http_json(f"https://api.github.com/repos/{repo}/commits?per_page={limit}", headers=hdr)
+            return [{"sha": (c.get("sha") or "")[:10], "message": (c.get("commit") or {}).get("message", "")[:160],
+                     "date": ((c.get("commit") or {}).get("author") or {}).get("date")} for c in items]
+        if tool == "comment_issue":
+            num = int(args["number"])
+            done = _http_json(f"https://api.github.com/repos/{repo}/issues/{num}/comments", method="POST", headers=hdr, body={"body": str(args["body"])})
+            return {"url": done.get("html_url")}
+        if tool == "set_issue_state":
+            num = int(args["number"])
+            state = "closed" if str(args.get("state") or "closed") == "closed" else "open"
+            done = _http_json(f"https://api.github.com/repos/{repo}/issues/{num}", method="PATCH", headers=hdr, body={"state": state})
+            return {"number": done.get("number"), "state": done.get("state")}
+        if tool == "create_pull":
+            done = _http_json(f"https://api.github.com/repos/{repo}/pulls", method="POST", headers=hdr,
+                              body={"title": str(args["title"]), "head": str(args["head"]),
+                                    "base": str(args["base"]), "body": str(args.get("body") or "")})
+            return {"number": done.get("number"), "url": done.get("html_url")}
+        if tool == "merge_pull":
+            num = int(args["number"])
+            done = _http_json(f"https://api.github.com/repos/{repo}/pulls/{num}/merge", method="PUT", headers=hdr,
+                              body={"merge_method": str(args.get("merge_method") or "merge")})
+            return {"merged": done.get("merged"), "message": done.get("message")}
+        if tool == "list_workflows":
+            res = _http_json(f"https://api.github.com/repos/{repo}/actions/workflows", headers=hdr)
+            return [{"id": w.get("id"), "name": w.get("name"), "state": w.get("state")} for w in (res.get("workflows") or [])]
+        if tool == "trigger_workflow":
+            wid = urllib.parse.quote(str(args["workflow_id"]))
+            _http_json(f"https://api.github.com/repos/{repo}/actions/workflows/{wid}/dispatches", method="POST", headers=hdr,
+                       body={"ref": str(args.get("ref") or "main")})
+            return {"dispatched": True}
+        if tool == "create_release":
+            done = _http_json(f"https://api.github.com/repos/{repo}/releases", method="POST", headers=hdr,
+                              body={"tag_name": str(args["tag"]), "name": str(args.get("name") or args["tag"]),
+                                    "body": str(args.get("body") or "")})
+            return {"tag": done.get("tag_name"), "url": done.get("html_url")}
+        return _UNHANDLED
+
+    def _ext_notion(self, tool: str, args: Dict[str, Any], cfg: Dict[str, str]) -> Any:
+        token = cfg.get("token")
+        if not token:
+            return _UNHANDLED
+        hdr = {"Authorization": f"Bearer {token}", "Notion-Version": "2022-06-28"}
+        if tool == "list_databases":
+            res = _http_json("https://api.notion.com/v1/search", method="POST", headers=hdr,
+                             body={"filter": {"value": "database", "property": "object"}, "page_size": 25})
+            return [{"id": d.get("id"), "title": "".join(t.get("plain_text") or "" for t in (d.get("title") or [])),
+                     "url": d.get("url")} for d in (res.get("results") or [])]
+        if tool == "query_database":
+            did = str(args["database_id"]).strip()
+            res = _http_json(f"https://api.notion.com/v1/databases/{did}/query", method="POST", headers=hdr,
+                             body={"page_size": max(1, min(int(args.get("limit") or 20), 50))})
+            rows = []
+            for page in (res.get("results") or []):
+                props = {}
+                for name, prop in (page.get("properties") or {}).items():
+                    ptype = prop.get("type") or ""
+                    value = prop.get(ptype)
+                    if isinstance(value, list):
+                        value = "".join(rt.get("plain_text") or "" for rt in value)
+                    props[name] = value
+                rows.append({"id": page.get("id"), "url": page.get("url"), "properties": props})
+            return rows
+        if tool == "update_page":
+            pid = str(args["page_id"]).strip()
+            done = _http_json(f"https://api.notion.com/v1/pages/{pid}", method="PATCH", headers=hdr,
+                              body={"properties": args.get("properties") or {}})
+            return {"id": done.get("id"), "url": done.get("url")}
+        if tool == "list_blocks":
+            bid = str(args["block_id"]).strip()
+            res = _http_json(f"https://api.notion.com/v1/blocks/{bid}/children?page_size=50", headers=hdr)
+            out = []
+            for b in (res.get("results") or []):
+                btype = b.get("type") or ""
+                rich = (b.get(btype) or {}).get("rich_text") or []
+                out.append({"id": b.get("id"), "type": btype,
+                            "text": "".join(rt.get("plain_text") or "" for rt in rich)})
+            return out
+        if tool == "delete_block":
+            bid = str(args["block_id"]).strip()
+            done = _http_json(f"https://api.notion.com/v1/blocks/{bid}", method="DELETE", headers=hdr)
+            return {"deleted": bool(done.get("archived")) or True}
+        if tool == "create_comment":
+            done = _http_json("https://api.notion.com/v1/comments", method="POST", headers=hdr,
+                              body={"parent": {"page_id": str(args["page_id"]).strip()},
+                                    "rich_text": [{"text": {"content": str(args["text"])}}]})
+            return {"id": done.get("id")}
+        return _UNHANDLED
+
+    def _ext_google_drive(self, tool: str, args: Dict[str, Any], cfg: Dict[str, str]) -> Any:
+        token = cfg.get("access_token")
+        if not token:
+            return _UNHANDLED
+        hdr = {"Authorization": f"Bearer {token}"}
+        if tool == "upload_text_file":
+            meta = json.dumps({"name": str(args["name"]),
+                               "parents": [str(args["folder_id"])] if args.get("folder_id") else []}).encode("utf-8")
+            body = (b"--arena\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + meta +
+                    b"\r\n--arena\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" +
+                    str(args["content"]).encode("utf-8") + b"\r\n--arena--\r\n")
+            req = urllib.request.Request(
+                "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart",
+                data=body, method="POST",
+                headers=dict(hdr, **{"Content-Type": 'multipart/related; boundary="arena"'}))
+            with urllib.request.urlopen(req, timeout=40) as resp:
+                done = json.loads(resp.read(256_000).decode("utf-8", errors="replace"))
+            return {"id": done.get("id"), "name": done.get("name"), "url": done.get("webViewLink")}
+        fid = urllib.parse.quote(str(args.get("file_id") or "").strip())
+        if tool == "update_file_text":
+            req = urllib.request.Request(
+                f"https://www.googleapis.com/upload/drive/v3/files/{fid}?uploadType=media",
+                data=str(args["content"]).encode("utf-8"), method="PATCH",
+                headers=dict(hdr, **{"Content-Type": "text/plain; charset=UTF-8"}))
+            with urllib.request.urlopen(req, timeout=40) as resp:
+                done = json.loads(resp.read(256_000).decode("utf-8", errors="replace"))
+            return {"id": done.get("id"), "modifiedTime": done.get("modifiedTime")}
+        if tool == "delete_file":
+            _http_json(f"https://www.googleapis.com/drive/v3/files/{fid}", method="DELETE", headers=hdr)
+            return {"deleted": True}
+        if tool == "copy_file":
+            done = _http_json(f"https://www.googleapis.com/drive/v3/files/{fid}/copy", method="POST", headers=hdr,
+                              body={"name": str(args.get("name") or "Copy")})
+            return {"id": done.get("id"), "name": done.get("name"), "url": done.get("webViewLink")}
+        if tool == "move_file":
+            add = str(args.get("add_parent_id") or "")
+            remove = str(args.get("remove_parent_id") or "")
+            q = urllib.parse.urlencode({k: v for k, v in (("addParents", add), ("removeParents", remove)) if v})
+            done = _http_json(f"https://www.googleapis.com/drive/v3/files/{fid}?{q}", method="PATCH", headers=hdr, body={})
+            return {"id": done.get("id"), "parents": done.get("parents")}
+        if tool == "create_folder":
+            done = _http_json("https://www.googleapis.com/drive/v3/files", method="POST", headers=hdr,
+                              body={"name": str(args["name"]), "mimeType": "application/vnd.google-apps.folder",
+                                    "parents": [str(args["parent_id"])] if args.get("parent_id") else []})
+            return {"id": done.get("id"), "name": done.get("name")}
+        if tool == "share_file":
+            body = {"role": str(args.get("role") or "reader"), "type": str(args.get("type") or "anyone")}
+            if args.get("email"):
+                body = {"role": str(args.get("role") or "reader"), "type": "user", "emailAddress": str(args["email"])}
+            done = _http_json(f"https://www.googleapis.com/drive/v3/files/{fid}/permissions", method="POST", headers=hdr, body=body)
+            return {"permission_id": done.get("id"), "role": done.get("role")}
+        if tool == "list_comments":
+            res = _http_json(f"https://www.googleapis.com/drive/v3/files/{fid}/comments?pageSize=20", headers=hdr)
+            return [{"id": c.get("id"), "author": (c.get("author") or {}).get("displayName"),
+                     "content": c.get("content")} for c in (res.get("comments") or [])]
+        if tool == "add_comment":
+            done = _http_json(f"https://www.googleapis.com/drive/v3/files/{fid}/comments", method="POST", headers=hdr,
+                              body={"content": str(args["content"])})
+            return {"id": done.get("id")}
+        return _UNHANDLED
+
+    def _ext_gmail(self, tool: str, args: Dict[str, Any], cfg: Dict[str, str]) -> Any:
+        token = cfg.get("access_token")
+        if not token:
+            return _UNHANDLED
+        hdr = {"Authorization": f"Bearer {token}"}
+        base = "https://gmail.googleapis.com/gmail/v1/users/me"
+        if tool == "list_labels":
+            res = _http_json(f"{base}/labels", headers=hdr)
+            return [{"id": l.get("id"), "name": l.get("name")} for l in (res.get("labels") or [])]
+        if tool == "modify_message_labels":
+            mid = urllib.parse.quote(str(args["message_id"]).strip())
+            done = _http_json(f"{base}/messages/{mid}/modify", method="POST", headers=hdr,
+                              body={"addLabelIds": list(args.get("add_labels") or []),
+                                    "removeLabelIds": list(args.get("remove_labels") or [])})
+            return {"id": done.get("id"), "labels": done.get("labelIds")}
+        if tool == "trash_message":
+            mid = urllib.parse.quote(str(args["message_id"]).strip())
+            done = _http_json(f"{base}/messages/{mid}/trash", method="POST", headers=hdr, body={})
+            return {"id": done.get("id"), "labels": done.get("labelIds")}
+        if tool == "list_threads":
+            limit = max(1, min(int(args.get("limit") or 10), 25))
+            q = urllib.parse.quote(str(args.get("query") or ""))
+            res = _http_json(f"{base}/threads?maxResults={limit}&q={q}", headers=hdr)
+            return [{"id": t.get("id"), "snippet": t.get("snippet"), "historyId": t.get("historyId")} for t in (res.get("threads") or [])]
+        if tool == "read_thread":
+            tid = urllib.parse.quote(str(args["thread_id"]).strip())
+            res = _http_json(f"{base}/threads/{tid}", headers=hdr)
+            msgs = []
+            for m in (res.get("messages") or []):
+                heads = {h.get("name"): h.get("value") for h in ((m.get("payload") or {}).get("headers") or [])
+                         if h.get("name") in ("From", "To", "Subject", "Date")}
+                msgs.append({"id": m.get("id"), "headers": heads, "snippet": m.get("snippet")})
+            return {"id": res.get("id"), "messages": msgs}
+        if tool == "create_draft":
+            em = EmailMessage()
+            em["To"] = str(args["to"])
+            em["Subject"] = str(args["subject"])
+            em.set_content(str(args["body"]))
+            raw = base64.urlsafe_b64encode(em.as_bytes()).decode("ascii")
+            done = _http_json(f"{base}/drafts", method="POST", headers=hdr, body={"message": {"raw": raw}})
+            return {"draft_id": done.get("id")}
+        if tool == "send_draft":
+            did = urllib.parse.quote(str(args["draft_id"]).strip())
+            done = _http_json(f"{base}/drafts/send", method="POST", headers=hdr, body={"id": did})
+            return {"sent_id": done.get("id")}
+        if tool == "get_attachment":
+            mid = urllib.parse.quote(str(args["message_id"]).strip())
+            aid = urllib.parse.quote(str(args["attachment_id"]).strip())
+            res = _http_json(f"{base}/messages/{mid}/attachments/{aid}", headers=hdr)
+            blob = base64.urlsafe_b64decode(str(res.get("data") or "") + "==")
+            ws = self._workspace_provider()
+            if not ws or not Path(ws).is_dir():
+                return {"size": len(blob), "saved": None,
+                        "note": "Select a Workspace folder to save attachments."}
+            name = str(args.get("name") or "attachment.bin").replace("/", "_")
+            dest = Path(ws) / "attachments" / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(blob)
+            return {"size": len(blob), "saved": str(dest)}
+        return _UNHANDLED
+
+    def _ext_telegram(self, tool: str, args: Dict[str, Any], cfg: Dict[str, str]) -> Any:
+        btok = cfg.get("bot_token")
+        if not btok:
+            return _UNHANDLED
+        base = f"https://api.telegram.org/bot{btok}"
+        cid = str(args.get("chat_id") or cfg.get("default_chat_id") or "").strip()
+        if tool == "send_photo":
+            if not cid:
+                raise ValueError("Provide `chat_id` or configure Default Chat ID.")
+            return _http_json(f"{base}/sendPhoto", method="POST",
+                              body={"chat_id": cid, "photo": str(args["photo"]), "caption": str(args.get("caption") or "")})
+        if tool == "send_document":
+            if not cid:
+                raise ValueError("Provide `chat_id` or configure Default Chat ID.")
+            return _http_json(f"{base}/sendDocument", method="POST",
+                              body={"chat_id": cid, "document": str(args["document"]), "caption": str(args.get("caption") or "")})
+        if tool == "edit_message":
+            return _http_json(f"{base}/editMessageText", method="POST",
+                              body={"chat_id": cid, "message_id": int(args["message_id"]), "text": str(args["text"])})
+        if tool == "delete_message":
+            return _http_json(f"{base}/deleteMessage", method="POST",
+                              body={"chat_id": cid, "message_id": int(args["message_id"])})
+        if tool == "forward_message":
+            return _http_json(f"{base}/forwardMessage", method="POST",
+                              body={"chat_id": cid, "from_chat_id": str(args["from_chat_id"]),
+                                    "message_id": int(args["message_id"])})
+        if tool == "send_chat_action":
+            return _http_json(f"{base}/sendChatAction", method="POST",
+                              body={"chat_id": cid, "action": str(args.get("action") or "typing")})
+        if tool == "get_chat":
+            return _http_json(f"{base}/getChat", method="POST", body={"chat_id": cid or str(args["chat_id"])})
+        if tool == "download_file":
+            info = _http_json(f"{base}/getFile", method="POST", body={"file_id": str(args["file_id"])})
+            fpath = (info.get("result") or {}).get("file_path")
+            if not fpath:
+                raise RuntimeError(f"Telegram returned no file path: {info}")
+            req = urllib.request.Request(f"https://api.telegram.org/file/bot{btok}/{fpath}")
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                blob = resp.read(20_000_000)
+            ws = self._workspace_provider()
+            if not ws or not Path(ws).is_dir():
+                raise RuntimeError("Select a Workspace folder first so Telegram files have a destination.")
+            dest = Path(ws) / "telegram" / Path(fpath).name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(blob)
+            return {"size": len(blob), "saved": str(dest)}
+        return _UNHANDLED
+
+    def _ext_slack(self, tool: str, args: Dict[str, Any], cfg: Dict[str, str]) -> Any:
+        btok = cfg.get("bot_token")
+        if not btok:
+            return _UNHANDLED
+        hdr = {"Authorization": f"Bearer {btok}"}
+        if tool == "read_thread":
+            cid = urllib.parse.quote(str(args["channel_id"]).strip())
+            ts = urllib.parse.quote(str(args["thread_ts"]).strip())
+            res = _http_json(f"https://slack.com/api/conversations.replies?channel={cid}&ts={ts}&limit=50", headers=hdr)
+            return [{"ts": m.get("ts"), "user": m.get("user"), "text": m.get("text")} for m in (res.get("messages") or [])]
+        if tool == "post_reply":
+            return _http_json("https://slack.com/api/chat.postMessage", method="POST", headers=hdr,
+                              body={"channel": str(args["channel_id"]), "text": str(args["text"]),
+                                    "thread_ts": str(args["thread_ts"])})
+        if tool == "add_reaction":
+            return _http_json("https://slack.com/api/reactions.add", method="POST", headers=hdr,
+                              body={"channel": str(args["channel_id"]), "timestamp": str(args["timestamp"]),
+                                    "name": str(args["name"])})
+        if tool == "list_users":
+            res = _http_json("https://slack.com/api/users.list", headers=hdr)
+            return [{"id": u.get("id"), "name": u.get("name"), "real_name": (u.get("profile") or {}).get("real_name")}
+                    for u in (res.get("members") or [])]
+        if tool == "search_messages":
+            q = urllib.parse.quote(str(args["query"]))
+            res = _http_json(f"https://slack.com/api/search.messages?query={q}&count=15", headers=hdr)
+            return [{"channel": (m.get("channel") or {}).get("name"), "user": m.get("username"),
+                     "text": m.get("text")} for m in ((res.get("messages") or {}).get("matches") or [])]
+        if tool == "upload_file":
+            content = str(args["content"]).encode("utf-8")
+            return _http_multipart("https://slack.com/api/files.upload", headers=hdr,
+                                   fields={"channels": str(args.get("channel_id") or ""),
+                                           "title": str(args.get("title") or "file"),
+                                           "filename": str(args.get("filename") or "file.txt")},
+                                   files=[("file", str(args.get("filename") or "file.txt"), content)])
+        return _UNHANDLED
+
+    def _ext_discord(self, tool: str, args: Dict[str, Any], cfg: Dict[str, str]) -> Any:
+        btok = cfg.get("bot_token")
+        if not btok:
+            return _UNHANDLED
+        hdr = {"Authorization": f"Bot {btok}"}
+        base = "https://discord.com/api/v10"
+        if tool == "list_guilds":
+            return [{"id": g.get("id"), "name": g.get("name")} for g in _http_json(f"{base}/users/@me/guilds", headers=hdr)]
+        if tool == "list_channels":
+            gid = urllib.parse.quote(str(args["guild_id"]).strip())
+            return [{"id": c.get("id"), "name": c.get("name"), "type": c.get("type")}
+                    for c in _http_json(f"{base}/guilds/{gid}/channels", headers=hdr)]
+        cid = urllib.parse.quote(str(args.get("channel_id") or "").strip())
+        mid = urllib.parse.quote(str(args.get("message_id") or "").strip())
+        if tool == "edit_message":
+            done = _http_json(f"{base}/channels/{cid}/messages/{mid}", method="PATCH", headers=hdr,
+                              body={"content": str(args["content"])})
+            return {"id": done.get("id"), "content": done.get("content")}
+        if tool == "delete_message":
+            _http_json(f"{base}/channels/{cid}/messages/{mid}", method="DELETE", headers=hdr)
+            return {"deleted": True}
+        if tool == "add_reaction":
+            emoji = urllib.parse.quote(str(args["emoji"]))
+            _http_json(f"{base}/channels/{cid}/messages/{mid}/reactions/{emoji}", method="PUT", headers=hdr)
+            return {"reacted": True}
+        if tool == "list_members":
+            gid = urllib.parse.quote(str(args["guild_id"]).strip())
+            return [{"id": (m.get("user") or {}).get("id"), "name": (m.get("user") or {}).get("username"),
+                     "nick": m.get("nick")} for m in _http_json(f"{base}/guilds/{gid}/members?limit=100", headers=hdr)]
+        return _UNHANDLED
 
     # ---------- built-in execution ----------
 
     def _exec_builtin(self, slug: str, tool: str, args: Dict[str, Any]) -> Any:
         cfg = self._connector_cfg(slug)
+        ext = getattr(self, "_ext_" + slug, None)
+        if ext is not None:
+            value = ext(tool, args, cfg)
+            if value is not _UNHANDLED:
+                return value
 
         if slug == "roblox_studio":
             detected_cmd = find_roblox_studio_mcp(cfg.get("mcp_path") or "")
@@ -1771,6 +2409,53 @@ class DesktopConnectorManager:
                 }
         return {GATEWAY_SERVER_NAME: {"tools": tools}}
 
+    # ---------- network health ----------
+    _REGION_MARKERS = ("HTTP 401", "HTTP 403", "HTTP 407", "HTTP 451", "region",
+                       "country", "unavailable in", "not available in", "blocked",
+                       "forbidden", "sign-in required", "connection reset")
+
+    def _health_ok(self, slug: str) -> None:
+        entry = self._health.get(str(slug))
+        if entry:
+            entry["fails"] = 0
+
+    def _health_fail(self, slug: str, exc: Exception) -> Optional[str]:
+        """Count region/auth refusals; the third in a row turns the connector
+        OFF by itself and returns the notice the agent and the chat show."""
+        slug = str(slug or "")
+        message = str(exc)
+        if not slug or not any(m in message for m in self._REGION_MARKERS):
+            return None
+        now = time.time()
+        entry = self._health.setdefault(slug, {"fails": 0, "last": 0.0, "off": False})
+        if now - float(entry.get("last") or 0.0) > 1800:
+            entry["fails"] = 0  # half an hour of silence: give it one more try
+        entry["fails"] = int(entry.get("fails") or 0) + 1
+        entry["last"] = now
+        entry["error"] = message[:200]
+        if entry["fails"] >= 3 and not entry.get("off"):
+            entry["off"] = True
+            entry["off_at"] = now
+            try:
+                self.set_enabled(slug, False)
+            except Exception:
+                pass
+            return (f"Connector '{slug}' turned itself OFF: {entry['fails']} refusals in a row "
+                    f"from this network ({message[:160]}). It is not broken — this network cannot "
+                    f"reach it. Re-enable it in Settings \u25b8 Connectors when the network changes; "
+                    f"until then use the enabled local connectors and built-in functions.")
+        return None
+
+    def health_note(self) -> str:
+        bad = [f"{slug} ({str(entry.get('error') or '')[:90]})"
+               for slug, entry in sorted(self._health.items())
+               if entry.get("off") or entry.get("fails")]
+        if not bad:
+            return ""
+        return ("  \u2022 Unreachable from this network (auto-OFF or refusing; prefer the enabled "
+                "local connectors and built-in functions, do not retry until the network changes): "
+                + "; ".join(bad))
+
     def prompt_status_note(self, xml_syntax: bool = False) -> str:
         all_items = self.list_all().get("connectors") or []
         on_list = [f"{c['slug']} ({c['title']})" for c in all_items if c.get("enabled")]
@@ -1782,6 +2467,9 @@ class DesktopConnectorManager:
             f"  • Enabled Desktop connectors (ON): {', '.join(on_list) if on_list else 'none'}",
             f"  • Disabled Desktop connectors (OFF, can be enabled in 1 click): {', '.join(off_list) if off_list else 'none'}",
         ]
+        note = self.health_note()
+        if note:
+            lines.append(note)
         if xml_syntax:
             lines.extend([
                 "How to use Arena Desktop connectors (write plain XML tags, NOT inside code fences):",

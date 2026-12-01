@@ -37,7 +37,7 @@ def uploads(monkeypatch):
         if path.endswith("generate-upload-url"):
             return {"uploadUrl": "https://storage.example/put", "key": "k-1"}, None, 200
         if path.endswith("get-signed-url"):
-            assert body == {"key": "k-1"}
+            assert body["key"] in ("k-1", "k-a")
             return {"url": "https://storage.example/signed/a.png"}, None, 200
         raise AssertionError(f"unexpected arena call {path}")
 
@@ -48,7 +48,19 @@ def uploads(monkeypatch):
     monkeypatch.setattr(web, "_arena_post_json", fake_post_json)
     monkeypatch.setattr(web, "_storage_put", fake_put)
     monkeypatch.setattr(web, "_signed_in_somewhere", lambda client: True)
-    monkeypatch.setattr(web, "get_client", lambda: object())
+    class _ProbeResp:
+        status_code = 200
+        def close(self): pass
+
+    class _ProbeSession:
+        def get(self, url, stream=True, timeout=30):
+            calls["arena"].append(("cas-probe", url))
+            return _ProbeResp()
+
+    class _ProbeClient:
+        session = _ProbeSession()
+
+    monkeypatch.setattr(web, "get_client", lambda: _ProbeClient())
     return web.app.test_client(), calls
 
 
@@ -85,7 +97,10 @@ def test_agent_upload_is_content_addressed(uploads):
     assert resp.status_code == 200, resp.get_json()
     digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
     out = resp.get_json()
+    # v6.12.7: the part url is the hash path; the mint key rides alongside
     assert out["url"] == f"/api/chat/workspace/cas/user/{digest}"
+    assert out["key"] == "k-a"
+    assert out["hash"] == digest
     assert out["mediaType"] == "text/markdown" and out["filename"] == "notes.md"
     _, body = calls["arena"][0]
     assert body == {"hash": digest, "contentType": "text/markdown", "size": len(data)}
@@ -128,13 +143,15 @@ def test_upload_requires_sign_in(monkeypatch):
 
 def test_request_attachments_sanitizes_and_caps():
     data = {"attachments": [
-        {"name": "a.png", "contentType": "image/png", "url": "https://x/a.png", "size": 5, "junk": 1},
+        {"name": "a.png", "contentType": "image/png",
+         "url": "https://arena.ai/api/chat/workspace/cas/user/a", "size": 5, "junk": 1},
         "not-a-dict",
         {"filename": "b.pdf", "mediaType": "application/pdf", "url": "/api/chat/workspace/cas/user/x"},
     ]}
     out, err = web._request_attachments(data, native_agent_files=False)
     assert err is None
-    assert out == [{"name": "a.png", "contentType": "image/png", "url": "https://x/a.png", "size": 5},
+    assert out == [{"name": "a.png", "contentType": "image/png",
+                    "url": "https://arena.ai/api/chat/workspace/cas/user/a", "size": 5},
                    {"name": "b.pdf", "contentType": "application/pdf",
                     "url": "/api/chat/workspace/cas/user/x", "size": 0}]
     out, err = web._request_attachments(data, native_agent_files=True)
@@ -224,3 +241,122 @@ def test_model_input_support_treats_tag_absence_as_unknown():
     assert models.model_input_support({
         "capabilities": {"inputCapabilities": {"text": {}, "image": False}}
     }) == {"image": False, "file": False}
+
+
+def test_agent_turn_rejects_unsupported_attachment_types():
+    """A video file part kills Arena's agent turn with a generic error card."""
+    import arena.web.app as wa
+    ok, err = wa._request_attachments({"attachments": [
+        {"name": "rick.mp4", "mediaType": "video/mp4", "url": "/api/chat/workspace/cas/user/abc"}
+    ]}, True)
+    assert ok is None and "video" in err.lower()
+
+
+def test_agent_turn_rejects_non_cas_upload_links():
+    """A stale/local upload link would die inside the agent turn."""
+    import arena.web.app as wa
+    ok, err = wa._request_attachments({"attachments": [
+        {"name": "img.png", "mediaType": "image/png", "url": "http://127.0.0.1:1234/preview.png"}
+    ]}, True)
+    assert ok is None and "stale" in err.lower()
+    ok, err = wa._request_attachments({"attachments": [
+        {"name": "img.png", "mediaType": "image/png", "url": "https://arena.ai/api/chat/workspace/cas/user/xyz"}
+    ]}, True)
+    assert err is None and ok
+    # user_message() later trims the arena.ai origin to the same-origin CAS path
+    assert ok[0]["url"] == "https://arena.ai/api/chat/workspace/cas/user/xyz"
+    # v6.12.4: a signed R2 read URL is readable by the runtime too
+    ok, err = wa._request_attachments({"attachments": [
+        {"name": "img.png", "mediaType": "image/png",
+         "url": "https://messages-prod.r2.cloudflarestorage.com/a/b.png?X-Amz-Signature=c"}
+    ]}, True)
+    assert err is None and ok
+
+
+def _fake_upload_env(monkeypatch, mint_key, probe_status=200, signed=True):
+    import arena.web.app as wa
+    calls = []
+
+    def fake_post_json(path, body, timeout=60):
+        calls.append((path, body))
+        if path.endswith("generate-agent-upload-url"):
+            return {"uploadUrl": "https://storage.example/put",
+                    "key": mint_key}, None, 200
+        return ({"url": "https://storage.example/signed/x"} if signed else {}), \
+            (None if signed else "nope"), 200
+
+    class _Resp:
+        def __init__(self, status): self.status_code = status
+        def close(self): pass
+
+    class _Sess:
+        def get(self, url, stream=True, timeout=30):
+            calls.append(("probe", url))
+            return _Resp(probe_status)
+
+    class _Client:
+        session = _Sess()
+
+    monkeypatch.setattr(wa, "_arena_post_json", fake_post_json)
+    monkeypatch.setattr(wa, "_storage_put", lambda *a, **k: None)
+    monkeypatch.setattr(wa, "_signed_in_somewhere", lambda client: True)
+    monkeypatch.setattr(wa, "get_client", lambda: _Client())
+    return wa, calls
+
+
+def test_agent_upload_returns_hash_path_and_mint_key(monkeypatch):
+    """v6.12.7: part url is the hash path; the mint key rides alongside."""
+    import base64 as b64
+    import hashlib
+    wa, calls = _fake_upload_env(monkeypatch, "cas/users/u1/obj9")
+    png = _png_bytes()
+    digest = b64.urlsafe_b64encode(hashlib.sha256(png).digest()).decode().rstrip("=")
+    client = wa.app.test_client()
+    resp = client.post("/api/uploads", data={
+        "file": (io.BytesIO(png), "p.png"), "kind": "agent"},
+        content_type="multipart/form-data")
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    body = resp.get_json()
+    assert body["url"] == f"/api/chat/workspace/cas/user/{digest}"
+    assert body["key"] == "cas/users/u1/obj9"
+    # no finalize call, no probes: the website's agent path does neither
+    paths = [c[0] for c in calls if isinstance(c[0], str)]
+    assert not any(x.endswith("get-signed-url") for x in paths)
+    assert not any(c[0] == "probe" for c in calls)
+
+
+def test_request_attachments_keeps_mint_key():
+    """The key must survive the sanitizer into the turn attachments."""
+    import arena.web.app as wa
+    out, err = wa._request_attachments({"attachments": [
+        {"name": "img.png", "mediaType": "image/png", "size": 5,
+         "url": "/api/chat/workspace/cas/user/xyz", "key": "cas/users/u1/obj9"}
+    ]}, True)
+    assert err is None and out[0]["key"] == "cas/users/u1/obj9"
+
+
+
+def test_cas_proxy_route_serves_objects(monkeypatch):
+    import arena.web.app as wa
+
+    class _Resp:
+        status_code = 200
+        content = b"PNGDATA"
+        headers = {"Content-Type": "image/png"}
+        def close(self): pass
+
+    class _Sess:
+        def get(self, url, stream=True, timeout=60):
+            assert url.endswith("/api/chat/workspace/cas/users/u1/obj9")
+            return _Resp()
+
+    class _Client:
+        cookie_str = "x"
+        session = _Sess()
+
+    monkeypatch.setattr(wa, "_signed_in_somewhere", lambda client: True)
+    monkeypatch.setattr(wa, "get_client", lambda: _Client())
+    monkeypatch.setattr(wa, "_engine_on", lambda: False)
+    client = wa.app.test_client()
+    resp = client.get("/api/chat/workspace/cas/users/u1/obj9")
+    assert resp.status_code == 200 and resp.data == b"PNGDATA"

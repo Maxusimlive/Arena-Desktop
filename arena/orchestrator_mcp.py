@@ -95,7 +95,7 @@ TOOLS: List[Dict[str, Any]] = [
 
 
 def _ask_senior_google(prompt: str, hl: str = "en") -> str:
-    """Query Google AI Mode (plain HTTP with automatic WebView fallback)."""
+    """Query Google AI Mode over plain HTTPS only (v6.12.1: no WebView)."""
     from arena import google_ai, google_http
 
     # 1. Try plain HTTP first if cookies are available.
@@ -111,37 +111,13 @@ def _ask_senior_google(prompt: str, hl: str = "en") -> str:
     except Exception as exc:
         LOG.info("[orchestrator] google http failed, falling back to webview: %s", exc)
 
-    # 2. Automatic WebView fallback (solves Google's JS interstitial seamlessly).
-    eng = getattr(google_ai, "ENGINE", None)
-    if eng is None or getattr(eng, "window", None) is None:
-        return (
-            "[Orchestrator error: Google AI Mode is not available. "
-            "Sign in to Google in Arena Desktop so the senior model can answer.]"
-        )
-    try:
-        eng.load(eng.search_url(prompt, hl))
-        time.sleep(3.5)
-        deadline = time.time() + 35.0
-        last_seen = ""
-        stable_since = 0.0
-        while time.time() < deadline:
-            time.sleep(1.0)
-            cur = ""
-            try:
-                raw = eng._answer_text()
-                if raw:
-                    cur = eng.clean_answer(raw, prompt)
-            except Exception:
-                cur = ""
-            if cur and cur != last_seen:
-                last_seen = cur
-                stable_since = time.time()
-            elif cur and stable_since and (time.time() - stable_since) >= 2.0:
-                return cur.strip()
-        if last_seen:
-            return last_seen.strip()
-    except Exception as exc:
-        LOG.info("[orchestrator] google webview fallback failed: %s", exc)
+    # 2. v6.12.1: no WebView automation. Plain HTTPS is the only transport;
+    # when it fails the senior path says so instead of typing into a window.
+    return (
+        "[Orchestrator error: Google AI Mode is not available over HTTPS right now "
+        "(rate limit or session problem). Retry a little later; do not answer "
+        "from yourself instead of the senior model.]")
+
 
     return "[Orchestrator error: Google AI Mode did not return a response in time.]"
 

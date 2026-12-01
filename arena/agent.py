@@ -296,8 +296,182 @@ def _offload(output: str, call, artifact_dir, artifact_rel: str) -> str:
         return trim_output(output)
 
 
-SHELL_IDLE_LIMIT = 30     # seconds without output -> kill (waiting on input, pager, hang)
-SHELL_TOTAL_LIMIT = 600   # hard cap for a single command
+SHELL_TOTAL_LIMIT = 1800  # hard cap for a single command (30 min)
+
+
+# Shell features that force a command through cmd.exe on Windows. Anything
+# else runs as a plain CreateProcess call, which is the only way a URL with
+# `&` in it survives: cmd.exe reads that ampersand as a command splitter and
+# cuts the link in half even inside double quotes (field report: a Drive
+# download URL truncated at `?id=1`).
+_WIN_SHELL_CHARS = "&|<>^%"
+
+
+def _win_needs_shell(cmd: str) -> bool:
+    """True when the command uses a shell feature outside of quotes.
+
+    Quote handling follows what cmd.exe itself does: a double quote toggles
+    quoted mode, a single quote counts only while unquoted (so PowerShell's
+    `-Command "... 'a b' ..."` keeps its inner quoting), and `\\` escapes the
+    next character while unquoted.
+    """
+    in_dq = in_sq = esc = False
+    for ch in cmd:
+        if esc:
+            esc = False
+            continue
+        if ch == "^" and not in_dq and not in_sq:
+            esc = True
+            continue
+        if ch == '"':
+            in_dq, in_sq = not in_dq, False
+            continue
+        if in_dq:
+            continue
+        if ch == "'":
+            in_sq = not in_sq
+            continue
+        if in_sq:
+            continue
+        if ch in _WIN_SHELL_CHARS:
+            return True
+    return False
+
+
+def _win_split(cmd: str) -> List[Tuple[str, str]]:
+    """Split a shell-feature-free command into (value, raw) tokens.
+
+    `value` is the argument with the grouping quotes removed; `raw` is its
+    original spelling, quotes included, so the command line handed to
+    CreateProcess can be rebuilt byte-for-byte from what the model wrote.
+    """
+    tokens: List[Tuple[str, str]] = []
+    cur: List[str] = []
+    raw: List[str] = []
+    in_dq = False
+    i, n = 0, len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if in_dq:
+            raw.append(ch)
+            if ch == '"':
+                if i + 1 < n and cmd[i + 1] == '"':
+                    cur.append('"')
+                    raw.append('"')
+                    i += 2
+                    continue
+                in_dq = False
+            else:
+                cur.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_dq = True
+            raw.append(ch)
+            i += 1
+            continue
+        if ch.isspace():
+            if cur:
+                tokens.append(("".join(cur), "".join(raw)))
+            cur, raw = [], []
+            i += 1
+            continue
+        cur.append(ch)
+        raw.append(ch)
+        i += 1
+    if cur:
+        tokens.append(("".join(cur), "".join(raw)))
+    return tokens
+
+
+def _win_direct(cmd: str) -> Tuple[List[str], str]:
+    """(argv, command line) for a command that needs no shell layer.
+
+    The command line is handed to CreateProcess verbatim, so the quotes the
+    model wrote — around a URL with `&` in it, or around `C:\\Program
+    Files\\...\\git.exe` — arrive at the program exactly as written instead
+    of being re-quoted by Python's list2cmdline. A PowerShell command body
+    stays one argument, quotes and all: PowerShell re-parses it itself, so
+    splitting it here would change what runs.
+    """
+    tokens = _win_split(cmd)
+    if not tokens:
+        return [cmd], cmd
+    values = [v for v, _ in tokens]
+    raws = [r for _, r in tokens]
+    line = " ".join(raws)
+    values, raws = _win_merge_unquoted_program(values, raws)
+    low = [v.lower().replace("\\", "/").rsplit("/", 1)[-1] for v in values]
+    if low[0].removesuffix(".exe") not in ("powershell", "pwsh"):
+        return values, line
+    for i, tok in enumerate(low[1:], start=1):
+        if not tok.startswith(("-command", "-encodedcommand")):
+            continue
+        head, colon, inline_body = values[i].partition(":")
+        if colon:
+            if not inline_body:
+                continue
+            return (values[:i] + [f"{head}:{inline_body}"] + values[i + 1:],
+                    " ".join(raws[:i] + [f'{head}:"{inline_body}"'] + raws[i + 1:]))
+        open_quote = cmd.find('"', cmd.find(raws[i]))
+        if open_quote == -1:
+            continue
+        close = _matching_quote(cmd, open_quote)
+        body = cmd[open_quote + 1:close]
+        if not body:
+            continue
+        rest = cmd[close + 1:].strip()
+        argv = values[:i] + [f"{head} {body}"]
+        line = " ".join(raws[:i] + [f'{head} "{body}"'])
+        if rest:
+            line += " " + rest
+        return argv, line
+    return values, line
+
+
+def _win_merge_unquoted_program(values: List[str], raws: List[str]) -> Tuple[List[str], List[str]]:
+    """Repair an unquoted program path that contains spaces.
+
+    `C:\\Program Files\\Git\\bin\\git.exe status` splits into a program that
+    does not exist; keep joining tokens until the path resolves (or the
+    tokens run out), so the executable is found without the model having to
+    remember quotes.
+    """
+    if len(values) < 2 or not re.search(r"[\\/]", values[0]):
+        return values, raws  # a bare name resolves through PATH as written
+    merged_v, merged_r = values[0], raws[0]
+    for rest in range(1, len(values)):
+        merged_v += " " + values[rest]
+        merged_r += " " + raws[rest]
+        if shutil.which(merged_v):
+            return [merged_v] + values[rest + 1:], [merged_r] + raws[rest + 1:]
+    return values, raws  # nothing resolves: keep the split so the error names the file
+
+
+def _matching_quote(text: str, open_index: int) -> int:
+    """Index of the double quote that closes the one at `open_index`."""
+    i = open_index + 1
+    while i < len(text):
+        if text[i] == '"':
+            if text[i:i + 2] == '""':
+                i += 2
+                continue
+            return i
+        i += 1
+    return len(text)
+
+
+def escape_cmd_ampersands(cmd: str) -> str:
+    """Keep URL query separators alive through cmd.exe's own parsing.
+
+    A lone ``&`` — no spaces around it, not part of ``&&`` — is a query-string
+    separator inside a URL, but cmd.exe reads it as a command splitter, so a
+    download link died at its first ``&`` (field report: a Drive URL cut in
+    half). Chaining forms the model writes on purpose (``&&``, `` & ``) stay
+    exactly as they are; only the URL-style ampersand gets the ``^`` escape.
+    """
+    return re.sub(r"(?<![\s^&])&(?!&)", "^&", cmd or "")
+
 
 _INTERACTIVE_FIRST = {
     "vim", "vi", "nvim", "nano", "emacs", "less", "more", "most", "top",
@@ -330,17 +504,18 @@ def _interactive_refusal(cmd: str) -> str:
     if not why:
         return ""
     return (f"Error: not run: {why}. run_cmd is non-interactive (stdin is closed, and a "
-            "command with no output for 30 seconds is killed). Use a one-shot form instead, "
+            "single total time limit applies). Use a one-shot form instead, "
             "e.g. a script file, 'python script.py', 'git log -5', or redirect input from a file.")
 
 
 def run_shell_command(cmd: str, cwd) -> str:
-    """Run one shell command with an idle watchdog; returns formatted output.
+    """Run one shell command under a single total time limit.
 
-    Output streams through pump threads purely so silence can be detected:
-    a command that produces nothing for SHELL_IDLE_LIMIT seconds is killed
-    (it is almost certainly waiting for input or hung), which previously
-    blocked the whole agent loop until the user pressed Stop.
+    There used to be a second watchdog that killed anything silent for thirty
+    seconds — which is exactly what `npm ci`, a big copy or a render farm
+    looks like, so installs died half-finished. Silence is not a hang: stdin
+    is closed, interactive programs are refused up front, and one generous
+    total cap (SHELL_TOTAL_LIMIT) is all a stuck command can eat.
     """
     cmd = (cmd or "").strip()
     if not cmd:
@@ -348,10 +523,16 @@ def run_shell_command(cmd: str, cwd) -> str:
     refusal = _interactive_refusal(cmd)
     if refusal:
         return refusal
-    if re.search(r"(?:^|\s)(?:-c|-e|--eval|-enc|-encodedcommand)(?:\s|$)", cmd, re.I):
-        return "Error: inline code execution flags (-c, -e, --eval, -enc) are blocked for safety."
+    command_line = None
     if os_name_is_windows():
-        argv = ["cmd.exe", "/d", "/s", "/c", cmd]
+        if _win_needs_shell(cmd):
+            # A compound command (&&, |, >, %VAR%): cmd.exe has to parse it,
+            # so URL ampersands get the caret escape that keeps them literal.
+            argv = ["cmd.exe", "/d", "/s", "/c", escape_cmd_ampersands(cmd)]
+        else:
+            # One program and its arguments: no shell layer at all, so quotes
+            # and ampersands arrive at the program exactly as written.
+            argv, command_line = _win_direct(cmd)
     else:
         # A login shell so the user's PATH/env applies.  Prefer bash: distro
         # /etc/profile files commonly use bashisms (`source`) that dash
@@ -361,14 +542,14 @@ def run_shell_command(cmd: str, cwd) -> str:
     # chat, so on Windows the cmd.exe box it would otherwise open is nothing
     # but a flash of an empty console window per tool call.
     from arena.tools.mcp import _no_window_kwargs
-    proc = subprocess.Popen(argv, shell=False, cwd=str(cwd), stdin=subprocess.DEVNULL,
+    proc = subprocess.Popen(command_line if command_line is not None else argv,
+                            shell=False, cwd=str(cwd), stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, encoding="utf-8", errors="replace",
                             start_new_session=not os_name_is_windows(),
                             **_no_window_kwargs())
     out_chunks: List[str] = []
     err_chunks: List[str] = []
-    state = {"last": time.time()}
 
     def pump(stream, sink):
         try:
@@ -377,7 +558,6 @@ def run_shell_command(cmd: str, cwd) -> str:
                 if not data:
                     break
                 sink.append(data)
-                state["last"] = time.time()
         except Exception:
             pass
 
@@ -388,11 +568,7 @@ def run_shell_command(cmd: str, cwd) -> str:
     started = time.time()
     killed = ""
     while proc.poll() is None:
-        now = time.time()
-        if now - state["last"] > SHELL_IDLE_LIMIT:
-            killed = f"killed after {SHELL_IDLE_LIMIT}s without output (waiting for input or hung)"
-            break
-        if now - started > SHELL_TOTAL_LIMIT:
+        if time.time() - started > SHELL_TOTAL_LIMIT:
             killed = f"killed after the {SHELL_TOTAL_LIMIT}s limit"
             break
         time.sleep(0.15)

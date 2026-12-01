@@ -18,7 +18,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
-from typing import Optional
+from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import requests
@@ -263,13 +263,64 @@ def _chat_stop_event(chat_id: str) -> threading.Event:
         return event
 
 
+def _chat_stop_rotate(chat_id: str) -> threading.Event:
+    """Replace the chat's stop event with a fresh, unset one.
+
+    The OLD event object stays with the generation thread that captured it
+    when it started. Clearing the shared event on a new send — what this used
+    to do — revived a thread that was half-way through stopping: it woke up,
+    kept writing the previous turn ("continue") next to the new one, and no
+    matter what the person typed next, the old continuation kept arriving.
+    """
+    with _generation_lock:
+        event = threading.Event()
+        _chat_stops[str(chat_id)] = event
+        return event
+
+
+def _global_stop_rotate() -> threading.Event:
+    """Same rotation for the legacy stop-everything event."""
+    global _stop
+    with _generation_lock:
+        _stop = threading.Event()
+        return _stop
+
+
+# A stopped Arena answer can still be replayed into the next turn of the same
+# durable session (the service finishes or re-sends its tail). Message ids
+# quarantined at stop time are skipped until the session moves on.
+_MSG_QUARANTINE: dict = {}  # chat id -> set of stopped Arena message ids
+
+
+def _quarantine_message_id(chat_id, message_id) -> None:
+    chat_id, message_id = str(chat_id or ""), str(message_id or "")
+    if not chat_id or not message_id:
+        return
+    with _generation_lock:
+        bucket = _MSG_QUARANTINE.setdefault(chat_id, set())
+        bucket.add(message_id)
+        while len(bucket) > 64:
+            bucket.pop()
+
+
+def _msg_quarantined(message_id) -> bool:
+    message_id = str(message_id or "")
+    chat_id = str(getattr(_tl, "chat_id", None) or "")
+    if not message_id or not chat_id:
+        return False
+    with _generation_lock:
+        return message_id in _MSG_QUARANTINE.get(chat_id, ())
+
+
 def _stopped() -> bool:
     """Stop check for the chat being generated on this request thread.
 
-    The per-chat event lives in thread-local storage (set by the SSE
-    generator), so parallel chats stop independently; the legacy global
-    event still stops everything."""
-    if getattr(_stop, 'is_set')():
+    Both events live in thread-local storage, captured when the generation
+    started, so parallel chats stop independently AND a thread that was told
+    to stop stays stopped: a newer send rotates the shared events instead of
+    clearing them, and never revives the old thread."""
+    globe = getattr(_tl, "global_stop", None)
+    if globe is not None and globe.is_set():
         return True
     event = getattr(_tl, "stop_event", None)
     return bool(event is not None and event.is_set())
@@ -288,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.9.0"
+APP_VERSION = "6.12.8"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -853,6 +904,26 @@ def _engine_on() -> bool:
     return bool(alive()) if callable(alive) else ENGINE.window is not None
 
 
+def _engine_ready_for_work(timeout: float = 30.0) -> bool:
+    """The arena.ai window exists, or could be rebuilt in time.
+
+    A window that is closed or half-way through being (re)opened used to look
+    exactly like "this build has no windows at all": native Agent sends,
+    session creation and Battle votes answered ``engine_required`` and died,
+    although rebuilding the window is cheap and ``wait_ready`` does it by
+    itself. Only a windowless build (browser/preview) has nothing to rebuild.
+    """
+    if _engine_on():
+        return True
+    if getattr(ENGINE, "_window_factory", None) is None:
+        return False  # a windowless build has nothing to rebuild: fail fast
+    try:
+        return bool(ENGINE.wait_ready(timeout))
+    except Exception:
+        LOG.exception("engine: wait_ready crashed while rebuilding the window")
+        return False
+
+
 def _perm_mode() -> str:
     # Automations run unattended on their own thread and may pin a mode.
     override = getattr(_tl, "perm_override", None)
@@ -968,6 +1039,31 @@ def _memory_block(folder) -> tuple:
              "Treat them as established facts, decisions and preferences.]\n"
              + body + "\n[End of memory]\n\n")
     return block, hashlib.sha1(body.encode("utf-8")).hexdigest()[:12]
+
+
+def _native_retry_dedup(history: list, message: str) -> list:
+    """Drop a failed previous attempt of the very same message (v6.12).
+
+    Retrying a send that ended in an error-only reply (or never got one)
+    must replace that attempt, not stack a second copy of the user message
+    into the transcript - the "my message got duplicated, then something
+    went wrong" look.
+    """
+    stripped = (message or "").strip()
+    if not history or not stripped:
+        return history
+    last = history[-1]
+    if isinstance(last, dict) and last.get("role") == "user" \
+            and (last.get("text") or "").strip() == stripped:
+        return history[:-1]
+    if (isinstance(last, dict) and last.get("role") == "assistant"
+            and not (last.get("text") or "").strip()
+            and not last.get("tools") and len(history) >= 2):
+        prev = history[-2]
+        if (isinstance(prev, dict) and prev.get("role") == "user"
+                and (prev.get("text") or "").strip() == stripped):
+            return history[:-2]
+    return history
 
 
 def _history_chars(messages) -> int:
@@ -1897,6 +1993,12 @@ def api_gateway_start():
     return jsonify({"ok": True, "session": status})
 
 
+@app.route("/api/gateway/died/ack", methods=["POST"])
+def api_gateway_died_ack():
+    """Dismiss the "the gateway closed" notice without starting a new one."""
+    return jsonify(_gateway().ack_died())
+
+
 @app.route("/api/gateway/stop", methods=["POST"])
 def api_gateway_stop():
     _NATIVE_SUBAGENTS.cancel_all()
@@ -2801,6 +2903,47 @@ def api_media_choice_answer(choice_id):
                     **({key: answer[key] for key in ("play_counts", "listen_seconds", "voice_id") if key in answer})})
 
 
+@app.route("/api/chat/workspace/cas/<path:tail>")
+def api_cas_proxy(tail):
+    """Same-origin proxy for Arena CAS objects (v6.12.5).
+
+    Transcript thumbnails and the composer preview reference the file part
+    url as-is; without this route every one of them 404'd on the local
+    server ("Resource failed IMG" in every log since November).
+    """
+    client = get_client()
+    if _engine_on():
+        if ENGINE.ready():
+            try:
+                ENGINE.sync_to(client)
+            except Exception:
+                LOG.exception("cas proxy: engine cookie sync failed")
+        elif not client.cookie_str:
+            return jsonify({"error": "arena.ai session is still loading"}), 503
+    if not _signed_in_somewhere(client):
+        return jsonify({"error": "Not signed in"}), 401
+    try:
+        upstream = client.session.get(
+            f"{contracts.ORIGIN}/api/chat/workspace/cas/{tail}",
+            timeout=60, stream=True)
+    except requests.RequestException as exc:
+        return jsonify({"error": f"Could not load this file: {exc}"}), 503
+    if upstream.status_code != 200:
+        upstream.close()
+        return jsonify({"error": f"Arena returned HTTP {upstream.status_code} for this file"}), (
+            upstream.status_code if 400 <= upstream.status_code < 600 else 502)
+    content = upstream.content or b""
+    upstream.close()
+    if len(content) > 35 * 1024 * 1024:
+        return jsonify({"error": "This file is too large to preview"}), 413
+    response = Response(content,
+                        content_type=upstream.headers.get("Content-Type")
+                        or "application/octet-stream")
+    response.headers["Cache-Control"] = "private, max-age=3600"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
 @app.route("/api/native-cas/<media_hash>")
 def api_native_cas(media_hash):
     """Authenticated same-origin proxy for Arena Agent CAS candidates.
@@ -3368,6 +3511,7 @@ def _run_automation(item):
     title = ("Auto: " + str(item.get("name") or "Automation"))[:60]
     _tl.chat_id = chat_id
     _tl.stop_event = threading.Event()
+    _tl.global_stop = _stop
     _tl.error = None
     # Old saved schedules may request bypass; unattended work is always read-only.
     _tl.perm_override = "plan"
@@ -3807,7 +3951,7 @@ def api_chat_vote(chat_id):
     if not (a_id and b_id):
         return jsonify({"error": "Could not identify the Arena messages for the vote.",
                         "code": "arena_history"}), 422
-    if not _engine_on():
+    if not _engine_ready_for_work(20):
         return jsonify({"error": "Voting works in the desktop app: "
                         "the vote is submitted by the arena.ai page itself.",
                         "code": "engine_required"}), 503
@@ -4108,6 +4252,7 @@ def _sse_wrap(gen, chat_id=None):
     _generation_started(chat_id)
     # Per-chat stop: /api/stop sets this exact event for this chat only.
     _tl.stop_event = _chat_stop_event(chat_id) if chat_id else None
+    _tl.global_stop = _stop
     _tl.chat_id = chat_id
     try:
         yield from gen
@@ -4117,6 +4262,7 @@ def _sse_wrap(gen, chat_id=None):
         yield _sse({"type": "done", "text_a": "", "text_b": ""})
     finally:
         _tl.stop_event = None
+        _tl.global_stop = None
         _tl.chat_id = None
         _generation_finished(chat_id)
 
@@ -5096,8 +5242,14 @@ _GATEWAY_WORKSPACE_TOOLS = {
                    "old_text": "exact text to replace (must occur once)", "new_text": "replacement text"}),
     "mkdir": (False, "Create a folder inside the workspace.", {"path": "folder path relative to the workspace root"}),
     "delete": (False, "Delete a file or folder inside the workspace.", {"path": "path relative to the workspace root"}),
-    "run_cmd": (False, "Run a shell command with the workspace folder as the working directory.",
-                {"cmd": "the command line to run"}),
+    "run_cmd": (False, "Run a shell command with the workspace folder as the working directory. "
+                       "With background=true the command detaches: the reply returns its pid at once "
+                       "and the chat receives a notification when the process exits - use it for long "
+                       "renders, builds and servers instead of waiting.",
+                {"cmd": "the command line to run",
+                 "background": {"type": "boolean",
+                                "description": "true to detach: returns immediately, the chat is "
+                                               "notified when the process exits"}}),
 }
 
 
@@ -5189,6 +5341,7 @@ def _run_native_child(child_id, task_path, context, cancel):
         raise ValueError("Empty task file")
     combined = _CombinedStop(cancel, context["parent_stop"])
     _tl.stop_event, _tl.chat_id, _tl.perm_override = combined, parent, context["mode"]
+    _tl.global_stop = _stop
     _generation_started(child_id)
     mgr = None
     child_pairing = None
@@ -5263,7 +5416,7 @@ def _run_native_child(child_id, task_path, context, cancel):
         _save_chat(child_id, title, history, mode="agent", modality="text", parent_id=parent,
                    agent_backend="arena", native=native, eval_id=native.get("session_id"))
         _generation_finished(child_id)
-        _tl.stop_event = _tl.chat_id = _tl.perm_override = None
+        _tl.stop_event = _tl.global_stop = _tl.chat_id = _tl.perm_override = None
 
 
 _NATIVE_SUBAGENTS = NativeSubagentPool(_run_native_child, limit=6)
@@ -5294,7 +5447,9 @@ def _gateway_workspace_index() -> dict:
             "description": description,
             "input_schema": {
                 "type": "object",
-                "properties": {key: {"type": "string", "description": text} for key, text in props.items()},
+                "properties": {key: ({"type": "string", "description": text}
+                                     if isinstance(text, str) else text)
+                                 for key, text in props.items()},
             },
             "read_only": read_only,
         }
@@ -5471,6 +5626,11 @@ def _gateway_workspace_call(tool: str, arguments, root=None) -> str:
                                   write=tool in ("write_file", "edit_file", "mkdir", "delete"))
         if not inside:
             raise PermissionError("That path is outside the workspace folder.")
+    if tool == "run_cmd" and str(args.get("background") or "").lower() in ("1", "true", "yes"):
+        chat_id = _bg_chat_id()
+        if chat_id:
+            return _bg_run(chat_id, str(args.get("cmd") or ""), root)
+        args.pop("background", None)  # nobody to notify: run synchronously
     ok, output = local.run({"name": tool, "params": args})
     if not ok:
         raise ValueError(output)
@@ -6456,6 +6616,230 @@ def _native_drain_cursor(client, session_id, trigger_address, pat, timezone, max
     return cursor, pat
 
 
+# ---------- Agent notifications (v6.12) ----------
+# A per-chat inbox of things the agent should learn about as soon as it is
+# free: background processes finishing, notes the person typed while the
+# agent was still thinking. The UI drains the inbox into ONE consolidated
+# turn, and equal events inside a minute collapse into a counter, so the
+# agent is notified promptly but never flooded.
+
+_NOTIFY_INBOX: Dict[str, list] = {}
+_NOTIFY_LOCK = threading.Lock()
+_NOTIFY_CAP = 8
+
+# v6.12.8: chats whose native Arena turn is live RIGHT NOW, with the session
+# coordinates a mid-turn note needs.  A note appended into a running session
+# reaches the working agent between its steps - that is the delivery the
+# inbox queue was never meant to replace.
+_NATIVE_LIVE: Dict[str, dict] = {}
+_NATIVE_LIVE_LOCK = threading.Lock()
+
+
+def _native_live_register(chat_id: str, native: dict) -> None:
+    sid = str((native or {}).get("session_id") or "")
+    addr = str((native or {}).get("trigger_address") or "")
+    if not sid or not addr:
+        return
+    with _NATIVE_LIVE_LOCK:
+        _NATIVE_LIVE[str(chat_id)] = {"session_id": sid, "trigger_address": addr,
+                                      "at": time.time()}
+
+
+def _native_live_unregister(chat_id: str) -> None:
+    with _NATIVE_LIVE_LOCK:
+        _NATIVE_LIVE.pop(str(chat_id), None)
+
+
+def notify_push(chat_id: str, kind: str, text: str) -> int:
+    """Queue one notification; returns the inbox length. Coalesces repeats."""
+    text = (text or "").strip()
+    if not chat_id or not text:
+        return 0
+    now = time.time()
+    with _NOTIFY_LOCK:
+        box = _NOTIFY_INBOX.setdefault(str(chat_id), [])
+        if (box and box[-1].get("kind") == kind and box[-1].get("text") == text
+                and now - box[-1].get("ts", 0) < 60):
+            box[-1]["count"] = box[-1].get("count", 1) + 1
+            box[-1]["ts"] = now
+        else:
+            box.append({"kind": kind, "text": text, "ts": now, "count": 1})
+        while len(box) > _NOTIFY_CAP:
+            for i, item in enumerate(box):
+                if item.get("kind") != "user":
+                    del box[i]
+                    break
+            else:
+                del box[0]
+        return len(box)
+
+
+def notify_items(chat_id: str) -> list:
+    with _NOTIFY_LOCK:
+        return [dict(item) for item in _NOTIFY_INBOX.get(str(chat_id), [])]
+
+
+def notify_drain(chat_id: str) -> str:
+    """Take the whole inbox as one consolidated agent message (or '')."""
+    with _NOTIFY_LOCK:
+        box = _NOTIFY_INBOX.pop(str(chat_id), [])
+    if not box:
+        return ""
+    lines = []
+    for item in box:
+        count = int(item.get("count", 1) or 1)
+        suffix = f" (x{count})" if count > 1 else ""
+        label = "note from the user" if item.get("kind") == "user" else "event"
+        lines.append(f"- {label}: {item.get('text')}{suffix}")
+    return ("[Arena Desktop notify] While your previous turn was running:\n"
+            + "\n".join(lines)
+            + "\nAddress these before continuing the previous task. "
+              "If a note changes the task, follow the newest instruction.")
+
+
+def _native_live_steer(chat_id: str, text: str):
+    """Append the user's note straight into the running native turn.
+
+    Returns the append HTTP status, or None when no native turn of this
+    chat is live.  The Arena agent runtime re-reads its session between
+    steps, so the appended user record steers the working agent at once -
+    no queue, no waiting for the round to end.
+    """
+    with _NATIVE_LIVE_LOCK:
+        live = dict(_NATIVE_LIVE.get(str(chat_id)) or {})
+    if not live.get("session_id") or not live.get("trigger_address"):
+        return None
+    client = get_client()
+    pre = {}
+    if _engine_on():
+        try:
+            pre = ENGINE.native_preflight(native_agent.RECAPTCHA_V3_ACTION) or {}
+        except Exception:
+            LOG.exception("live steer preflight failed")
+    payload = native_agent.build_append_body(
+        text, live["trigger_address"], None, None, cx=pre.get("cx"))
+    try:
+        _, status = _native_append(client, live["trigger_address"], None,
+                                   payload, part_id=native_agent.new_uuid())
+    except Exception:
+        LOG.exception("live steer append failed")
+        return 0
+    return status
+
+
+@app.route("/api/chats/<chat_id>/notify", methods=["GET", "POST"])
+def api_chat_notify(chat_id):
+    if not _validate_chat_id(chat_id):
+        return jsonify({"error": "Bad chat id"}), 400
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        text = str(data.get("text") or "").strip()
+        if not text:
+            return jsonify({"error": "Empty notification"}), 400
+        status = _native_live_steer(chat_id, text)
+        if status == 200:
+            LOG.info("notify: note delivered LIVE into the running turn of %s",
+                     str(chat_id)[:8])
+            return jsonify({"ok": True, "delivered": "live", "count": 0,
+                            "items": notify_items(chat_id)})
+        if status is not None:
+            LOG.info("notify: live steer append HTTP %s - inbox fallback", status)
+        return jsonify({"ok": True, "count": notify_push(chat_id, "user", text),
+                        "items": notify_items(chat_id)})
+    return jsonify({"ok": True, "items": notify_items(chat_id)})
+
+
+@app.route("/api/chats/<chat_id>/notify/drain", methods=["POST"])
+def api_chat_notify_drain(chat_id):
+    if not _validate_chat_id(chat_id):
+        return jsonify({"error": "Bad chat id"}), 400
+    return jsonify({"ok": True, "message": notify_drain(chat_id)})
+
+
+# ---------- Background workspace processes (v6.12) ----------
+_BG_PROCS: Dict[int, dict] = {}
+_BG_LOCK = threading.Lock()
+_GATEWAY_CHAT: Dict[str, str] = {}   # gateway session key -> chat id
+_LAST_NATIVE_CHAT: list = []
+
+
+def _bg_chat_id() -> str:
+    key = ""
+    try:
+        key = _gateway_session_key()
+    except Exception:
+        key = ""
+    chat = _GATEWAY_CHAT.get(key or "", "")
+    if not chat:
+        chat = getattr(_tl, "chat_id", None) or ""
+    if not chat and _LAST_NATIVE_CHAT:
+        chat = _LAST_NATIVE_CHAT[-1]
+    return str(chat or "")
+
+
+def _bg_run(chat_id: str, cmd: str, cwd) -> str:
+    """Start a detached workspace command; the chat is notified on exit."""
+    cwd = Path(cwd)
+    cwd.mkdir(parents=True, exist_ok=True)
+    log_path = Path(tempfile.gettempdir()) / f"arena-bg-{uuid.uuid4().hex[:8]}.log"
+    fh = open(log_path, "w", encoding="utf-8", errors="replace")
+    proc = subprocess.Popen(cmd, shell=True, cwd=str(cwd), stdout=fh,
+                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    started = time.time()
+    with _BG_LOCK:
+        _BG_PROCS[proc.pid] = {"chat_id": chat_id, "cmd": cmd, "log": str(log_path)}
+    LOG.info("bg proc: pid %s started for chat %s: %s", proc.pid, chat_id, cmd[:120])
+
+    def _watch():
+        code = proc.wait()
+        try:
+            fh.close()
+        except Exception:
+            pass
+        tail = ""
+        try:
+            text = log_path.read_text("utf-8", "replace")[-1200:]
+            if text.strip():
+                tail = "\nOutput tail:\n" + text
+        except Exception:
+            pass
+        try:
+            log_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        with _BG_LOCK:
+            _BG_PROCS.pop(proc.pid, None)
+        LOG.info("bg proc: pid %s exited (%s)", proc.pid, code)
+        notify_push(chat_id, "process",
+                    f"Background command finished (exit {code}, "
+                    f"{int(time.time() - started)}s): {cmd[:120]}{tail}")
+
+    threading.Thread(target=_watch, daemon=True).start()
+    return (f"Started in background (pid {proc.pid}). This chat receives a "
+            f"notification when the process exits - continue with other work "
+            f"meanwhile instead of waiting.")
+
+
+def _write_session_guide(root, chat_id: str, prefix: str) -> str:
+    """v6.12: protocol blocks travel as a workspace file, not message text.
+
+    The agent reads the guide with its workspace tools; the transcript keeps
+    only a one-line pointer, so loading an old chat no longer shows walls of
+    "[Arena Desktop ...]" preamble.
+    """
+    name = f"guide-{str(chat_id)[:8]}.md"
+    try:
+        folder = Path(root) / ".arena-desktop"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(prefix.rstrip() + "\n", "utf-8")
+    except Exception:
+        LOG.exception("session guide write failed")
+        return ""
+    return (f"[Arena Desktop] Session guide file: .arena-desktop/{name} in the "
+            "workspace root. Read it with your workspace tools before your "
+            "first tool round and follow it for this whole session.\n\n")
+
+
 def _native_agent_run(client, message: str, existing: dict, timezone, result=None, files=None):
     """Run one native Arena Agent turn. Yields SSE events; returns a result dict.
 
@@ -6476,6 +6860,11 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
     trigger_address = nat.get("trigger_address")
     last_event_id = nat.get("last_event_id")
     needs_drain = bool(nat.get("needs_drain"))
+    seen_ids = [str(i) for i in (nat.get("seen_msg_ids") or []) if i]
+    seen_set = set(seen_ids)
+    # Frozen copy: only EARLIER turns' message ids may trigger the replay
+    # skip; the current turn's own ids keep streaming in freely.
+    prev_seen = set(seen_ids)
     connectors = _native_connected_slugs()
     pat = None
 
@@ -6490,6 +6879,7 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                 # Workspace Sync file-bridge state survives across turns.
                 "file_sync_ok": nat.get("file_sync_ok"),
                 "synced_files": nat.get("synced_files") or {},
+                "seen_msg_ids": seen_ids[-40:],
             }
 
     def fail(message_text, code="native_agent", retry=True):
@@ -6498,6 +6888,8 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
 
     if not session_id:
         if not _engine_on():
+            yield _sse({"type": "agent", "stage": "Opening the arena.ai window…"})
+        if not _engine_ready_for_work():
             yield fail("Native Arena Agent works in the desktop app: "
                        "creating a session needs the arena.ai window.", code="engine_required", retry=False)
             return result
@@ -6532,6 +6924,8 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
             trigger_address = session_id
         publish_native()
         if not _engine_on():
+            yield _sse({"type": "agent", "stage": "Opening the arena.ai window…"})
+        if not _engine_ready_for_work():
             yield fail("Native Arena Agent works in the desktop app: "
                        "sending needs the arena.ai window.", code="engine_required", retry=False)
             return result
@@ -6554,6 +6948,18 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                 needs_drain = False
                 publish_native()
                 LOG.info("native resume: cursor from session snapshot (%s)", fresh)
+        else:
+            # v6.12: align even a saved cursor with the session head before
+            # appending. A cursor that lags the feed replays the previous
+            # turn's records into the new reply - the transcript then shows
+            # the old answer a second time under the new user message.
+            fresh = _native_refresh_cursor(session_id)
+            if fresh:
+                head = _native_cursor_max(last_event_id, fresh)
+                if head != last_event_id:
+                    LOG.info("native resume: cursor aligned to session head %s", head)
+                    last_event_id = head
+                    publish_native()
         if needs_drain and not last_event_id:
             # Imported cloud session: its .out stream still holds the whole
             # past transcript. Skip to the current head first, so old
@@ -6565,6 +6971,7 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
             LOG.info("native resume: drained imported session to cursor %s", last_event_id)
         payload = native_agent.build_append_body(message, trigger_address, timezone,
                                                  connectors, cx=pre.get("cx"), files=files)
+        _log_file_parts(payload, "first")
         part_id = native_agent.new_uuid()
         _, status = _native_append(client, trigger_address, pat, payload, part_id=part_id)
         if status in (401, 403, 404):
@@ -6598,6 +7005,9 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
     # chunks may be ended by a turn-complete / settled stream.
     turn_started = False
     turn_content_seen = False
+    arena_error_seen = False
+    pending_error_event = None
+    auto_retried = False
     last_activity = time.monotonic()
     deadline = time.monotonic() + 1800
     cycles = 0
@@ -6845,6 +7255,16 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                     pat = new_pat
                 chunk = record.get("chunk")
                 message_id, node_id = native_agent.message_ids_from_chunk(chunk)
+                if message_id:
+                    if message_id in prev_seen:
+                        # A record of an earlier turn (server-side cursor
+                        # rewind): its content is already in the transcript.
+                        continue
+                    if message_id not in seen_set:
+                        seen_set.add(message_id)
+                        seen_ids.append(message_id)
+                        if len(seen_ids) > 40:
+                            del seen_ids[:len(seen_ids) - 40]
                 if isinstance(chunk, dict) and chunk.get("type") == "start":
                     # A new assistant UIMessage must not inherit the previous
                     # message's request node if this one has not named its own.
@@ -6857,6 +7277,11 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                     for pending in list(pending_hitl) + list(unresolved_questions.values()):
                         if pending.get("message_id") == current_message_id:
                             pending["request_node_id"] = node_id
+                if message_id and _msg_quarantined(message_id):
+                    # The tail of an answer the person stopped: the service
+                    # can still finish or replay it into this session. Those
+                    # records belong to the dead turn, not to this one.
+                    continue
                 if isinstance(chunk, dict) and chunk.get("type") == "tool-input-available":
                     call_id = str(chunk.get("toolCallId") or "")
                     if call_id:
@@ -6879,6 +7304,55 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                         # started yet, so this cannot be its end.
                         LOG.info("native stream: ignoring stale turn-complete before new-turn content")
                         continue
+                    if (arena_error_seen and not auto_retried and not pending_hitl
+                            and not result["text"] and not result["tools"]):
+                        # Arena refused the turn at the start with zero content
+                        # (its generic "Something went wrong"): transient more
+                        # often than not, so retry exactly once inside this same
+                        # generation. The transcript stays clean - a retry
+                        # replaces the failed attempt, and the held-back error
+                        # card is dropped.
+                        auto_retried = True
+                        pending_error_event = None
+                        arena_error_seen = False
+                        LOG.info("native stream: arena error with no content - one auto-retry")
+                        retry_files = None if (files or []) else files
+                        if retry_files is None:
+                            LOG.info("native stream: dead turn carried files - "
+                                     "the one retry goes out text-only")
+                        yield _sse({"type": "agent",
+                                    "stage": ("Arena refused the attachments - "
+                                              "retrying once with text only…"
+                                              if retry_files is None else
+                                              "Arena refused the turn - retrying once…")})
+                        time.sleep(3)
+                        fresh = _native_refresh_cursor(session_id)
+                        if fresh:
+                            last_event_id = _native_cursor_max(last_event_id, fresh)
+                        pre2 = {}
+                        if _engine_on():
+                            try:
+                                pre2 = ENGINE.native_preflight(
+                                    native_agent.RECAPTCHA_V3_ACTION) or {}
+                            except Exception:
+                                LOG.exception("native auto-retry preflight failed")
+                        payload2 = native_agent.build_append_body(
+                            message, trigger_address, timezone, connectors,
+                            cx=pre2.get("cx"), files=retry_files)
+                        _log_file_parts(payload2, "auto-retry")
+                        _, st2 = _native_append(client, trigger_address, pat, payload2,
+                                                part_id=native_agent.new_uuid())
+                        LOG.info("native auto-retry append: HTTP %s", st2)
+                        if st2 == 200:
+                            turn_started = False
+                            turn_content_seen = False
+                            saw_record = False
+                            cycles = 0
+                            stream_failures = 0
+                            last_activity = time.monotonic()
+                            deadline = time.monotonic() + 1800
+                            publish_native()
+                            continue
                     LOG.info("native stream: turn-complete record received")
                     if pending_hitl:
                         hitl_pause["now"] = True
@@ -6893,6 +7367,16 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                 if native_agent.is_control(chunk):
                     continue
                 for event in native_agent.map_chunk(chunk, tool_names, tool_inputs):
+                    if event["type"] == "error":
+                        # Held back until the turn truly ends: Arena's generic
+                        # "Something went wrong" usually survives one retry,
+                        # and an error card that later turns out wrong is worse
+                        # than a three-second pause.
+                        arena_error_seen = True
+                        pending_error_event = event
+                        LOG.info("native stream: arena error chunk: %s",
+                                 str(event.get("text") or "")[:300])
+                        continue
                     if event["type"] == "text":
                         result["text"] += event["text"]
                     elif event["type"] == "reasoning":
@@ -6982,6 +7466,7 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                             })
                     yield _sse(event)
                 if _stopped():
+                    _quarantine_message_id(getattr(_tl, "chat_id", None), current_message_id)
                     _native_append(client, trigger_address, pat, native_agent.STOP_BODY)
                     yield _sse({"type": "notice", "text": "Stopped."})
                     turn_done = True
@@ -6998,6 +7483,7 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
             answered = yield from process_pending_hitl()
             if not answered:
                 if _stopped():
+                    _quarantine_message_id(getattr(_tl, "chat_id", None), current_message_id)
                     _native_append(client, trigger_address, pat, native_agent.STOP_BODY)
                     yield _sse({"type": "notice", "text": "Stopped."})
                 turn_done = True
@@ -7019,6 +7505,14 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
             yield fail("The agent has not started responding in this session — the previous turn may still be "
                        "running on Arena. The session is saved; try again a little later.")
             break
+    if pending_error_event is not None and not result["text"] and not result["tools"]:
+        # The held-back Arena error is the turn's only outcome: surface it now
+        # and mark the result so the saved reply carries it (a manual retry
+        # then replaces this failed attempt instead of stacking).
+        result["error"] = str(pending_error_event.get("message")
+                              or pending_error_event.get("error") or "Agent error")
+        yield _sse(pending_error_event)
+        pending_error_event = None
     if not turn_done and not _stopped() and result["error"] is None and cycles >= 24:
         yield fail("The agent did not finish the turn in time. The session is saved — "
                    "the next message will pick it up.")
@@ -8824,31 +9318,44 @@ def api_uploads():
         if error or not isinstance(minted, dict):
             return fail("mint_upload", 502, "arena_upload",
                         error or "Arena did not accept the file.", arena_status=arena_status)
-        if not minted.get("uploadUrl"):
+        LOG.info("agent upload mint response keys=%s key=%s digest=%s",
+                 sorted(minted.keys()) if isinstance(minted, dict)
+                 else type(minted).__name__,
+                 str(minted.get("key") or "")[:80], digest[:24])
+        deduped = not minted.get("uploadUrl")
+        if deduped:
             # CAS dedupe: the identical blob is already stored for this
             # account, so Arena mints no PUT URL.  That is a success — the
             # Agent reads the file by its content hash either way.
-            if minted.get("alreadyExists") or minted.get("already_exists") or minted.get("exists"):
-                return succeed({"ok": True, "kind": "agent", "filename": filename,
-                                "mediaType": media_type, "contentType": media_type,
-                                "name": filename,
-                                "url": f"/api/chat/workspace/cas/user/{digest}",
-                                "size": len(data), "hash": digest, "image": image_meta,
-                                "deduped": True},
-                               arena_status=arena_status, storage_status=None)
-            return fail("mint_upload", 502, "arena_upload",
-                        "Arena did not accept the file.", arena_status=arena_status)
-        _tl.upload_storage_status = None
-        put_error = _storage_put(minted["uploadUrl"], data, media_type)
-        storage_status = getattr(_tl, "upload_storage_status", None)
-        if put_error:
-            return fail("storage_put", 502, "arena_upload", put_error,
-                        arena_status=arena_status, storage_status=storage_status)
-        return succeed({"ok": True, "kind": "agent", "filename": filename, "mediaType": media_type,
-                        "contentType": media_type, "name": filename,
-                        "url": f"/api/chat/workspace/cas/user/{digest}",
-                        "size": len(data), "hash": digest, "image": image_meta},
-                       arena_status=arena_status, storage_status=storage_status)
+            if not (minted.get("alreadyExists") or minted.get("already_exists")
+                    or minted.get("exists") or minted.get("key")):
+                return fail("mint_upload", 502, "arena_upload",
+                            "Arena did not accept the file.", arena_status=arena_status)
+        else:
+            _tl.upload_storage_status = None
+            put_error = _storage_put(minted["uploadUrl"], data, media_type)
+            storage_status = getattr(_tl, "upload_storage_status", None)
+            if put_error:
+                return fail("storage_put", 502, "arena_upload", put_error,
+                            arena_status=arena_status, storage_status=storage_status)
+        # v6.12.4: the evaluation flow (and Arena's own composer) finishes an
+        # upload by asking for a signed read URL; that call is what registers
+        # the blob in Arena's read registry.  Without it the CAS object stays
+        # invisible: the transcript thumbnail 404s and the agent runtime kills
+        # the turn that carries the file part, with zero content.
+        payload = _agent_upload_payload(filename, media_type, digest,
+                                        len(data), image_meta, minted)
+        if deduped:
+            payload["deduped"] = True
+        # v6.12.7: no finalize call and no signed-URL riding - the website's
+        # agent path does neither.  The mint key travels to the composer and
+        # back inside the attachment, and build_append_body binds it into
+        # message.metadata.uploads; that binding is what makes the runtime
+        # resolve the file part.
+        LOG.info("agent upload: PUT complete; key present=%s",
+                 bool(minted.get("key")))
+        return succeed(payload, arena_status=arena_status,
+                       storage_status=storage_status)
     minted, error, arena_status = _arena_post_json(
         contracts.PATHS["storage_upload_url"],
         {"fileName": filename, "contentType": media_type}, timeout=60)
@@ -8871,6 +9378,70 @@ def api_uploads():
                     "contentType": media_type, "mediaType": media_type,
                     "url": signed["url"], "size": len(data), "image": image_meta},
                    arena_status=signed_status, storage_status=storage_status)
+
+
+def _log_file_parts(payload, where: str) -> None:
+    """Log the file parts of an append body (v6.12.3 diagnostics)."""
+    try:
+        parts = ((payload or {}).get("payload") or {}).get("message", {}).get("parts") or []
+        fp = [pp for pp in parts if isinstance(pp, dict) and pp.get("type") == "file"]
+        mu = (((payload or {}).get("payload") or {}).get("message", {})
+              .get("metadata", {}).get("uploads") or [])
+        if fp or mu:
+            LOG.info("native append file parts (%s): %s | metadata.uploads "
+                     "count=%d keys_present=%s", where,
+                     json.dumps(fp, ensure_ascii=False)[:600], len(mu),
+                     all(isinstance(u, dict) and u.get("key") for u in mu))
+    except Exception:
+        LOG.exception("file part logging failed")
+
+
+def _agent_upload_payload(filename, media_type, digest, size, image_meta, minted) -> dict:
+    """The client-facing result of an Agent-Mode upload (v6.12.3).
+
+    Every extra field Arena's CAS mint returns travels to the composer and
+    back into the file part: the runtime rejects parts that lack the
+    validated upload metadata, and the mint response is the only place we
+    can observe it.
+    """
+    payload = {"ok": True, "kind": "agent", "filename": filename,
+               "mediaType": media_type, "contentType": media_type,
+               "name": filename, "url": f"/api/chat/workspace/cas/user/{digest}",
+               "size": size, "hash": digest, "image": image_meta}
+    if isinstance(minted, dict):
+        # v6.12.5: Arena's mint answer names the object key, and the key IS
+        # the read path below /api/chat/workspace/ (observed in the wild:
+        # "cas/users/<account>/<digest>").  The historical
+        # /api/chat/workspace/cas/user/<digest> shape was a guess that the
+        # agent runtime cannot resolve - every file part built from it died
+        # inside the turn.
+        # v6.12.7: the part url is always the hash path; the mint key rides
+        # alongside as its own field and lands in metadata.uploads.
+        payload["url"] = f"/api/chat/workspace/cas/user/{digest}"
+    if isinstance(minted, dict):
+        for key, val in minted.items():
+            if key in ("uploadUrl",) or key in payload:
+                continue
+            if isinstance(val, (str, int, float, bool, dict, list)):
+                payload[key] = val
+    return payload
+
+
+def _is_arena_cas_url(url: str) -> bool:
+    """True for urls the Arena agent runtime can actually read (v6.12.4).
+
+    That is Arena's own content-addressed storage paths, or any https URL
+    (a signed R2 read URL falls back into this set when the CAS probe
+    fails).  A local preview link or a stale draft makes Arena's agent
+    runtime die inside the turn with its generic "Something went wrong" -
+    the append itself looks perfectly valid, so the refusal is only
+    visible as a dead turn.
+    """
+    u = (url or "").strip()
+    origin = contracts.ORIGIN.rstrip("/")
+    if u.startswith(origin + "/"):
+        u = u[len(origin):]
+    return u.startswith("/api/chat/workspace/cas/") or u.startswith("https://")
 
 
 def _request_attachments(data: dict, native_agent_files: bool):
@@ -8897,7 +9468,18 @@ def _request_attachments(data: dict, native_agent_files: bool):
             return None, "One attachment is missing its upload link. Remove it and attach the file again."
         total += max(0, size)
         if native_agent_files:
-            out.append({"filename": name, "mediaType": media, "url": url, "size": size})
+            if media not in contracts.AGENT_ATTACHMENT_MIME_TYPES:
+                return None, ("Agent Mode cannot take this file type (Arena refuses video, "
+                              "audio and most binaries inside an agent turn). Remove the "
+                              "attachment, or send it in a Battle/Video chat instead.")
+            if not _is_arena_cas_url(url):
+                return None, ("One attachment's upload link is stale or local - the agent "
+                              "could not read it and the turn would die. Remove the file "
+                              "and attach it again.")
+            entry = {"filename": name, "mediaType": media, "url": url, "size": size}
+            if isinstance(item.get("key"), str) and item["key"]:
+                entry["key"] = item["key"]  # v6.12.7: metadata.uploads binding
+            out.append(entry)
         else:
             out.append({"name": name, "contentType": media, "url": url, "size": size})
     if native_agent_files and total > contracts.AGENT_ATTACHMENTS_MAX_BYTES_PER_TURN:
@@ -9604,85 +10186,6 @@ def _google_download_image(item, limit: int = None):
     return blob, str(item.get("contentType") or "")
 
 
-def _google_window_upload(engine, pictures, hl: str = "ru"):
-    """Upload the first picture through the Google window's own session.
-
-    A blob uploaded over plain HTTPS is owned by the saved cookie jar; when
-    the *window* answers the turn, that blob is invisible to it and Google
-    says the file expired (field log of 2026-11-30 11:52). Doing both Lens
-    calls from inside the page keeps upload and question in one session.
-    Returns the image reference, or None when the window could not do it.
-    """
-    try:
-        blob, declared = _google_download_image(pictures[0])
-        mime = google_http.image_mime(blob, declared)
-        if not mime:
-            LOG.info("google window upload skipped: not a picture")
-            return None
-        session = engine.lens_session()
-        routing = session.get("routing") or {}
-        meta = google_http.build_upload_meta(routing, mime, hl=hl)
-        body = google_http.build_crupload_request(routing, blob, mime, hl=hl, meta=meta)
-        reply = engine.lens_post(body, session.get("id") or "")
-        parsed = google_http.parse_crupload_response(reply.get("body") or "")
-        query_session = parsed.get("gsessionid") or session.get("gws") or ""
-        if not query_session:
-            LOG.info("google window upload: no session in the reply")
-            return None
-        ref = {"vsrid": google_http.vsrid_from_meta(meta), "gsessionid": query_session,
-               "mime": mime, "bytes": len(blob), "via": "window"}
-        LOG.info("google image uploaded in the window: %s bytes %s vsrid=%s…",
-                 ref["bytes"], ref["mime"], ref["vsrid"][:16])
-        return ref
-    except Exception as exc:
-        LOG.info("google window upload failed: %s: %s", type(exc).__name__, exc)
-        return None
-
-
-def _google_window_compose(engine, pictures, prompt: str, hl: str = "ru") -> bool:
-    """Ask *with* the picture through the window's own composer box.
-
-    A blob reference only means something to the session that uploaded it, and
-    every reference this app could build (jar upload, in-page Lens upload) was
-    quoted back by the window as "the uploaded file expired or you don't have
-    access to it". So do what a person does: put the file into the composer's
-    own file input and let Google's own JS upload and ask. One gesture, one
-    session, no reference to hand over. True when the question went that way.
-    """
-    try:
-        blob, declared = _google_download_image(pictures[0])
-    except Exception as exc:
-        LOG.info("google composer: the picture could not be read: %s: %s",
-                 type(exc).__name__, exc)
-        return False
-    mime = google_http.image_mime(blob, declared)
-    if not mime:
-        LOG.info("google composer: not a picture Google AI mode takes")
-        return False
-    payload = base64.b64encode(blob).decode("ascii")
-    if len(payload) > 8_000_000:
-        LOG.info("google composer: %s bytes is too big to hand to the page", len(blob))
-        return False
-    try:
-        host = str(getattr(engine, "host", "") or "")
-        if not host.endswith("google.com"):
-            engine.load(engine.ai_home_url(hl))
-            engine.wait_ready(20.0)
-        status = engine.attach_picture(payload, mime,
-                                       str(pictures[0].get("name") or "picture.png"))
-        if not str(status).startswith("attached"):
-            LOG.info("google composer: the page took no picture (%s)", status)
-            return False
-        # Google's own uploader needs a moment before the box will send.
-        time.sleep(2.5)
-        submitted = engine._submit_in_page(prompt)
-        LOG.info("google composer: picture attached, question submitted=%s", submitted)
-        return bool(submitted)
-    except Exception as exc:
-        LOG.info("google composer failed: %s: %s", type(exc).__name__, exc)
-        return False
-
-
 def _google_track_stream(chat_id, message, attachments=None):
     """One Google AI mode turn: drive the window, save what Google rendered."""
     existing = _load_chat(chat_id) or {}
@@ -9849,7 +10352,6 @@ def _google_track_stream(chat_id, message, attachments=None):
         # the page while the person signs in. It is never allowed to grind
         # silently for minutes on a question — that is what read as "Google
         # answers forever", with a hidden window chewing on it.
-        window_sent = False
         if not answer:
             engine = _google_engine()
             has_window = engine is not None and getattr(engine, "window", None) is not None
@@ -9864,151 +10366,17 @@ def _google_track_stream(chat_id, message, attachments=None):
                             "window": True})
                 has_window = False
             elif has_window and code == "throttled":
-                # Plain HTTP hit Google's JS interstitial, which a real WebView
-                # solves automatically! Load the search URL in the Google WebView
-                # and read the rendered AI Mode answer once it stabilizes.
-                yield _sse({"type": "agent", "stage": "Google AI mode (WebView)…"})
-                w_text = ""
-
-                expired_seen = False
-
-                def _poll_window():
-                    """Stream the window's answer until it stops growing."""
-                    nonlocal w_text, expired_seen
-                    t0 = time.time()
-                    deadline = t0 + 35.0
-                    last_seen = ""
-                    stable_since = 0.0
-                    poll_i = 0
-                    while time.time() < deadline:
-                        poll_i += 1
-                        time.sleep(1.0)
-                        cur = ""
-                        raw = None
-                        try:
-                            raw = engine._answer_text()
-                            if raw:
-                                cur = engine.clean_answer(raw, effective)
-                        except Exception as poll_exc:
-                            LOG.info("[google-fallback] poll #%d (%.1fs) eval error: %s",
-                                     poll_i, time.time() - t0, poll_exc)
-                            cur = ""
-                        if poll_i <= 5 or poll_i % 5 == 0 or (cur and cur != last_seen):
-                            LOG.info("[google-fallback] poll #%d (%.1fs) raw_type=%s raw_len=%d cur_len=%d preview=%r",
-                                     poll_i, time.time() - t0, type(raw).__name__,
-                                     len(raw) if isinstance(raw, str) else -1,
-                                     len(cur), cur[:80])
-                        if cur and google_http.image_ref_expired(cur):
-                            # "The uploaded file expired or you don't have access
-                            # to it" is Google's card for a blob this session
-                            # cannot read — never an answer, and never something
-                            # to stream into the bubble. Stop and upload again.
-                            LOG.info("[google-fallback] poll #%d (%.1fs): the window "
-                                     "quotes a picture it cannot read", poll_i, time.time() - t0)
-                            expired_seen = True
-                            w_text = ""
-                            break
-                        if cur and cur != last_seen:
-                            last_seen = cur
-                            stable_since = time.time()
-                            yield _sse({"type": "text", "text": cur, "model": "a"})
-                        elif cur and stable_since and (time.time() - stable_since) >= 2.0:
-                            w_text = cur
-                            LOG.info("[google-fallback] stabilized at poll #%d (%.1fs) len=%d",
-                                     poll_i, time.time() - t0, len(w_text))
-                            break
-                    if not w_text and last_seen and not expired_seen:
-                        w_text = last_seen
-                    LOG.info("[google-fallback] loop end: polls=%d elapsed=%.1fs w_text_len=%d expired=%s",
-                             poll_i, time.time() - t0, len(w_text), expired_seen)
-
-                try:
-                    composed = False
-                    if pictures:
-                        # Route 1: the page's own composer takes the file and
-                        # asks with it — upload and question in one session.
-                        yield _sse({"type": "agent", "model": "a",
-                                    "stage": "Handing the picture to Google's own box…"})
-                        composed = _google_window_compose(engine, pictures, effective, hl)
-                        if composed:
-                            LOG.info("[google-fallback] the composer took the picture")
-                            yield from _poll_window()
-                    if not composed and pictures:
-                        # Route 2: the Lens wire inside the page. A picture
-                        # uploaded over plain HTTPS belongs to the saved cookie
-                        # jar, not to this window's session; quoting it here is
-                        # what made Google answer "the uploaded file expired or
-                        # you don't have access to it".
-                        in_page = _google_window_upload(engine, pictures, hl)
-                        if in_page:
-                            image_ref = in_page
-                        else:
-                            image_ref = None
-                            yield _sse({"type": "notice", "model": "a",
-                                        "text": "The picture could not be uploaded inside the "
-                                                "Google window — the question goes as text only."})
-                    if composed:
-                        LOG.info("[google-fallback] composer answer: %s chars", len(w_text))
-                        if not w_text.strip():
-                            composed = False  # nothing came of it: try the wire
-                    if not composed:
-                        if pictures and str((image_ref or {}).get("via")) != "window":
-                            # The reference in hand belongs to the cookie jar,
-                            # which this window cannot read: make one here.
-                            in_page = _google_window_upload(engine, pictures, hl)
-                            if in_page:
-                                image_ref = in_page
-                            else:
-                                image_ref = None
-                        target_url = (google_http.image_query_url(effective, hl, image_ref)
-                                      if image_ref else engine.search_url(effective, hl))
-                        LOG.info("[google-fallback] start: url_len=%d window=%s ready=%s",
-                                 len(target_url), bool(engine.window),
-                                 getattr(engine, "_ready", None))
-                        engine.load(target_url)
-                        # Give WebView2 a moment to finish initial navigation
-                        # before evaluating JS (avoids the 6s eval timeout).
-                        time.sleep(3.5)
-                        yield from _poll_window()
-                    if expired_seen and pictures:
-                        # The page quoted a blob it cannot read: upload again in
-                        # this session and ask once more.
-                        expired_seen = False
-                        LOG.info("[google-fallback] the window quoted a dead picture; retrying in-page")
-                        yield _sse({"type": "agent",
-                                    "stage": "Uploading the picture inside the Google window…"})
-                        again = _google_window_upload(engine, pictures, hl)
-                        if again:
-                            image_ref = again
-                            w_text = ""
-                            engine.load(google_http.image_query_url(effective, hl, image_ref))
-                            time.sleep(3.5)
-                            yield from _poll_window()
-                except Exception as exc:
-                    LOG.exception("[google-fallback] crashed: %s", exc)
-                if expired_seen or (w_text.strip() and google_http.image_ref_expired(w_text)):
-                    # Never present Google's "the file expired" card as an answer.
-                    LOG.info("[google-fallback] the window still quotes a dead picture; not using it")
-                    http_error = google_http.GoogleHTTPError(
-                        "image_access",
-                        "Google answers that it cannot read the uploaded picture: the blob "
-                        "belongs to another session or has expired. Sign in to Google again "
-                        "inside the Google window (the session that reads the picture must be "
-                        "the one that uploads it), then send the picture once more.")
-                    w_text = ""
-                if w_text.strip():
-                    answer = w_text.strip()
-                    window_sent = True
-                else:
-                    engine.show()
-                    # The code the chat acts on is the one that is true *now*:
-                    # a dead picture reference is not "rate limited", and the
-                    # button it offers is a different one.
-                    code = getattr(http_error, "code", code) or code
-                    yield _sse({"type": "error", "code": code,
-                                "message": (http_error.message if http_error else "")
-                                           + " The Google window is open on that page.",
-                                "window": True})
+                # v6.12.1: no window automation for delivery, ever. The WebView
+                # only opens so a PERSON can clear Google's interstitial; the
+                # answer itself always arrives over plain HTTPS.
+                engine.load(google_http.image_query_url(effective, hl, image_ref)
+                            if image_ref else engine.search_url(effective, hl))
+                engine.show()
+                yield _sse({"type": "error", "code": code,
+                            "message": (http_error.message if http_error else "")
+                                       + " The Google window is open on that page: clear the "
+                                         "check there and send again. Answers only come over HTTPS.",
+                            "window": True})
                 has_window = False
             elif has_window and code == "human_check":
                 # Only a person can clear this: put the page in front of them
@@ -10039,8 +10407,7 @@ def _google_track_stream(chat_id, message, attachments=None):
                             "message": message_text})
         # The plan goes to the chat *now*: with the supervisor switch on the
         # executor can take minutes, and a silent card reads as a hung answer.
-        # Exactly once — the window may already have streamed its own text.
-        if answer and not window_sent:
+        if answer:
             yield _sse({"type": "text", "text": answer, "model": "a"})
 
         # Supervisor mode: the answer above is the plan, and an Arena Agent chat
@@ -10929,8 +11296,10 @@ def _api_chat_impl():
         return jsonify({"error": f"Video prompts can be up to {contracts.VIDEO_MESSAGE_MAX_LENGTH} characters. "
                         "Shorten the prompt and send again.", "code": "too_large"}), 400
     _current_chat_id = chat_id
-    _stop.clear()
-    _chat_stop_event(chat_id).clear()
+    # Rotate, never clear: a thread that is still winding down from a stop
+    # keeps its own (set) event objects and stays stopped.
+    _global_stop_rotate()
+    _chat_stop_rotate(chat_id)
     agent_backend = None
     if _ui_mode == "agent":
         # A chat keeps the Agent backend it was created with; the composer
@@ -10958,7 +11327,7 @@ def _api_chat_impl():
     if _ui_mode == "agent" and agent_backend == "arena":
         tz = data.get("timezone") if isinstance(data.get("timezone"), str) else None
         title = existing.get("title") or message[:50]
-        nat_history = list(existing.get("messages") or [])
+        nat_history = _native_retry_dedup(list(existing.get("messages") or []), message)
         user_entry = {"role": "user", "text": message}
         if turn_attachments:
             user_entry["attachments"] = turn_attachments
@@ -10999,6 +11368,8 @@ def _api_chat_impl():
         try:
             gateway_block = _gateway_injection(data)
             current_key = _gateway_session_key() if gateway_block else ""
+            if current_key:
+                _GATEWAY_CHAT[current_key] = chat_id
             fresh_session = not (existing.get("native") or {}).get("session_id")
             if gateway_block and current_key and (fresh_session or current_key != gateway_key):
                 native_prefix += gateway_block + "\n"
@@ -11011,7 +11382,14 @@ def _api_chat_impl():
                     native_prefix += _subagent_guide(handle) + "\n"
         except Exception:
             LOG.exception("gateway injection failed")
-        native_message = native_prefix + message
+        _LAST_NATIVE_CHAT.append(chat_id)
+        del _LAST_NATIVE_CHAT[:-5]
+        guide_pointer = ""
+        if native_prefix and data.get("tools") is not False:
+            ws_root = _chosen_ws()
+            if ws_root:
+                guide_pointer = _write_session_guide(ws_root, chat_id, native_prefix)
+        native_message = (guide_pointer + message) if guide_pointer else (native_prefix + message)
 
         def native_generate():
             _tl.error = None
@@ -11031,6 +11409,8 @@ def _api_chat_impl():
                    "native": existing.get("native"), "error": None}
             saved = False
             session_persisted = bool((existing.get("native") or {}).get("session_id"))
+            if session_persisted:
+                _native_live_register(chat_id, existing.get("native"))
             try:
                 run = _native_agent_run(client, native_message, existing, tz, result=out,
                                         files=turn_attachments or None)
@@ -11046,6 +11426,7 @@ def _api_chat_impl():
                     # even while the agent is still working.
                     if not session_persisted and (out.get("native") or {}).get("session_id"):
                         session_persisted = True
+                        _native_live_register(chat_id, out.get("native"))
                         try:
                             _save_chat(chat_id, title=title, messages=list(nat_history), mode="agent",
                                        modality="text", model_a=None, model_b=None,
@@ -11062,6 +11443,7 @@ def _api_chat_impl():
                     out["native"] = bridge_state
                     yield from _native_file_bridge(out["files"], bridge_state)
             finally:
+                _native_live_unregister(chat_id)
                 if not saved:
                     saved = True
                     reply = {"role": "assistant", "text": out.get("text", ""), "text_b": "",
@@ -11388,6 +11770,9 @@ def api_files_mkdir():
 
 # ---------- Terminal ----------
 
+TERMINAL_TIMEOUT = 600  # seconds; a real install or build must not be cut short
+
+
 @app.route("/api/terminal", methods=["POST"])
 def api_terminal():
     import subprocess
@@ -11397,17 +11782,16 @@ def api_terminal():
         return jsonify({"error": "No command"}), 400
     if permissions.CATASTROPHIC.search(cmd):
         return jsonify({"error": "This command is never allowed"}), 403
-    if re.search(r"(?:^|\s)(?:-c|-e|--eval|-enc|-encodedcommand)(?:\s|$)", cmd, re.I):
-        return jsonify({"error": "Inline code execution flags are blocked"}), 403
     blocked = ["format", "del /s", "rd /s", "rmdir /s", "rm -rf /"]
     for b in blocked:
         if b in cmd.lower():
             return jsonify({"error": f"Blocked: {b}"}), 403
     try:
         result = subprocess.run(
-            (["cmd.exe", "/d", "/s", "/c", cmd] if sys.platform == "win32" else ["/bin/sh", "-lc", cmd]),
+            (["cmd.exe", "/d", "/s", "/c", agent.escape_cmd_ampersands(cmd)]
+             if sys.platform == "win32" else ["/bin/sh", "-lc", cmd]),
             shell=False, capture_output=True, text=True,
-            timeout=30, cwd=str(Path.home()),
+            timeout=TERMINAL_TIMEOUT, cwd=str(Path.home()),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         return jsonify({
@@ -11416,7 +11800,7 @@ def api_terminal():
             "code": result.returncode,
         })
     except subprocess.TimeoutExpired:
-        return jsonify({"error": "Command timed out (30s)"}), 408
+        return jsonify({"error": f"Command timed out ({TERMINAL_TIMEOUT}s)"}), 408
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -12373,73 +12757,6 @@ def api_arena_connector_disconnect(slug):
 
 
 # ---------- Native Arena Agent ----------
-
-_NATIVE_AGENT_FILL_JS = r"""
-(function () {
-  var text = %s;
-  var tries = 0;
-  function setNative(el, v) {
-    var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype
-      : window.HTMLInputElement.prototype;
-    var desc = Object.getOwnPropertyDescriptor(proto, 'value');
-    if (desc && desc.set) desc.set.call(el, v); else el.value = v;
-    el.dispatchEvent(new InputEvent('input', {bubbles: true, data: v, inputType: 'insertText'}));
-    el.dispatchEvent(new Event('change', {bubbles: true}));
-  }
-  function attempt() {
-    tries += 1;
-    var el = document.querySelector('textarea:not([disabled])')
-      || document.querySelector('[contenteditable="true"]');
-    if (el) {
-      el.focus();
-      if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') setNative(el, text);
-      else {
-        document.execCommand('selectAll', false, null);
-        document.execCommand('insertText', false, text);
-      }
-      window.__apNativeFill = 'filled';
-      return;
-    }
-    if (tries < 40) setTimeout(attempt, 500); else window.__apNativeFill = 'not-found';
-  }
-  attempt();
-  return 'scheduled';
-})()
-"""
-
-
-@app.route("/api/agent/native", methods=["POST"])
-def api_agent_native():
-    """Open Arena's native Agent Mode in the Arena window and pre-fill the prompt.
-
-    The native agent runs on Arena's own runtime (separate from evaluations),
-    so nothing shows up as a Direct chat and no single model is exposed.
-    The local Agent loop remains available for folder tools.
-    """
-    client = get_client()
-    if not _signed_in_somewhere(client):
-        return jsonify({"error": "Not signed in. Press Sign in first.", "code": "auth"}), 401
-    data = request.get_json(silent=True) or {}
-    message = (data.get("message") or "").strip()
-    if not message:
-        return jsonify({"error": "Empty message"}), 400
-    fallback = f"{contracts.ORIGIN}/agent"
-    if not _engine_on():
-        return jsonify({"ok": False, "code": "engine_required", "fallback_url": fallback,
-                        "error": "Native Arena Agent opens in the desktop app's arena.ai window."}), 400
-    ENGINE.open_path("/agent")
-    ENGINE.show()
-
-    def _fill():
-        try:
-            if ENGINE.wait_ready(30):
-                ENGINE.run_script(_NATIVE_AGENT_FILL_JS % json.dumps(message, ensure_ascii=False))
-        except Exception:
-            LOG.exception("native agent prompt fill failed")
-
-    threading.Thread(target=_fill, daemon=True).start()
-    return jsonify({"ok": True, "url": fallback})
-
 
 # ---------- MCP connectors ----------
 

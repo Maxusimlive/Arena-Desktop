@@ -132,9 +132,12 @@ class TestFileTools(unittest.TestCase):
     def test_run_cmd_tool(self):
         runner = RunCmdTool(self.test_dir)
 
-        # Upstream security rejects inline code; use files to test execution.
-        blocked = runner.execute({"cmd": "python -c \"print(1)\""})
-        self.assertIn("inline code execution", blocked)
+        # Inline interpreter flags are no longer refused: they execute.
+        if sys.platform == "win32":
+            inline_cmd = f'"{sys.executable}" -c "print(41+1)"'
+        else:
+            inline_cmd = f"{shlex.quote(sys.executable)} -c \"print(41+1)\""
+        self.assertIn("42", runner.execute({"cmd": inline_cmd}))
         (Path(self.test_dir) / "success.py").write_text("print('Hello from shell')", encoding="utf-8")
         (Path(self.test_dir) / "failure.py").write_text(
             "import sys; sys.stderr.write('error msg'); sys.exit(2)", encoding="utf-8")

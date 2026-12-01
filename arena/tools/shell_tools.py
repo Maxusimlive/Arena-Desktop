@@ -1,7 +1,7 @@
 """
 Shell execution tool for running system commands.
 
-Execution itself (idle watchdog, interactive-command refusal, output
+Execution itself (total time limit, interactive-command refusal, output
 trimming) lives in arena.agent.run_shell_command so the CLI and the web
 agent loop share exactly one implementation.
 """

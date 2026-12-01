@@ -1,3 +1,118 @@
+## Arena Desktop v6.12.8
+
+### Changed in 6.12.8 (the inbox became a fallback, not the delivery)
+
+- **A message you type while the agent is working is appended straight into the running Arena session** (`/api/chats/<id>/notify` now tries a live steer first): the working agent reads it between its steps, in the same turn - no queue, no waiting for the round to end. The composer confirms it with "Sent to the working agent".
+- The notify inbox keeps its old role only as a FALLBACK: when no native turn of the chat is live right now, or when the live append is refused (anything but HTTP 200), the note is queued and drained at turn end exactly as before (cap 8, 60 s coalescing).
+- Live registration is tied to the generation lifecycle: the chat registers its session coordinates when the native turn starts (or when a stored session is continued) and unregisters in the generation's finally-block, so a stopped or finished turn never receives a "live" note by mistake.
+
+## Arena Desktop v6.12.7
+
+### Fixed in 6.12.7 (the upload binding the agent runtime actually needs)
+
+- **The append body now carries `message.metadata.uploads`** - `{"manifestNodeId": null, "uploads": [{"key": <mint key verbatim>, "filename", "mediaType"}]}` - exactly as arena.ai's current composer builds it (reverse-engineered from the live frontend JS). Without that binding the runtime cannot resolve a file part and kills the turn with zero content; every earlier shape died for this reason.
+- **The file part is bare again**: `{"type","url","mediaType","filename"}` with `url = /api/chat/workspace/cas/user/<sha256>`; `size`/`hash`/metadata extras and the readUrl/CAS-path experiments are gone. Non-image files get an uploads entry but no file part, like the website.
+- The mint key survives the whole chain: `/api/uploads` result -> composer attachment -> turn attachments -> sanitizer -> `user_message()`; `build_append_body` copies `message.metadata` into the wire payload. The get-signed-url finalize and the read probes are removed from the agent path (the website's agent flow calls neither); the evaluation flow keeps its signed-url finalize.
+- Diagnostics: the append log line now also reports `metadata.uploads count=N keys_present=True/False`.
+
+## Arena Desktop v6.12.6
+
+### Fixed in 6.12.6
+
+- **The file part rides the mint's signed read URL.** A cookie GET of the CAS path answers 403 even for the owning session (desktop-21.log), and get-signed-url answers 401 for agent keys - the only observed read path that answers 200 is the `readUrl` the agent mint returns. The upload now plain-probes the readUrl right after the PUT and, when readable, puts it into the file part (the CAS path travels alongside as `casPath` for diagnostics). Fallbacks stay in order: CAS key path probe, then get-signed-url, then the CAS path.
+
+## Arena Desktop v6.12.5
+
+### Fixed in 6.12.5
+
+- **The file part finally points at the object Arena can read.** The agent upload mint returns an object key shaped `cas/users/<account>/<digest>` - that key IS the read path below `/api/chat/workspace/`. Every earlier build sent `/api/chat/workspace/cas/user/<digest>` (a guessed shape the runtime cannot resolve), so the agent runtime killed each turn that carried a photo, and the transcript thumbnails 404'd. The part url is now built from the mint key verbatim.
+- **A local same-origin proxy serves CAS objects** (`/api/chat/workspace/cas/...`): transcript and composer images stopped being "Resource failed IMG" 404s on the local server.
+- **The read probe runs right after the upload; the get-signed-url finalize is only called when the probe is not 200**, and the signed read URL becomes the part url only if the CAS path stays unreadable. Probe status, finalize outcome and the mint key are logged.
+
+## Arena Desktop v6.12.4
+
+### Fixed in 6.12.4
+
+- **Agent uploads are now finalized the way Arena's own composer finalizes them.** After the presigned PUT the app calls `/api/storage/get-signed-url` with the minted object key - the call that registers the blob in Arena's read registry. Without it the CAS object stayed invisible: the transcript thumbnail 404'd and the agent runtime killed the turn that carried the file part with zero content (the generic "Something went wrong"). The 6.12.3 metadata forwarding turned out to be a dead end: the agent mint returns only key/readUrl/uploadUrl.
+- **The file part points at the object Arena registered.** When the mint's object key differs from our local SHA-256 digest, the key wins in the CAS path.
+- **A read probe verifies the blob before the turn goes out.** The app reads the CAS object back with the user's session; if it is still not readable (registry lag), the file part falls back to the signed read URL from the finalize call instead of dying inside the turn. Probe status and finalize outcome are logged.
+- Agent-mode attachment links now also accept https read URLs (the signed fallback); plain local links are still refused before the wire.
+
+## Arena Desktop v6.12.3
+
+### Fixed in 6.12.3
+
+- **A photo in an Agent message no longer ends the turn in silence.** Arena's agent runtime rejects file parts that lack the validated upload metadata its own composer attaches, and answers only with the generic dead turn. The app now forwards every extra field Arena's CAS upload mint returns (metadata/validated/hash/size/...) from the composer straight into the file part, so the part matches the website's shape as closely as it can be observed.
+- **If a turn that carried files still dies with zero content, the one auto-retry now goes out text-only** ("Arena refused the attachments - retrying once with text only...") instead of being skipped: your text gets answered in the same generation, and the error card is dropped when the retry succeeds.
+- Diagnostics: the append body's file parts and Arena's error chunk text are written to the log, and the upload mint response keys are logged - the next log shows exactly which metadata Arena expects if it ever changes again.
+
+## Arena Desktop v6.12.2
+
+### Fixed in 6.12.2
+
+- **"Something went wrong" no longer survives a turn that carried a file.** The 6.12.1 auto-retry re-sent the same message, but when the dead turn contained file parts the retry died exactly the same way: Arena's agent runtime refuses file parts it cannot read (video/audio, or an upload link that is not Arena's own content-addressed storage path) with its generic error and zero content, and the retry's turn-complete arrived ~1 second after the append with no new records. Agent turns now validate attachments before they reach the wire: an unsupported media type or a stale/local upload link is refused in the composer with a clear message ("remove the attachment, or send it in a Battle/Video chat") instead of producing a dead turn.
+- **The auto-retry no longer fires for turns that carried files.** Retrying an unreadable file part cannot succeed, so the error card is shown once and the saved empty reply is still replaced by a manual resend (the 6.12.0 dedup path).
+- The composer no longer resurrects attachments whose upload link the agent could not read when a generation is restored.
+
+## Arena Desktop v6.12.1
+
+### Fixed in 6.12.1
+
+- **Arena's transient "Something went wrong. Please try again." no longer ends the turn.** When a native turn dies at the start with zero content (Arena's generic refusal, usually 2 records: the error chunk and the turn boundary), the app now waits three seconds, re-aligns the stream cursor and re-appends the same message exactly once inside the same generation. The error card is held back until the turn truly ends, so a successful retry shows no error at all; a failed retry shows the card once, and the saved empty reply is replaced by your manual resend instead of stacking.
+
+### Removed in 6.12.1 (no window automation for message delivery)
+
+- **The legacy "/api/agent/native" composer-paste route is gone**: it opened the arena.ai window and typed the prompt into the website's composer through injected JS. Native agent messages travel only as clean HTTPS POST appends to Arena's session endpoint.
+- **Google AI mode no longer answers through the hidden WebView.** The throttled/interstitial fallback that loaded the search URL into the window, uploaded pictures inside the page and read the rendered answer is removed; plain HTTPS (google_http) is the only transport. When Google throttles, the window opens for a HUMAN to clear the check and the chat says so - it never grinds on the question silently. The orchestrator's senior-Google path lost its WebView fallback the same way.
+- Kept by design (not message delivery): the hidden window still mints the reCAPTCHA token that Arena requires in turn metadata (without it Arena answers 429 "prompt failed"), and it still opens for human login checks and deep-link pairing.
+
+
+### Fixed in 6.12.0
+
+- **A resent message no longer duplicates the failed attempt.** Retrying a send that ended in an error-only reply (Arena's "Something went wrong") replaced nothing before: the transcript stacked a second copy of the same user message on top of the failed pair. The retry now drops the failed attempt first, so the chat shows one user message and the final outcome.
+- **A lagging stream cursor can no longer replay the previous answer into a new turn.** Before appending, the subscribe cursor is aligned with the session head, and records whose assistant message id belongs to an earlier turn are skipped (the id set travels in the chat state), so a rewound server-side cursor shows as nothing instead of a duplicated reply.
+
+### New in 6.12.0
+
+- **Agent notification inbox.** Messages you type while the agent is still thinking no longer wait for you to babysit the tab: they land in a per-chat inbox and are delivered as one consolidated turn the moment the agent frees up (also after an errored turn). Background-process events join the same inbox. Equal events inside a minute collapse into a counter and the inbox is capped, so the agent is notified promptly but never flooded. The pending inbox is visible as a bar above the composer and can be cancelled.
+- **`run_cmd` gained `background=true`** in the workspace gateway: the call returns the pid at once, the process keeps running detached, and the chat receives a notification with the exit code and an output tail when it finishes — long renders, builds and servers no longer block the agent's round.
+- **The "[Arena Desktop …]" protocol preamble moved into a workspace guide file.** A fresh session's first message carries only a one-line pointer to `.arena-desktop/guide-<chat>.md`, which the agent reads with its workspace tools; loading or reloading old chats folds any legacy preamble into a collapsed "System preamble" card instead of showing walls of instruction text.
+
+
+### Fixed in 6.11.2
+
+- **The gateway no longer kills quiet commands.** Any command silent for 30 seconds was killed as "waiting for input or hung" — but that is exactly what `npm ci`, `pip install`, a big copy or a build looks like, so installs died half-finished. The idle watchdog is gone; a command now runs to completion under a single generous 30-minute total cap, and genuinely interactive programs (a bare `bash`, `vim`, a REPL) are still refused up front with a one-shot alternative.
+- **Inline-code flags are no longer blocked.** `-c` / `-e` / `--eval` / `-enc` were rejected as "blocked for safety"; `python -c "..."`, `node -e "..."` and friends now just run, like any other command on your own machine.
+- **Ampersands in URLs survive cmd.exe.** A lone `&` with no spaces around it is a URL query separator, but cmd.exe read it as a command splitter, cutting download links in half even inside quotes (`?id=1&export=download` became two commands). A command that uses no shell feature at all now skips cmd.exe entirely and is handed to CreateProcess verbatim, quotes included; when a shell feature is genuinely used (`&&`, `|`, `>`, `%VAR%`), URL-style ampersands are escaped (`^&`) first and intentional chaining passes through untouched. The same fix applies to the app's own shell box.
+- **Windows paths with spaces no longer need quotes.** `C:\Program Files\Git\bin\git.exe status` used to split into a program named `C:\Program`; unquoted program paths are now re-joined until the executable resolves, and a PowerShell `-Command "…"` body is passed to PowerShell as one intact argument.
+
+
+### Fixed in 6.11.1
+
+- **A closed or half-open arena.ai window no longer kills the turn.** Native Agent sends, Arena session creation and Battle votes used to answer "works in the desktop app: sending needs the arena.ai window" the moment the window was closed or still being (re)opened — which is exactly the state you are in while opening it. The app now rebuilds the window on demand and waits for it (with an "Opening the arena.ai window…" stage line), and only a genuinely windowless build fails — immediately, without a pointless wait.
+
+## Arena Desktop v6.11.0
+
+Built from your connector notes: read the services' own API documentation and
+give every connector everything its API allows; make the agent's connector
+priority follow what actually works from this network; and stop letting a
+connector that this network cannot reach keep failing in silence.
+
+### New in 6.11.0
+
+- **Connectors now carry their services' full public API — 100 tools instead of 39.** Kaggle can finally *run* notebooks: `push_kernel` uploads metadata plus the code files from your Workspace the way the official CLI's `kernels push` does, and `kernel_status` / `kernel_output` follow the run; plus kernel and model lists and dataset-version uploads. GitHub gained file read/write, commits, issue comments and state, pull creation and merge, workflow list and dispatch, releases. Google Drive gained text upload, content replace, delete, copy, move, folders, sharing/permissions and comments. Gmail gained labels, label changes, trash, threads, drafts and attachment download into the Workspace. Telegram gained photo/document sends, edit, delete, forward, chat action, chat info and file download. Slack gained threads, threaded replies, reactions, members, search and file upload. Discord gained guilds, channels, message edit/delete and reactions. Notion gained database list/query, page property updates, block list/delete and comments. Every tool ships with a JSON input schema, and unknown tool names still fail loudly.
+- **A connector this network cannot reach turns itself off and says why.** Region/auth refusals (401/403/407/451, "unavailable in your country", resets) are counted per connector; the third in a row switches the connector OFF, and the failing call returns a notice: not broken — *this network* cannot reach it, re-enable when the network changes. The agent's connector status note lists every unreachable connector and tells it to prefer the enabled local connectors and built-in functions instead of retrying the wall. A successful call resets the counter; half an hour of silence gives a connector one more try.
+- **The agent's connector priority now follows health.** The same status note that lists enabled/disabled connectors now carries the unreachable ones, so a model that used to reach for an Arena-side connector that silently fails from your region is told, up front, which connectors answer here and which do not.
+
+## Arena Desktop v6.10.0
+
+Built from your stop-button report and the gateway that dies quietly.
+
+### Fixed in 6.10.0
+
+- **A stopped turn stays stopped.** You stopped "continue", waited for everything to settle, typed something else — and the old continuation kept writing next to the new turn, whatever you typed. The send cleared the shared stop event, which revived the generation thread that was half-way through stopping: it woke up and kept writing its old task in parallel with the new one. A send now *rotates* the stop events (per-chat and global) instead of clearing them: the winding-down thread keeps its own set event and stays stopped, the new turn captures fresh ones. For the Arena Agent backend there is a second net: the message id of an answer you stopped is quarantined, so a tail the service finishes or replays into the next turn of the same session is skipped instead of being typed into your new reply.
+- **A dead gateway now says so.** The gateway used to die quietly — idle timeout, tunnel death, origin death, expiry — and the agent simply lost its local tools with no explanation. An unasked-for death now carries a notice (`reason`, time, server set) and the app raises one dialog: **Start a new gateway** (one click, starts a fresh session) or **Dismiss**. A stop you asked for in Settings raises nothing; a new session or an acknowledgement clears the notice. The app checks every 12 s while it is open.
+
 ## Arena Desktop v6.9.0
 
 Built from `desktop-14.log` (14:28 picture turn) and your four notes: the empty

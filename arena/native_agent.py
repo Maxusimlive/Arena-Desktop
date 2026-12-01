@@ -69,6 +69,7 @@ def _tz(timezone) -> str:
 
 def user_message(text: str, message_id=None, files=None) -> dict:
     parts = []
+    uploads = []
     origin = contracts.ORIGIN.rstrip("/")
     for item in files or []:
         if not isinstance(item, dict):
@@ -81,17 +82,34 @@ def user_message(text: str, message_id=None, files=None) -> dict:
         # arena.ai; an absolute https://arena.ai/... URL is the same file.
         if url.startswith(origin + "/"):
             url = url[len(origin):]
-        part = {"type": "file", "url": url, "mediaType": media}
         name = item.get("filename") or item.get("name")
-        if isinstance(name, str) and name:
-            part["filename"] = name
-        parts.append(part)
+        # v6.12.7 (arena.ai frontend-JS, reverse-engineered): the composer
+        # sends a bare file part - type/url/mediaType/filename, nothing
+        # else - and, separately, binds the upload in message.metadata.
+        # uploads with the mint key verbatim.  Without that binding the
+        # agent runtime cannot resolve the part and kills the turn with
+        # zero content.  Non-image files get an uploads entry but no part.
+        if media.startswith("image/"):
+            part = {"type": "file", "url": url, "mediaType": media}
+            if isinstance(name, str) and name:
+                part["filename"] = name
+            parts.append(part)
+        key = item.get("key")
+        if isinstance(key, str) and key:
+            entry = {"key": key}
+            if isinstance(name, str) and name:
+                entry["filename"] = name
+            entry["mediaType"] = media
+            uploads.append(entry)
     parts.append({"type": "text", "text": text})
-    return {
+    message = {
         "id": message_id or new_uuid(),
         "role": "user",
         "parts": parts,
     }
+    if uploads:
+        message["metadata"] = {"manifestNodeId": None, "uploads": uploads}
+    return message
 
 
 def client_data(timezone=None, connectors=None, cx=None) -> dict:
@@ -223,9 +241,13 @@ def build_append_parts_body(parts, trigger_address: str, timezone=None,
 def build_append_body(text: str, trigger_address: str, timezone=None,
                       connectors=None, message_id=None, cx=None, files=None) -> dict:
     message = user_message(text, message_id, files=files)
-    return build_append_parts_body(
+    body = build_append_parts_body(
         message["parts"], trigger_address, timezone=timezone,
         connectors=connectors, message_id=message["id"], cx=cx)
+    # v6.12.7: the upload binding travels inside the message itself.
+    if isinstance(message.get("metadata"), dict):
+        body["payload"]["message"]["metadata"] = message["metadata"]
+    return body
 
 
 def tool_results_part(results) -> dict:

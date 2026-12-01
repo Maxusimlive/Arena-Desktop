@@ -1472,30 +1472,6 @@ class _FakeNativeEngine:
         return "scheduled"
 
 
-def test_native_agent_requires_engine_and_message(web):
-    appmod, c, *_ = web
-    r = c.post("/api/agent/native", json={"message": "do it"})
-    assert r.status_code == 400
-    payload = r.get_json()
-    assert payload["code"] == "engine_required" and payload["fallback_url"].endswith("/agent")
-    r = c.post("/api/agent/native", json={"message": "  "})
-    assert r.status_code == 400
-
-
-def test_native_agent_opens_site_and_fills_prompt(web, monkeypatch):
-    import time as _time
-    appmod, c, *_ = web
-    engine = _FakeNativeEngine()
-    monkeypatch.setattr(appmod, "ENGINE", engine)
-    r = c.post("/api/agent/native", json={"message": "Сделай исследование рынка"})
-    assert r.status_code == 200 and r.get_json()["ok"] is True
-    assert engine.paths == ["/agent"] and engine.shown is True
-    deadline = _time.time() + 3
-    while _time.time() < deadline and not engine.scripts:
-        _time.sleep(0.05)
-    assert engine.scripts and "Сделай исследование рынка" in engine.scripts[0]
-
-
 def test_arena_chats_annotates_local_agent_mode(web, monkeypatch):
     appmod, c, *_ = web
     eval_id = "12345678-1234-1234-1234-123456789abc"
@@ -2869,17 +2845,159 @@ def test_beta_update_channel_and_elo(web, monkeypatch):
     assert c.get("/api/elo").get_json()["enabled"] is False
 
 
-def test_shell_refusal_and_idle_kill(monkeypatch, tmp_path):
+def test_shell_refusal_total_limit_and_silence(monkeypatch, tmp_path):
+    """Silence is not a hang: the thirty-second no-output watchdog used to kill
+    `npm ci`-shaped commands half-finished (field report via the Gateway).
+    One generous total cap remains, and interactive programs stay refused."""
     from arena import agent as agent_mod
-    monkeypatch.setattr(agent_mod, "SHELL_IDLE_LIMIT", 1)
     assert "not run" in agent_mod.run_shell_command("vim file.txt", tmp_path)
-    (tmp_path / "sleep_test.py").write_text("import time; time.sleep(30)", encoding="utf-8")
+    (tmp_path / "sleep_test.py").write_text("import time; time.sleep(2)", encoding="utf-8")
     import shlex
     import subprocess
     executable = subprocess.list2cmdline([sys.executable]) if sys.platform == "win32" else shlex.quote(sys.executable)
     out = agent_mod.run_shell_command(f"{executable} sleep_test.py", tmp_path)
-    assert "killed after 1s without output" in out
+    assert "exit code 0" in out and "killed" not in out
+    monkeypatch.setattr(agent_mod, "SHELL_TOTAL_LIMIT", 1)
+    (tmp_path / "long_test.py").write_text("import time; time.sleep(30)", encoding="utf-8")
+    out = agent_mod.run_shell_command(f"{executable} long_test.py", tmp_path)
+    assert "killed after the 1s limit" in out
     assert agent_mod.run_shell_command("echo hi", tmp_path).endswith("hi")
+
+
+def test_windows_commands_skip_the_shell_layer():
+    """A download URL died at its first `&` because cmd.exe parsed the command.
+    A command with no shell feature now goes straight to CreateProcess, quotes
+    intact; a real compound command still goes through cmd.exe."""
+    from arena.agent import _win_direct, _win_needs_shell
+    assert _win_needs_shell("npm ci && npm run build")
+    assert _win_needs_shell("dir > out.txt")
+    assert _win_needs_shell("echo %PATH%")
+    assert not _win_needs_shell('curl "https://x/uc?id=1&export=download" -o m.zip')
+    assert not _win_needs_shell("npm ci")
+    argv, line = _win_direct('curl "https://x/uc?id=1&export=download" -o m.zip')
+    assert argv == ["curl", "https://x/uc?id=1&export=download", "-o", "m.zip"]
+    assert line == 'curl "https://x/uc?id=1&export=download" -o m.zip'
+    # A PowerShell body stays one argument, quotes and all.
+    argv, line = _win_direct('powershell -Command "Invoke-WebRequest -Uri https://x/y?a=1&b=2 -OutFile f.zip"')
+    assert argv == ["powershell", "-Command Invoke-WebRequest -Uri https://x/y?a=1&b=2 -OutFile f.zip"]
+    assert '"Invoke-WebRequest' in line
+    # Inline -command: keeps its own shape.
+    argv, _ = _win_direct('powershell -command:"Get-Date"')
+    assert argv == ["powershell", "-command:Get-Date"]
+
+
+def test_notify_inbox_coalesces_and_drains(web):
+    """v6.12: equal events inside a minute collapse into a counter and the
+    whole inbox drains as ONE consolidated agent message - prompt delivery
+    without flooding."""
+    appmod, c = web[0], web[1]
+    chat = "01a2167b-0000-711b-9dbb-6d55e1bdc80e"
+    appmod.notify_push(chat, "process", "Background command finished (exit 0, 12s): render")
+    appmod.notify_push(chat, "process", "Background command finished (exit 0, 12s): render")
+    appmod.notify_push(chat, "user", "stop after this scene")
+    items = appmod.notify_items(chat)
+    assert len(items) == 2 and items[0]["count"] == 2
+    res = c.get(f"/api/chats/{chat}/notify").get_json()
+    assert res["ok"] is True and len(res["items"]) == 2
+    posted = c.post(f"/api/chats/{chat}/notify", json={"text": "and normalize audio"}).get_json()
+    assert posted["count"] == 3
+    msg = appmod.notify_drain(chat)
+    assert "(x2)" in msg and "note from the user: stop after this scene" in msg
+    assert msg.startswith("[Arena Desktop notify]")
+    assert appmod.notify_drain(chat) == ""
+    assert c.get(f"/api/chats/{chat}/notify").get_json()["items"] == []
+
+
+def test_notify_inbox_cap_drops_events_before_user_notes(web):
+    appmod = web[0]
+    chat = "01a2167b-0001-711b-9dbb-6d55e1bdc80e"
+    for i in range(12):
+        appmod.notify_push(chat, "process", f"event {i}")
+    appmod.notify_push(chat, "user", "my note")
+    box = appmod.notify_items(chat)
+    assert len(box) <= appmod._NOTIFY_CAP
+    assert any(item["kind"] == "user" for item in box)
+
+
+def test_retry_dedup_replaces_failed_attempt(web):
+    """Resending after an error-only reply must not stack a second copy of
+    the same user message into the transcript."""
+    appmod = web[0]
+    failed = [{"role": "user", "text": "do it"},
+              {"role": "assistant", "text": "", "error": "Something went wrong. Please try again."}]
+    assert appmod._native_retry_dedup(failed, "do it") == []
+    dangling = [{"role": "user", "text": "do it"}]
+    assert appmod._native_retry_dedup(dangling, "do it") == []
+    other = [{"role": "user", "text": "something else"}]
+    assert appmod._native_retry_dedup(other, "do it") == other
+    good = [{"role": "user", "text": "do it"}, {"role": "assistant", "text": "done"}]
+    assert appmod._native_retry_dedup(good, "do it") == good
+
+
+def test_session_guide_file_replaces_preamble(web, tmp_path):
+    """The '[Arena Desktop ...]' protocol blocks travel as a workspace file;
+    the transcript keeps a one-line pointer only."""
+    appmod = web[0]
+    pointer = appmod._write_session_guide(
+        tmp_path, "01a2167b-7c67-711b-9dbb-6d55e1bdc80e",
+        "[Arena Desktop memory]\nsecret notes\n")
+    assert pointer.startswith("[Arena Desktop] Session guide file: .arena-desktop/guide-01a2167b.md")
+    body = (tmp_path / ".arena-desktop" / "guide-01a2167b.md").read_text(encoding="utf-8")
+    assert "secret notes" in body and "[Arena Desktop memory]" in body
+
+
+def test_background_process_notifies_chat_on_exit(web, tmp_path):
+    appmod = web[0]
+    chat = "01a2167b-0002-711b-9dbb-6d55e1bdc80e"
+    out = appmod._bg_run(chat, "echo finished-ok", tmp_path)
+    assert "background" in out.lower()
+    import time as _t
+    for _ in range(50):
+        if appmod.notify_items(chat):
+            break
+        _t.sleep(0.1)
+    box = appmod.notify_items(chat)
+    assert box and box[0]["kind"] == "process" and "finished-ok" in box[0]["text"]
+
+
+def test_legacy_composer_paste_route_is_gone(web):
+    """v6.12.1: nothing pastes messages into the arena.ai window any more."""
+    c = web[1]
+    assert c.post("/api/agent/native", json={"message": "hi"}).status_code == 404
+
+
+def test_retry_dedup_replaces_empty_reply(web):
+    appmod = web[0]
+    hist = [{"role": "user", "text": "do it"}, {"role": "assistant", "text": ""}]
+    assert appmod._native_retry_dedup(hist, "do it") == []
+
+
+def test_orchestrator_senior_google_is_https_only(web, monkeypatch):
+    """The senior-Google path must fail loudly instead of typing into a
+    WebView when HTTPS is throttled."""
+    appmod = web[0]
+    from arena import orchestrator_mcp, google_http
+
+    class _Boom(google_http.GoogleHTTP):
+        def __init__(self, *a, **k):
+            raise google_http.GoogleHTTPError("throttled", "slow down")
+
+    monkeypatch.setattr(google_http, "GoogleHTTP", _Boom)
+    monkeypatch.setattr(appmod, "_google_current_cookie", lambda: "x=1")
+    out = orchestrator_mcp._ask_senior_google("question")
+    assert out.startswith("[Orchestrator error: Google AI Mode is not available over HTTPS")
+
+
+def test_url_ampersands_survive_cmd_exe():
+    """A Drive-style download link died at its first `&`: cmd.exe read the
+    query separator as a command splitter. URL-style ampersands are escaped
+    now; chaining forms the model writes on purpose stay untouched."""
+    from arena.agent import escape_cmd_ampersands as esc
+    assert esc("curl https://x/d?id=1&export=download") == "curl https://x/d?id=1^&export=download"
+    assert esc("a && b") == "a && b"
+    assert esc("a & b") == "a & b"
+    assert esc("npm ci") == "npm ci"
+    assert esc("^&already") == "^&already"
 
 
 def test_api_models_force_uses_authed_catalog_fetch(web, monkeypatch):
@@ -4550,79 +4668,6 @@ def _google_window_turn(web, monkeypatch, answers):
     return appmod, engine, response.get_data(as_text=True), google_http
 
 
-def test_google_window_fallback_uploads_the_picture_inside_the_window(web, monkeypatch):
-    """A picture the window answers about must be uploaded by the window.
-
-    Field evidence of 2026-11-30 11:52 (desktop-13.log + image-78.png): the
-    upload ran over plain HTTPS with the saved cookie jar, the turn was then
-    throttled and answered by the Google *window* — another session — and
-    Google replied "The uploaded file expired or you don't have access to it".
-    Both Lens calls now happen inside the page, and the question quotes that
-    page's own session.
-    """
-    _appmod, engine, body, google_http = _google_window_turn(
-        web, monkeypatch, ["Да, я вижу это же изображение."])
-    assert "вижу это же изображение" in body
-    # One in-page session, one in-page upload carrying the real bytes.
-    assert engine.sessions == 1 and len(engine.posts) == 1
-    posted, session_id = engine.posts[0]
-    assert session_id == "WIN-UPLOAD-1"
-    assert google_http._pb_read(posted, 1, 3, 1, 1) == GOOGLE_PNG
-    # The window was sent to the image turn of *its own* session, not the jar's.
-    assert len(engine.loaded) == 1
-    url = engine.loaded[0]
-    assert "vit=img" in url and "gsessionid=WIN-QUERY-1" in url
-    assert "JAR-VSRID" not in url and "JAR-SESSION" not in url
-    assert EXPIRED_CARD not in body
-
-
-def test_google_window_uploads_again_when_the_page_quotes_a_dead_picture(web, monkeypatch):
-    """The expired-file card is a signal to re-upload, never an answer."""
-    _appmod, engine, body, _gh = _google_window_turn(
-        web, monkeypatch, [EXPIRED_CARD, "Теперь вижу: на фото кот."])
-    assert "на фото кот" in body
-    assert EXPIRED_CARD not in body and "expired" not in body
-    assert engine.sessions == 2 and len(engine.posts) == 2
-    assert len(engine.loaded) == 2
-    assert "gsessionid=WIN-QUERY-2" in engine.loaded[1]
-
-
-def test_google_window_never_hands_back_the_expired_picture_card(web, monkeypatch):
-    """When even the window cannot read the blob, the turn says so — in its own words."""
-    _appmod, engine, body, _gh = _google_window_turn(web, monkeypatch, [EXPIRED_CARD])
-    assert "image_access" in body
-    assert "cannot read the uploaded picture" in body
-    # The card itself never reaches the bubble, and the window is left open so
-    # the person can sign in again in the session that must read the picture.
-    assert EXPIRED_CARD not in body
-    assert engine.shown == 1
-    assert engine.sessions == 2  # it tried once more before giving up
-
-
-def test_google_window_fallback_without_a_picture_still_loads_the_search_page(web, monkeypatch):
-    """No picture, no Lens calls: the window just renders the question."""
-    from arena import google_http
-    appmod, c, *_ = web
-    real_sleep = time.sleep
-    monkeypatch.setattr(appmod.time, "sleep", lambda seconds: real_sleep(0.05))
-    engine = FakeGoogleWindow(["Обычный ответ без картинки."])
-    monkeypatch.setattr(appmod, "GOOGLE_ENGINE", engine)
-
-    class NoUploadGoogle:
-        hl = "ru"
-
-        def ask(self, query, image=None):
-            raise google_http.GoogleHTTPError("throttled", "Google is showing its JS check.")
-
-    monkeypatch.setattr(appmod, "_google_http_client", lambda hl="", cookie="": NoUploadGoogle())
-    r = c.post("/api/chat", json={"message": "привет", "track": "google",
-                                  "chat_id": "cccccccc-dddd-4eee-8fff-cccccccccccc"})
-    body = r.get_data(as_text=True)
-    assert "Обычный ответ без картинки." in body
-    assert engine.sessions == 0 and engine.posts == []
-    assert "udm=50" in engine.loaded[0]
-
-
 def test_vote_probe_targets_the_chat_route_with_the_router_tree():
     """The action is dispatched against /c/<session>, like the website does.
 
@@ -5353,35 +5398,6 @@ class _ComposerEngine:
         raise AssertionError("the composer route must not touch the Lens wire")
 
 
-def test_a_picture_goes_through_the_windows_own_composer(web, monkeypatch):
-    """Google's "the uploaded file expired" card is what a reference from one
-    session looks like in another. Handing the file to the page's own input
-    keeps upload and question inside one gesture and one session."""
-    appmod, c, *_ = web
-    monkeypatch.setattr(appmod, "_google_download_image",
-                        lambda item: (b"\x89PNG\r\n\x1a\nfake", "image/png"))
-    monkeypatch.setattr(appmod.google_http, "image_mime", lambda blob, declared: "image/png")
-
-    engine = _ComposerEngine()
-    assert appmod._google_window_compose(engine, [{"name": "cat.png"}], "what is this?", "ru") is True
-    kinds = [call[0] for call in engine.calls]
-    assert "attach" in kinds and "submit" in kinds
-    assert "lens_session" not in kinds and "lens_post" not in kinds
-    assert dict(engine.calls[-1] and {}) is not None
-    assert engine.calls[-1] == ("submit", "what is this?")
-
-    # A page with no picture input falls back to the Lens wire instead.
-    stubborn = _ComposerEngine(attach="no-input")
-    assert appmod._google_window_compose(stubborn, [{"name": "cat.png"}], "q", "ru") is False
-    assert all(call[0] != "submit" for call in stubborn.calls)
-
-    # Off google.com the composer page is loaded first.
-    away = _ComposerEngine(host="accounts.google.com.signin")
-    away.host = "example.com"
-    assert appmod._google_window_compose(away, [{"name": "cat.png"}], "q", "ru") is True
-    assert away.calls[0][0] in ("home", "load") or "load" in [c0[0] for c0 in away.calls]
-
-
 def test_the_picture_button_never_opens_a_native_file_dialog():
     """Clicking Google's picture button clicks a hidden file input, which on
     Windows opens a modal picker this app cannot fill — so the click is
@@ -5396,11 +5412,139 @@ def test_the_picture_button_never_opens_a_native_file_dialog():
     assert "AI_HOME_URL" in src
 
 
-def test_a_rate_limited_picture_turn_prefers_the_composer_then_the_wire():
-    src = (Path(__file__).resolve().parent.parent / "arena" / "web" / "app.py").read_text(encoding="utf-8")
-    start = src.index("                    composed = False\n")
-    block = src[start:start + 2600]
-    assert "_google_window_compose(engine, pictures, effective, hl)" in block
-    order = block.index("_google_window_compose") < block.index("_google_window_upload")
-    assert order, "the composer must be tried before the Lens wire"
-    assert 'str((image_ref or {}).get("via")) != "window"' in block
+def test_a_stopped_turn_stays_stopped_after_the_next_send(web):
+    """Field report: stop "continue", wait, type anything — and the old
+    continuation kept writing next to the new turn. The send used to CLEAR the
+    shared stop event, reviving the thread that was half-way through stopping.
+    Sends now ROTATE the events: the old thread keeps its set object."""
+    appmod, c, *_ = web
+    old = appmod._chat_stop_event("chat-rotate")
+    old.set()
+    fresh = appmod._chat_stop_rotate("chat-rotate")
+    assert fresh is not old and not fresh.is_set() and old.is_set()
+    assert appmod._chat_stop_event("chat-rotate") is fresh
+
+    # the winding-down thread captured the old objects: still stopped
+    appmod._tl.stop_event, appmod._tl.global_stop = old, appmod._stop
+    try:
+        assert appmod._stopped() is True
+        # a brand-new generation captures the rotated ones: not stopped
+        appmod._tl.stop_event, appmod._tl.global_stop = fresh, appmod._stop
+        assert appmod._stopped() is False
+        # the legacy global stop rotates the same way
+        appmod._global_stop_rotate()
+        assert appmod._stopped() is False
+        appmod._tl.global_stop.set()
+        assert appmod._stopped() is True
+    finally:
+        appmod._tl.stop_event = None
+        appmod._tl.global_stop = None
+
+
+def test_a_stopped_arena_answer_is_quarantined_out_of_the_next_turn(web):
+    """Arena can finish or replay the tail of an answer the person stopped
+    into the next turn of the same durable session; those records belong to
+    the dead turn and are skipped by message id."""
+    appmod, c, *_ = web
+    appmod._quarantine_message_id("chat-q", "msg-dead")
+    appmod._tl.chat_id = "chat-q"
+    try:
+        assert appmod._msg_quarantined("msg-dead") is True
+        assert appmod._msg_quarantined("msg-new") is False
+    finally:
+        appmod._tl.chat_id = None
+    appmod._tl.chat_id = "chat-other"
+    try:
+        assert appmod._msg_quarantined("msg-dead") is False
+    finally:
+        appmod._tl.chat_id = None
+    src = Path(appmod.__file__).read_text(encoding="utf-8")
+    assert "if message_id and _msg_quarantined(message_id):" in src
+
+
+def test_a_closed_arena_window_is_rebuilt_instead_of_refusing_the_turn(web, monkeypatch):
+    """Old code, old bug: a window that was closed or half-open looked exactly
+    like "this build has no windows", so native Agent sends and Battle votes
+    died with engine_required while the person was literally opening the
+    window. Rebuilding is cheap, so the app now waits for it."""
+    appmod, c, *_ = web
+
+    class StubEngine:
+        def __init__(self, rebuilds):
+            self._window_factory = (lambda: object()) if rebuilds else None
+            self.waits = 0
+
+        def window_alive(self):
+            return False
+
+        def wait_ready(self, timeout=30.0):
+            self.waits += 1
+            return bool(self._window_factory)
+
+    monkeypatch.setattr(appmod, "_engine_on", lambda: False)
+    alive = StubEngine(True)
+    monkeypatch.setattr(appmod, "ENGINE", alive)
+    assert appmod._engine_ready_for_work(5) is True and alive.waits == 1
+
+    windowless = StubEngine(False)
+    monkeypatch.setattr(appmod, "ENGINE", windowless)
+    assert appmod._engine_ready_for_work(5) is False
+    assert windowless.waits == 0, "a windowless build must fail fast, not wait"
+
+    src = Path(appmod.__file__).read_text(encoding="utf-8")
+    for needle in ("sending needs the arena.ai window.",
+                   "creating a session needs the arena.ai window.",
+                   "the vote is submitted by the arena.ai page itself."):
+        block = src[max(0, src.index(needle) - 400):src.index(needle)]
+        assert "_engine_ready_for_work" in block, needle
+
+
+def test_notify_delivers_live_into_running_native_turn(web, monkeypatch):
+    """v6.12.8: a note sent while the agent works is appended into the live
+    session instead of waiting in the inbox queue."""
+    appmod, c = web[0], web[1]
+    chat = "01a2167b-0002-711b-9dbb-6d55e1bdc80e"
+    sent = {}
+
+    def fake_append(client, addr, pat, payload, part_id=None):
+        sent["addr"] = addr
+        sent["payload"] = payload
+        return {}, 200
+
+    monkeypatch.setattr(appmod, "_native_append", fake_append)
+    monkeypatch.setattr(appmod, "_engine_on", lambda: False)
+    appmod._native_live_register(chat, {"session_id": "s1",
+                                        "trigger_address": "https://arena.ai/agent?c=s1"})
+    res = c.post(f"/api/chats/{chat}/notify", json={"text": "use the red frame"}).get_json()
+    assert res["delivered"] == "live" and res["count"] == 0
+    assert sent["addr"] == "https://arena.ai/agent?c=s1"
+    body = sent["payload"]["payload"]["message"]
+    assert body["parts"][-1]["text"] == "use the red frame"
+    # nothing of MINE queued (other tests may share this chat's inbox)
+    assert [i for i in appmod.notify_items(chat)
+            if i.get("kind") == "user" and i.get("text") == "use the red frame"] == []
+    appmod._native_live_unregister(chat)
+
+
+def test_notify_falls_back_to_inbox_without_live_turn(web, monkeypatch):
+    appmod, c = web[0], web[1]
+    chat = "01a2167b-0003-711b-9dbb-6d55e1bdc80e"
+    called = []
+    monkeypatch.setattr(appmod, "_native_append",
+                        lambda *a, **k: called.append(1) or ({}, 200))
+    res = c.post(f"/api/chats/{chat}/notify", json={"text": "wait for me"}).get_json()
+    assert res.get("delivered") != "live" and res["count"] == 1
+    assert called == []  # no live turn: straight to the inbox
+    assert appmod.notify_items(chat)[0]["text"] == "wait for me"
+
+
+def test_notify_falls_back_when_live_append_fails(web, monkeypatch):
+    appmod, c = web[0], web[1]
+    chat = "01a2167b-0004-711b-9dbb-6d55e1bdc80e"
+    monkeypatch.setattr(appmod, "_native_append", lambda *a, **k: ({}, 500))
+    monkeypatch.setattr(appmod, "_engine_on", lambda: False)
+    appmod._native_live_register(chat, {"session_id": "s2",
+                                        "trigger_address": "https://arena.ai/agent?c=s2"})
+    res = c.post(f"/api/chats/{chat}/notify", json={"text": "plan b"}).get_json()
+    assert res.get("delivered") != "live" and res["count"] == 1
+    appmod._native_live_unregister(chat)

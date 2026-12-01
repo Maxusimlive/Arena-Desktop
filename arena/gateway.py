@@ -153,6 +153,10 @@ class GatewayManager:
         self._generation = 0
         self._state = "off"  # off | starting | on | needs_cloudflared
         self._last_error: Optional[str] = None
+        # An unexpected death the person did not ask for (idle timeout, tunnel
+        # or origin death, expiry). The UI raises one dialog with a one-click
+        # restart until it is acknowledged or a new session starts.
+        self._died: Optional[Dict[str, Any]] = None
         self._token: Optional[str] = None
         self._url: Optional[str] = None
         self._servers: List[str] = []
@@ -209,6 +213,7 @@ class GatewayManager:
             "used_fallback": self._used_fallback,
             "tunnel_registered": self._tunnel_registered,
             "public_check": self._public_check,
+            "died": self._died,
         }
         if include_pairing and self._state == "on":
             out["pairing"] = self._token
@@ -235,6 +240,7 @@ class GatewayManager:
         # A second caller joins the existing start instead of creating another
         # HTTP server/tunnel and orphaning the first one.
         with self._start_lock:
+            self._died = None
             if self._state in ("on", "starting"):
                 if sorted(servers) != sorted(self._servers):
                     self.stop("restart with a different server set")
@@ -308,6 +314,10 @@ class GatewayManager:
         with self._start_lock:
             if self._state != "off":
                 self._info(f"stopping ({reason})")
+                if self._state in ("on", "starting") and reason not in (
+                        "stopped", "restart with a different server set"):
+                    self._died = {"at": time.time(), "reason": str(reason),
+                                  "servers": list(self._servers)}
             self._generation += 1
             self._last_error = None if reason == "stopped" else reason
             self._cleanup()
@@ -316,6 +326,12 @@ class GatewayManager:
             self._url = None
             self._servers = []
             self._ready.set()
+            return self.status()
+
+    def ack_died(self) -> Dict[str, Any]:
+        """Dismiss the "the gateway closed" notice without restarting."""
+        with self._start_lock:
+            self._died = None
             return self.status()
 
     def _cleanup(self) -> None:
@@ -752,7 +768,15 @@ class GatewayManager:
                 "The 'workspace' server is the user's project folder on their own "
                 "computer: all paths are relative to that folder and cannot escape "
                 "it. ls/read_file/search inspect it; write_file/edit_file/mkdir/delete "
-                "change it; run_cmd runs a shell command inside it. Prefer it over "
+                "change it; run_cmd runs a shell command inside it — any command, "
+                "including long quiet ones such as `npm ci`, `pip install` or a build "
+                "(a single command may run up to 30 minutes; nothing is killed for "
+                "being silent). For jobs you expect to outlive a round - renders, "
+                "watchers, dev servers - pass background=true to run_cmd: the call "
+                "returns the pid at once and the chat receives a notification when "
+                "the process exits, so you keep working instead of blocking. It also "
+                "supports inline interpreter flags such as `python -c` and "
+                "`node -e`, and URLs whose query string contains `&`. Prefer it over "
                 "your own cloud workspace whenever the user talks about their files "
                 "or project.\n")
         block = (

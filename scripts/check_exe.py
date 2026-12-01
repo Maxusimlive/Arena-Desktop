@@ -106,7 +106,7 @@ def build_checks(modules, entries):
     app = modules["arena.web.app"]
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.12.5", b"6.12.5" in app))
+    checks.append(("app: APP_VERSION 6.12.6", b"6.12.6" in app))
     checks.append(("app: native create direct with genuine-cx ladder",
                    b"genuine-cx+connectors" in app and b"_native_drive" not in app))
     checks.append(("app: turn-complete record detection + drain resume",
@@ -477,6 +477,8 @@ def build_checks(modules, entries):
     checks.append(("6.12.2: agent turns refuse video/stale file parts before the wire",
                    b"_is_arena_cas_url" in app and b"AGENT_MIME_OK" in app_js
                    and b"stale or local" in app_js))
+    checks.append(("6.12.6: file part rides the mint readUrl when readable",
+                   b"part url = mint readUrl" in app and b"_plain_read_probe" in app))
     checks.append(("6.12.5: CAS read path from mint key + local CAS proxy route",
                    b"/api/chat/workspace/cas/<path:tail>" in app
                    and b"api_cas_proxy" in app and b"CAS read probe" in app))

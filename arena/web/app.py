@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.5"
+APP_VERSION = "6.12.6"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -9288,9 +9288,23 @@ def api_uploads():
         if deduped:
             payload["deduped"] = True
         signed, signed_error, signed_status = (None, None, None)
-        probe = _cas_read_probe(client, payload["url"])
-        LOG.info("agent upload: CAS read probe HTTP %s for %s", probe,
-                 payload["url"][:80])
+        read_url = str(minted.get("readUrl") or "") if isinstance(minted, dict) else ""
+        read_probe = _plain_read_probe(read_url) if read_url else 0
+        if read_url and read_probe == 200:
+            # v6.12.6: the mint hands back a signed read URL, and it is the
+            # only observed read path that actually answers 200 - a cookie
+            # GET of the CAS path is 403 even for the owning session.  The
+            # file part rides the signed URL so the runtime can open it.
+            LOG.info("agent upload: part url = mint readUrl (probe HTTP %s)",
+                     read_probe)
+            payload["url"] = read_url
+            payload["casPath"] = payload.get("casPath") or ""
+            probe = 200
+        else:
+            probe = _cas_read_probe(client, payload["url"])
+            LOG.info("agent upload: CAS read probe HTTP %s for %s "
+                     "(readUrl probe HTTP %s)", probe, payload["url"][:80],
+                     read_probe)
         if probe != 200 and minted.get("key"):
             # The object is not readable yet: finish the upload the way the
             # evaluation flow does (get-signed-url registers the blob) and
@@ -9372,6 +9386,7 @@ def _agent_upload_payload(filename, media_type, digest, size, image_meta, minted
             payload["url"] = "/api/chat/workspace/cas/" + key
         elif key:
             payload["url"] = f"/api/chat/workspace/cas/user/{key}"
+        payload["casPath"] = payload["url"]
     if isinstance(minted, dict):
         for key, val in minted.items():
             if key in ("uploadUrl",) or key in payload:
@@ -9396,6 +9411,21 @@ def _is_arena_cas_url(url: str) -> bool:
     if u.startswith(origin + "/"):
         u = u[len(origin):]
     return u.startswith("/api/chat/workspace/cas/") or u.startswith("https://")
+
+
+def _plain_read_probe(url: str, timeout: float = 30) -> int:
+    """HTTP status of an unauthenticated GET (a signed read URL, v6.12.6)."""
+    try:
+        resp = requests.get(url, stream=True, timeout=timeout)
+    except requests.RequestException:
+        return 0
+    try:
+        return resp.status_code
+    finally:
+        try:
+            resp.close()
+        except Exception:
+            pass
 
 
 def _cas_read_probe(client, url: str, timeout: float = 30) -> int:

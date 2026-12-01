@@ -301,6 +301,7 @@ def test_agent_upload_finalizes_with_signed_url(monkeypatch):
     monkeypatch.setattr(wa, "_storage_put", lambda *a, **k: None)
     monkeypatch.setattr(wa, "_signed_in_somewhere", lambda client: True)
     monkeypatch.setattr(wa, "get_client", lambda: _Client())
+    monkeypatch.setattr(wa, "_plain_read_probe", lambda url: 0)
     png = _png_bytes()
     client = wa.app.test_client()
     resp = client.post("/api/uploads", data={
@@ -313,6 +314,35 @@ def test_agent_upload_finalizes_with_signed_url(monkeypatch):
     body = resp.get_json()
     # CAS stayed dark: the part rides the signed read URL instead
     assert body["url"] == "https://r/signed"
+
+
+def test_agent_upload_prefers_mint_read_url(monkeypatch):
+    """v6.12.6: a readable signed readUrl becomes the file part url."""
+    wa, calls = _fake_upload_env(monkeypatch, "cas/users/u1/obj9")
+    # re-stub the mint to include a readUrl and make its plain probe answer
+    seen = {}
+
+    def fake_post_json(path, body, timeout=60):
+        seen[path] = body
+        if path.endswith("generate-agent-upload-url"):
+            return {"uploadUrl": "https://storage.example/put",
+                    "key": "cas/users/u1/obj9",
+                    "readUrl": "https://storage.example/read/signed"}, None, 200
+        return {"url": "https://storage.example/signed/x"}, None, 200
+
+    monkeypatch.setattr(wa, "_arena_post_json", fake_post_json)
+    monkeypatch.setattr(wa, "_plain_read_probe", lambda url: 200)
+    client = wa.app.test_client()
+    resp = client.post("/api/uploads", data={
+        "file": (io.BytesIO(_png_bytes()), "p.png"), "kind": "agent"},
+        content_type="multipart/form-data")
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    body = resp.get_json()
+    assert body["url"] == "https://storage.example/read/signed"
+    assert body["casPath"] == "/api/chat/workspace/cas/users/u1/obj9"
+    # readable readUrl: neither the CAS probe nor the finalize call happens
+    assert not any(c[0] == "probe" for c in calls)
+    assert not any(p.endswith("get-signed-url") for p in seen)
 
 
 def test_agent_file_part_carries_upload_metadata():

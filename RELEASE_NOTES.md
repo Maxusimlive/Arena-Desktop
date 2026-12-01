@@ -1,3 +1,9 @@
+## Arena Desktop v6.12.6
+
+### Fixed in 6.12.6
+
+- **The file part rides the mint's signed read URL.** A cookie GET of the CAS path answers 403 even for the owning session (desktop-21.log), and get-signed-url answers 401 for agent keys - the only observed read path that answers 200 is the `readUrl` the agent mint returns. The upload now plain-probes the readUrl right after the PUT and, when readable, puts it into the file part (the CAS path travels alongside as `casPath` for diagnostics). Fallbacks stay in order: CAS key path probe, then get-signed-url, then the CAS path.
+
 ## Arena Desktop v6.12.5
 
 ### Fixed in 6.12.5

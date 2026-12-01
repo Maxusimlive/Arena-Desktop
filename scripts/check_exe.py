@@ -106,7 +106,7 @@ def build_checks(modules, entries):
     app = modules["arena.web.app"]
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.11.2", b"6.11.2" in app))
+    checks.append(("app: APP_VERSION 6.12.0", b"6.12.0" in app))
     checks.append(("app: native create direct with genuine-cx ladder",
                    b"genuine-cx+connectors" in app and b"_native_drive" not in app))
     checks.append(("app: turn-complete record detection + drain resume",
@@ -335,7 +335,7 @@ def build_checks(modules, entries):
                    and b"Continue on another account at daily limit" in app_js))
     checks.append(("v5.1.6: captcha raised on screen + composer QoL pack",
                    b"on_top" in engine and b"restore" in engine and b"showChallengeModal" in app_js
-                   and b"Message queued" in app_js and b"arena-drafts-v1" in app_js
+                   and (b"Message queued" in app_js or b"Notification queued" in app_js) and b"arena-drafts-v1" in app_js
                    and b"find-hit" in app_js and b"/api/workspace/download" in app))
     gateway_m = modules["arena.gateway"]
     native_m = modules["arena.native_agent"]
@@ -469,6 +469,11 @@ def build_checks(modules, entries):
                    and b"_win_direct" in agent_m
                    and b"inline code execution" not in agent_m
                    and b"inline code execution" not in app))
+    checks.append(("6.12.0: retry dedup, cursor align, notify inbox, guide file",
+                   b"_native_retry_dedup" in app and b"notify_drain" in app
+                   and b"_write_session_guide" in app and b"_bg_run" in app
+                   and b"seen_msg_ids" in app
+                   and b"pollNotifyInbox" in app_js and b"splitPreamble" in app_js))
     dcm = modules.get("arena.desktop_connectors", b"")
     checks.append(("6.11.0: connectors expose their services' full public APIs",
                    b"push_kernel" in dcm and b"kernel_status" in dcm

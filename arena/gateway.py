@@ -771,7 +771,11 @@ class GatewayManager:
                 "change it; run_cmd runs a shell command inside it — any command, "
                 "including long quiet ones such as `npm ci`, `pip install` or a build "
                 "(a single command may run up to 30 minutes; nothing is killed for "
-                "being silent), inline interpreter flags such as `python -c` and "
+                "being silent). For jobs you expect to outlive a round - renders, "
+                "watchers, dev servers - pass background=true to run_cmd: the call "
+                "returns the pid at once and the chat receives a notification when "
+                "the process exits, so you keep working instead of blocking. It also "
+                "supports inline interpreter flags such as `python -c` and "
                 "`node -e`, and URLs whose query string contains `&`. Prefer it over "
                 "your own cloud workspace whenever the user talks about their files "
                 "or project.\n")

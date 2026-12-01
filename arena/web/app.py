@@ -18,7 +18,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
-from typing import Optional
+from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import requests
@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.11.2"
+APP_VERSION = "6.12.0"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -1039,6 +1039,31 @@ def _memory_block(folder) -> tuple:
              "Treat them as established facts, decisions and preferences.]\n"
              + body + "\n[End of memory]\n\n")
     return block, hashlib.sha1(body.encode("utf-8")).hexdigest()[:12]
+
+
+def _native_retry_dedup(history: list, message: str) -> list:
+    """Drop a failed previous attempt of the very same message (v6.12).
+
+    Retrying a send that ended in an error-only reply (or never got one)
+    must replace that attempt, not stack a second copy of the user message
+    into the transcript - the "my message got duplicated, then something
+    went wrong" look.
+    """
+    stripped = (message or "").strip()
+    if not history or not stripped:
+        return history
+    last = history[-1]
+    if isinstance(last, dict) and last.get("role") == "user" \
+            and (last.get("text") or "").strip() == stripped:
+        return history[:-1]
+    if (isinstance(last, dict) and last.get("role") == "assistant"
+            and last.get("error") and not (last.get("text") or "").strip()
+            and not last.get("tools") and len(history) >= 2):
+        prev = history[-2]
+        if (isinstance(prev, dict) and prev.get("role") == "user"
+                and (prev.get("text") or "").strip() == stripped):
+            return history[:-2]
+    return history
 
 
 def _history_chars(messages) -> int:
@@ -5176,8 +5201,14 @@ _GATEWAY_WORKSPACE_TOOLS = {
                    "old_text": "exact text to replace (must occur once)", "new_text": "replacement text"}),
     "mkdir": (False, "Create a folder inside the workspace.", {"path": "folder path relative to the workspace root"}),
     "delete": (False, "Delete a file or folder inside the workspace.", {"path": "path relative to the workspace root"}),
-    "run_cmd": (False, "Run a shell command with the workspace folder as the working directory.",
-                {"cmd": "the command line to run"}),
+    "run_cmd": (False, "Run a shell command with the workspace folder as the working directory. "
+                       "With background=true the command detaches: the reply returns its pid at once "
+                       "and the chat receives a notification when the process exits - use it for long "
+                       "renders, builds and servers instead of waiting.",
+                {"cmd": "the command line to run",
+                 "background": {"type": "boolean",
+                                "description": "true to detach: returns immediately, the chat is "
+                                               "notified when the process exits"}}),
 }
 
 
@@ -5375,7 +5406,9 @@ def _gateway_workspace_index() -> dict:
             "description": description,
             "input_schema": {
                 "type": "object",
-                "properties": {key: {"type": "string", "description": text} for key, text in props.items()},
+                "properties": {key: ({"type": "string", "description": text}
+                                     if isinstance(text, str) else text)
+                                 for key, text in props.items()},
             },
             "read_only": read_only,
         }
@@ -5552,6 +5585,11 @@ def _gateway_workspace_call(tool: str, arguments, root=None) -> str:
                                   write=tool in ("write_file", "edit_file", "mkdir", "delete"))
         if not inside:
             raise PermissionError("That path is outside the workspace folder.")
+    if tool == "run_cmd" and str(args.get("background") or "").lower() in ("1", "true", "yes"):
+        chat_id = _bg_chat_id()
+        if chat_id:
+            return _bg_run(chat_id, str(args.get("cmd") or ""), root)
+        args.pop("background", None)  # nobody to notify: run synchronously
     ok, output = local.run({"name": tool, "params": args})
     if not ok:
         raise ValueError(output)
@@ -6537,6 +6575,170 @@ def _native_drain_cursor(client, session_id, trigger_address, pat, timezone, max
     return cursor, pat
 
 
+# ---------- Agent notifications (v6.12) ----------
+# A per-chat inbox of things the agent should learn about as soon as it is
+# free: background processes finishing, notes the person typed while the
+# agent was still thinking. The UI drains the inbox into ONE consolidated
+# turn, and equal events inside a minute collapse into a counter, so the
+# agent is notified promptly but never flooded.
+
+_NOTIFY_INBOX: Dict[str, list] = {}
+_NOTIFY_LOCK = threading.Lock()
+_NOTIFY_CAP = 8
+
+
+def notify_push(chat_id: str, kind: str, text: str) -> int:
+    """Queue one notification; returns the inbox length. Coalesces repeats."""
+    text = (text or "").strip()
+    if not chat_id or not text:
+        return 0
+    now = time.time()
+    with _NOTIFY_LOCK:
+        box = _NOTIFY_INBOX.setdefault(str(chat_id), [])
+        if (box and box[-1].get("kind") == kind and box[-1].get("text") == text
+                and now - box[-1].get("ts", 0) < 60):
+            box[-1]["count"] = box[-1].get("count", 1) + 1
+            box[-1]["ts"] = now
+        else:
+            box.append({"kind": kind, "text": text, "ts": now, "count": 1})
+        while len(box) > _NOTIFY_CAP:
+            for i, item in enumerate(box):
+                if item.get("kind") != "user":
+                    del box[i]
+                    break
+            else:
+                del box[0]
+        return len(box)
+
+
+def notify_items(chat_id: str) -> list:
+    with _NOTIFY_LOCK:
+        return [dict(item) for item in _NOTIFY_INBOX.get(str(chat_id), [])]
+
+
+def notify_drain(chat_id: str) -> str:
+    """Take the whole inbox as one consolidated agent message (or '')."""
+    with _NOTIFY_LOCK:
+        box = _NOTIFY_INBOX.pop(str(chat_id), [])
+    if not box:
+        return ""
+    lines = []
+    for item in box:
+        count = int(item.get("count", 1) or 1)
+        suffix = f" (x{count})" if count > 1 else ""
+        label = "note from the user" if item.get("kind") == "user" else "event"
+        lines.append(f"- {label}: {item.get('text')}{suffix}")
+    return ("[Arena Desktop notify] While your previous turn was running:\n"
+            + "\n".join(lines)
+            + "\nAddress these before continuing the previous task. "
+              "If a note changes the task, follow the newest instruction.")
+
+
+@app.route("/api/chats/<chat_id>/notify", methods=["GET", "POST"])
+def api_chat_notify(chat_id):
+    if not _validate_chat_id(chat_id):
+        return jsonify({"error": "Bad chat id"}), 400
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        text = str(data.get("text") or "").strip()
+        if not text:
+            return jsonify({"error": "Empty notification"}), 400
+        return jsonify({"ok": True, "count": notify_push(chat_id, "user", text),
+                        "items": notify_items(chat_id)})
+    return jsonify({"ok": True, "items": notify_items(chat_id)})
+
+
+@app.route("/api/chats/<chat_id>/notify/drain", methods=["POST"])
+def api_chat_notify_drain(chat_id):
+    if not _validate_chat_id(chat_id):
+        return jsonify({"error": "Bad chat id"}), 400
+    return jsonify({"ok": True, "message": notify_drain(chat_id)})
+
+
+# ---------- Background workspace processes (v6.12) ----------
+_BG_PROCS: Dict[int, dict] = {}
+_BG_LOCK = threading.Lock()
+_GATEWAY_CHAT: Dict[str, str] = {}   # gateway session key -> chat id
+_LAST_NATIVE_CHAT: list = []
+
+
+def _bg_chat_id() -> str:
+    key = ""
+    try:
+        key = _gateway_session_key()
+    except Exception:
+        key = ""
+    chat = _GATEWAY_CHAT.get(key or "", "")
+    if not chat:
+        chat = getattr(_tl, "chat_id", None) or ""
+    if not chat and _LAST_NATIVE_CHAT:
+        chat = _LAST_NATIVE_CHAT[-1]
+    return str(chat or "")
+
+
+def _bg_run(chat_id: str, cmd: str, cwd) -> str:
+    """Start a detached workspace command; the chat is notified on exit."""
+    cwd = Path(cwd)
+    cwd.mkdir(parents=True, exist_ok=True)
+    log_path = Path(tempfile.gettempdir()) / f"arena-bg-{uuid.uuid4().hex[:8]}.log"
+    fh = open(log_path, "w", encoding="utf-8", errors="replace")
+    proc = subprocess.Popen(cmd, shell=True, cwd=str(cwd), stdout=fh,
+                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    started = time.time()
+    with _BG_LOCK:
+        _BG_PROCS[proc.pid] = {"chat_id": chat_id, "cmd": cmd, "log": str(log_path)}
+    LOG.info("bg proc: pid %s started for chat %s: %s", proc.pid, chat_id, cmd[:120])
+
+    def _watch():
+        code = proc.wait()
+        try:
+            fh.close()
+        except Exception:
+            pass
+        tail = ""
+        try:
+            text = log_path.read_text("utf-8", "replace")[-1200:]
+            if text.strip():
+                tail = "\nOutput tail:\n" + text
+        except Exception:
+            pass
+        try:
+            log_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        with _BG_LOCK:
+            _BG_PROCS.pop(proc.pid, None)
+        LOG.info("bg proc: pid %s exited (%s)", proc.pid, code)
+        notify_push(chat_id, "process",
+                    f"Background command finished (exit {code}, "
+                    f"{int(time.time() - started)}s): {cmd[:120]}{tail}")
+
+    threading.Thread(target=_watch, daemon=True).start()
+    return (f"Started in background (pid {proc.pid}). This chat receives a "
+            f"notification when the process exits - continue with other work "
+            f"meanwhile instead of waiting.")
+
+
+def _write_session_guide(root, chat_id: str, prefix: str) -> str:
+    """v6.12: protocol blocks travel as a workspace file, not message text.
+
+    The agent reads the guide with its workspace tools; the transcript keeps
+    only a one-line pointer, so loading an old chat no longer shows walls of
+    "[Arena Desktop ...]" preamble.
+    """
+    name = f"guide-{str(chat_id)[:8]}.md"
+    try:
+        folder = Path(root) / ".arena-desktop"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(prefix.rstrip() + "\n", "utf-8")
+    except Exception:
+        LOG.exception("session guide write failed")
+        return ""
+    return (f"[Arena Desktop] Session guide file: .arena-desktop/{name} in the "
+            "workspace root. Read it with your workspace tools before your "
+            "first tool round and follow it for this whole session.\n\n")
+
+
 def _native_agent_run(client, message: str, existing: dict, timezone, result=None, files=None):
     """Run one native Arena Agent turn. Yields SSE events; returns a result dict.
 
@@ -6557,6 +6759,11 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
     trigger_address = nat.get("trigger_address")
     last_event_id = nat.get("last_event_id")
     needs_drain = bool(nat.get("needs_drain"))
+    seen_ids = [str(i) for i in (nat.get("seen_msg_ids") or []) if i]
+    seen_set = set(seen_ids)
+    # Frozen copy: only EARLIER turns' message ids may trigger the replay
+    # skip; the current turn's own ids keep streaming in freely.
+    prev_seen = set(seen_ids)
     connectors = _native_connected_slugs()
     pat = None
 
@@ -6571,6 +6778,7 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                 # Workspace Sync file-bridge state survives across turns.
                 "file_sync_ok": nat.get("file_sync_ok"),
                 "synced_files": nat.get("synced_files") or {},
+                "seen_msg_ids": seen_ids[-40:],
             }
 
     def fail(message_text, code="native_agent", retry=True):
@@ -6639,6 +6847,18 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                 needs_drain = False
                 publish_native()
                 LOG.info("native resume: cursor from session snapshot (%s)", fresh)
+        else:
+            # v6.12: align even a saved cursor with the session head before
+            # appending. A cursor that lags the feed replays the previous
+            # turn's records into the new reply - the transcript then shows
+            # the old answer a second time under the new user message.
+            fresh = _native_refresh_cursor(session_id)
+            if fresh:
+                head = _native_cursor_max(last_event_id, fresh)
+                if head != last_event_id:
+                    LOG.info("native resume: cursor aligned to session head %s", head)
+                    last_event_id = head
+                    publish_native()
         if needs_drain and not last_event_id:
             # Imported cloud session: its .out stream still holds the whole
             # past transcript. Skip to the current head first, so old
@@ -6930,6 +7150,16 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                     pat = new_pat
                 chunk = record.get("chunk")
                 message_id, node_id = native_agent.message_ids_from_chunk(chunk)
+                if message_id:
+                    if message_id in prev_seen:
+                        # A record of an earlier turn (server-side cursor
+                        # rewind): its content is already in the transcript.
+                        continue
+                    if message_id not in seen_set:
+                        seen_set.add(message_id)
+                        seen_ids.append(message_id)
+                        if len(seen_ids) > 40:
+                            del seen_ids[:len(seen_ids) - 40]
                 if isinstance(chunk, dict) and chunk.get("type") == "start":
                     # A new assistant UIMessage must not inherit the previous
                     # message's request node if this one has not named its own.
@@ -11052,7 +11282,7 @@ def _api_chat_impl():
     if _ui_mode == "agent" and agent_backend == "arena":
         tz = data.get("timezone") if isinstance(data.get("timezone"), str) else None
         title = existing.get("title") or message[:50]
-        nat_history = list(existing.get("messages") or [])
+        nat_history = _native_retry_dedup(list(existing.get("messages") or []), message)
         user_entry = {"role": "user", "text": message}
         if turn_attachments:
             user_entry["attachments"] = turn_attachments
@@ -11093,6 +11323,8 @@ def _api_chat_impl():
         try:
             gateway_block = _gateway_injection(data)
             current_key = _gateway_session_key() if gateway_block else ""
+            if current_key:
+                _GATEWAY_CHAT[current_key] = chat_id
             fresh_session = not (existing.get("native") or {}).get("session_id")
             if gateway_block and current_key and (fresh_session or current_key != gateway_key):
                 native_prefix += gateway_block + "\n"
@@ -11105,7 +11337,14 @@ def _api_chat_impl():
                     native_prefix += _subagent_guide(handle) + "\n"
         except Exception:
             LOG.exception("gateway injection failed")
-        native_message = native_prefix + message
+        _LAST_NATIVE_CHAT.append(chat_id)
+        del _LAST_NATIVE_CHAT[:-5]
+        guide_pointer = ""
+        if native_prefix and data.get("tools") is not False:
+            ws_root = _chosen_ws()
+            if ws_root:
+                guide_pointer = _write_session_guide(ws_root, chat_id, native_prefix)
+        native_message = (guide_pointer + message) if guide_pointer else (native_prefix + message)
 
         def native_generate():
             _tl.error = None

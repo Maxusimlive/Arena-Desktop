@@ -2910,6 +2910,80 @@ def test_windows_commands_skip_the_shell_layer():
     assert argv == ["powershell", "-command:Get-Date"]
 
 
+def test_notify_inbox_coalesces_and_drains(web):
+    """v6.12: equal events inside a minute collapse into a counter and the
+    whole inbox drains as ONE consolidated agent message - prompt delivery
+    without flooding."""
+    appmod, c = web[0], web[1]
+    chat = "01a2167b-0000-711b-9dbb-6d55e1bdc80e"
+    appmod.notify_push(chat, "process", "Background command finished (exit 0, 12s): render")
+    appmod.notify_push(chat, "process", "Background command finished (exit 0, 12s): render")
+    appmod.notify_push(chat, "user", "stop after this scene")
+    items = appmod.notify_items(chat)
+    assert len(items) == 2 and items[0]["count"] == 2
+    res = c.get(f"/api/chats/{chat}/notify").get_json()
+    assert res["ok"] is True and len(res["items"]) == 2
+    posted = c.post(f"/api/chats/{chat}/notify", json={"text": "and normalize audio"}).get_json()
+    assert posted["count"] == 3
+    msg = appmod.notify_drain(chat)
+    assert "(x2)" in msg and "note from the user: stop after this scene" in msg
+    assert msg.startswith("[Arena Desktop notify]")
+    assert appmod.notify_drain(chat) == ""
+    assert c.get(f"/api/chats/{chat}/notify").get_json()["items"] == []
+
+
+def test_notify_inbox_cap_drops_events_before_user_notes(web):
+    appmod = web[0]
+    chat = "01a2167b-0001-711b-9dbb-6d55e1bdc80e"
+    for i in range(12):
+        appmod.notify_push(chat, "process", f"event {i}")
+    appmod.notify_push(chat, "user", "my note")
+    box = appmod.notify_items(chat)
+    assert len(box) <= appmod._NOTIFY_CAP
+    assert any(item["kind"] == "user" for item in box)
+
+
+def test_retry_dedup_replaces_failed_attempt(web):
+    """Resending after an error-only reply must not stack a second copy of
+    the same user message into the transcript."""
+    appmod = web[0]
+    failed = [{"role": "user", "text": "do it"},
+              {"role": "assistant", "text": "", "error": "Something went wrong. Please try again."}]
+    assert appmod._native_retry_dedup(failed, "do it") == []
+    dangling = [{"role": "user", "text": "do it"}]
+    assert appmod._native_retry_dedup(dangling, "do it") == []
+    other = [{"role": "user", "text": "something else"}]
+    assert appmod._native_retry_dedup(other, "do it") == other
+    good = [{"role": "user", "text": "do it"}, {"role": "assistant", "text": "done"}]
+    assert appmod._native_retry_dedup(good, "do it") == good
+
+
+def test_session_guide_file_replaces_preamble(web, tmp_path):
+    """The '[Arena Desktop ...]' protocol blocks travel as a workspace file;
+    the transcript keeps a one-line pointer only."""
+    appmod = web[0]
+    pointer = appmod._write_session_guide(
+        tmp_path, "01a2167b-7c67-711b-9dbb-6d55e1bdc80e",
+        "[Arena Desktop memory]\nsecret notes\n")
+    assert pointer.startswith("[Arena Desktop] Session guide file: .arena-desktop/guide-01a2167b.md")
+    body = (tmp_path / ".arena-desktop" / "guide-01a2167b.md").read_text(encoding="utf-8")
+    assert "secret notes" in body and "[Arena Desktop memory]" in body
+
+
+def test_background_process_notifies_chat_on_exit(web, tmp_path):
+    appmod = web[0]
+    chat = "01a2167b-0002-711b-9dbb-6d55e1bdc80e"
+    out = appmod._bg_run(chat, "echo finished-ok", tmp_path)
+    assert "background" in out.lower()
+    import time as _t
+    for _ in range(50):
+        if appmod.notify_items(chat):
+            break
+        _t.sleep(0.1)
+    box = appmod.notify_items(chat)
+    assert box and box[0]["kind"] == "process" and "finished-ok" in box[0]["text"]
+
+
 def test_url_ampersands_survive_cmd_exe():
     """A Drive-style download link died at its first `&`: cmd.exe read the
     query separator as a command splitter. URL-style ampersands are escaped

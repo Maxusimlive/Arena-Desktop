@@ -2171,6 +2171,11 @@ You can start with a more structured option: one script, short captions, and a c
     unread: false
   };
 
+  Object.assign(liveApi, {
+    chatNotify(chatId, text) { return this.request(`/api/chats/${encodeURIComponent(chatId)}/notify`, { method: 'POST', body: { text } }); },
+    notifyItems(chatId) { return this.request(`/api/chats/${encodeURIComponent(chatId)}/notify`); },
+    notifyDrain(chatId) { return this.request(`/api/chats/${encodeURIComponent(chatId)}/notify/drain`, { method: 'POST', body: {} }); },
+  });
   const API = DEMO ? demoApi : liveApi;
   API.clearCache = API_clearCache;
   API.clearCache();
@@ -4370,45 +4375,70 @@ You can start with a more structured option: one script, short captions, and a c
     renderQueuedBar();
   }
 
-  const queuedMessages = new Map(); // chatId -> text to send when that chat turns idle
-
+  // v6.12: the agent's notification inbox lives on the server, so notes typed
+  // while a turn is running (and background-process events) survive reloads
+  // and reach the agent as ONE consolidated message when it is free.
   function renderQueuedBar() {
     const shell = els.composerShell;
     if (!shell) return;
-    const key = state.activeChatId ? String(state.activeChatId) : null;
-    const queued = key ? queuedMessages.get(key) : null;
+    const items = Array.isArray(state.notifyItems) ? state.notifyItems : [];
     let bar = document.getElementById('queuedBar');
-    if (!queued) { bar?.remove(); return; }
+    if (!items.length) { bar?.remove(); return; }
     if (!bar) {
       bar = el('div', { class: 'queued-bar', id: 'queuedBar' });
       (els.composerCard || shell).before(bar);
     }
-    const stamp = `${key}:${queued.length}:${queued.slice(0, 24)}`;
+    const stamp = JSON.stringify(items.map((i) => [i.kind, i.count, i.text]));
     if (bar.dataset.stamp === stamp) return;
     bar.dataset.stamp = stamp;
     clear(bar);
+    const first = items[0];
+    const more = items.length - 1;
     bar.append(
       iconEl('clock'),
       el('span', {
         class: 'queued-bar-text',
-        text: `Queued: ${truncate(queued, 80)}`,
-        title: 'This message sends itself when the current answer finishes.'
+        text: `Inbox for the agent: ${truncate(first.text, 60)}${more ? ` +${more} more` : ''}`,
+        title: items.map((i) => i.text).join('\n')
       }),
       el('button', {
-        class: 'button button-small button-quiet', type: 'button', title: 'Remove the queued message',
-        onclick: () => { queuedMessages.delete(key); renderQueuedBar(); focusComposer(); }
+        class: 'button button-small button-quiet', type: 'button', title: 'Drop the pending notifications',
+        onclick: () => { void API.notifyDrain(state.activeChatId).then(() => { state.notifyItems = []; renderQueuedBar(); }); }
       }, iconEl('x'), el('span', { text: 'Cancel' })));
   }
 
   function flushQueuedMessage(chatId) {
     const key = chatId ? String(chatId) : null;
     if (!key || String(state.activeChatId) !== key) return;
-    const text = queuedMessages.get(key);
-    if (!text || chatIsGenerating(key) || state.starting || state.historyLoading) return;
-    queuedMessages.delete(key);
-    renderQueuedBar();
-    if (els.prompt) els.prompt.value = text;
-    void sendMessage();
+    if (chatIsGenerating(key) || state.starting || state.historyLoading) return;
+    if (state._notifyFlush) return;
+    state._notifyFlush = true;
+    void (async () => {
+      try {
+        const res = await API.notifyDrain(key);
+        state.notifyItems = [];
+        renderQueuedBar();
+        const text = String(res.message || '').trim();
+        if (text && els.prompt && !chatIsGenerating(key)) {
+          els.prompt.value = text;
+          await sendMessage();
+        }
+      } catch { /* server offline: the inbox keeps its items */ }
+      finally { window.setTimeout(() => { state._notifyFlush = false; }, 1200); }
+    })();
+  }
+
+  async function pollNotifyInbox() {
+    const chatId = state.activeChatId;
+    if (!chatId || state.demo || state.serverError || state.networkOffline) return;
+    try {
+      const res = await API.notifyItems(chatId);
+      const items = Array.isArray(res.items) ? res.items : [];
+      const changed = JSON.stringify(items) !== JSON.stringify(state.notifyItems || []);
+      state.notifyItems = items;
+      if (changed) renderQueuedBar();
+      if (items.length) flushQueuedMessage(chatId);
+    } catch { /* offline: try again on the next tick */ }
   }
 
   let doneAudio = null;
@@ -4556,6 +4586,25 @@ You can start with a more structured option: one script, short captions, and a c
     return wrap;
   }
 
+  function splitPreamble(raw) {
+    // v6.12: the first message of a session used to carry walls of
+    // "[Arena Desktop ...]" protocol text. New sessions keep only a one-line
+    // pointer to a workspace guide file; old chats get their preamble folded
+    // into a collapsed card instead of polluting the transcript.
+    const txt = String(raw || '');
+    const guide = txt.match(/^\[Arena Desktop\] Session guide file:[^\n]*\n+/);
+    if (guide) return { chip: guide[0].trim(), preamble: '', body: txt.slice(guide[0].length) };
+    if (!/^\[Arena Desktop/i.test(txt)) return null;
+    const head = txt.slice(0, 6000);
+    const ends = [/Private handle:\s*\S+[ \t]*\n?/g, /\[End of memory\][ \t]*\n?/g,
+      /batch related calls into one job\.[ \t]*\n?/g,
+      /follow it for this whole session\.[ \t]*\n?/g];
+    let cut = -1;
+    for (const re of ends) { let m; while ((m = re.exec(head))) cut = Math.max(cut, m.index + m[0].length); }
+    if (cut <= 0) return null;
+    return { chip: '', preamble: txt.slice(0, cut), body: txt.slice(cut) };
+  }
+
   function cleanUserDisplayText(raw) {
     let txt = String(raw || '').trim();
     // Strip injected Arena Desktop / sub-agents / gateway / supervisor instruction blocks
@@ -4568,6 +4617,8 @@ You can start with a more structured option: one script, short captions, and a c
   function userMessageNode(message) {
     const createdAt = message?.created_at || message?.createdAt || message?.timestamp;
     const rawText = textValue(message?.content ?? message?.text ?? message?.message ?? '');
+    const split = splitPreamble(rawText);
+    const bodyText = split ? split.body : cleanUserDisplayText(rawText);
     return el('article', { class: 'message message-user' },
       el('div', { class: 'user-bubble' },
         el('div', { class: 'user-meta' },
@@ -4575,7 +4626,14 @@ You can start with a more structured option: one script, short captions, and a c
           createdAt ? el('time', { text: formatClock(createdAt), datetime: String(createdAt) }) : null
         ),
         userAttachmentsNode(message),
-        el('div', { class: 'user-text', text: cleanUserDisplayText(rawText) })
+        split && split.chip ? el('div', {
+          class: 'user-guide-chip', text: split.chip,
+          title: 'The full guide lives in a workspace file; the transcript keeps only this pointer.'
+        }) : null,
+        split && split.preamble ? el('details', { class: 'preamble-card' },
+          el('summary', { text: 'System preamble (hidden by default)' }),
+          el('pre', { class: 'preamble-text', text: split.preamble })) : null,
+        el('div', { class: 'user-text', text: bodyText })
       )
     );
   }
@@ -8931,7 +8989,7 @@ You can start with a more structured option: one script, short captions, and a c
     }
     syncGenerationState();
     maybePlayDoneSound(generation, { wasStopped });
-    if (!wasStopped && !generation.hadError && generation.done) flushQueuedMessage(genChatId);
+    if (!wasStopped && genChatId) flushQueuedMessage(genChatId);
     if (isOpenChat && state.view === 'chat') renderMessages();
     announce(generation.hadError ? "Generation completed with an error." : wasStopped ? "Generation stopped." : "Generation completed.");
     window.setTimeout(() => {
@@ -9273,13 +9331,16 @@ You can start with a more structured option: one script, short captions, and a c
   async function sendMessage() {
     if (state.starting) return;
     if (chatIsGenerating(state.activeChatId)) {
-      const queuedText = els.prompt?.value.trim() || '';
-      if (queuedText && state.activeChatId) {
-        queuedMessages.set(String(state.activeChatId), queuedText);
-        if (els.prompt) { els.prompt.value = ''; saveComposerDraft(); }
-        updateComposerState();
-        renderQueuedBar();
-        toast("Queued — it sends itself when this chat finishes the current answer.", 'info', "Message queued");
+      const noteText = els.prompt?.value.trim() || '';
+      if (noteText && state.activeChatId) {
+        try {
+          const res = await API.chatNotify(state.activeChatId, noteText);
+          state.notifyItems = Array.isArray(res.items) ? res.items : [];
+          if (els.prompt) { els.prompt.value = ''; saveComposerDraft(); resizePrompt(); }
+          updateComposerState();
+          renderQueuedBar();
+          toast("In the agent's inbox — it gets this the moment the current round ends.", 'info', "Notification queued");
+        } catch (error) { toast(errorMessage(error), 'error', "Notify failed"); }
       } else {
         toast("This chat is still working on the previous message. You can use other chats meanwhile.", 'warning', "Generation is already in progress");
       }
@@ -15465,6 +15526,11 @@ You can start with a more structured option: one script, short captions, and a c
   /* Boot                                                                  */
   /* ---------------------------------------------------------------------- */
   window.setInterval(() => { void refreshNativeSubagents(); }, 3000);
+
+  // The agent's notification inbox: background processes finishing and notes
+  // typed mid-turn wait here; the poll delivers them as soon as the chat is
+  // idle, so "the render finished" reaches the agent without waiting for you.
+  window.setInterval(() => { void pollNotifyInbox(); }, 4000);
 
   // A card the agent raises mid-turn (an MCP proposal, an action permission,
   // a question the stream event missed) has to reach the person DURING the

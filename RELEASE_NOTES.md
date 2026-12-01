@@ -1,4 +1,16 @@
-## Arena Desktop v6.11.2
+## Arena Desktop v6.12.0
+
+### Fixed in 6.12.0
+
+- **A resent message no longer duplicates the failed attempt.** Retrying a send that ended in an error-only reply (Arena's "Something went wrong") replaced nothing before: the transcript stacked a second copy of the same user message on top of the failed pair. The retry now drops the failed attempt first, so the chat shows one user message and the final outcome.
+- **A lagging stream cursor can no longer replay the previous answer into a new turn.** Before appending, the subscribe cursor is aligned with the session head, and records whose assistant message id belongs to an earlier turn are skipped (the id set travels in the chat state), so a rewound server-side cursor shows as nothing instead of a duplicated reply.
+
+### New in 6.12.0
+
+- **Agent notification inbox.** Messages you type while the agent is still thinking no longer wait for you to babysit the tab: they land in a per-chat inbox and are delivered as one consolidated turn the moment the agent frees up (also after an errored turn). Background-process events join the same inbox. Equal events inside a minute collapse into a counter and the inbox is capped, so the agent is notified promptly but never flooded. The pending inbox is visible as a bar above the composer and can be cancelled.
+- **`run_cmd` gained `background=true`** in the workspace gateway: the call returns the pid at once, the process keeps running detached, and the chat receives a notification with the exit code and an output tail when it finishes — long renders, builds and servers no longer block the agent's round.
+- **The "[Arena Desktop …]" protocol preamble moved into a workspace guide file.** A fresh session's first message carries only a one-line pointer to `.arena-desktop/guide-<chat>.md`, which the agent reads with its workspace tools; loading or reloading old chats folds any legacy preamble into a collapsed "System preamble" card instead of showing walls of instruction text.
+
 
 ### Fixed in 6.11.2
 

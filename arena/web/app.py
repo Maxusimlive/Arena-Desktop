@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.11"
+APP_VERSION = "6.12.12"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -5848,6 +5848,9 @@ def _gateway_injection(data, cfg=None) -> str:
         else:
             LOG.info("gateway: recreation did not come up (state=%s, error=%s)",
                      status.get("state"), status.get("error"))
+    else:
+        LOG.info("gateway: health probe ok before handoff (url=%s)",
+                 mgr.status().get("url"))
     return mgr.injection_block()
 
 
@@ -7446,6 +7449,9 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                                 if host else ""
                             if host and host in blob:
                                 gw_calls.add(str(event.get("id") or ""))
+                                LOG.info("gateway watch: agent call %s -> %s (tool %s)",
+                                         str(event.get("id") or ""), host,
+                                         event.get("tool") or "?")
                         entry = {"tool": event["tool"], "summary": event["summary"],
                                  "tool_call_id": event.get("id") or None,
                                  "lane": "a", "diff": None, "ok": True, "status": "running",
@@ -7483,6 +7489,10 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                                         "it is being recreated. Fresh connection data "
                                         "goes out with your next message."})
                             _gateway_recreate_async("agent hit a dead gateway mid-turn")
+                        if call_id in gw_calls:
+                            LOG.info("gateway watch: agent call %s finished ok=%s "
+                                     "output=%r", call_id, bool(event.get("ok")),
+                                     str(event.get("output") or "")[:200])
                         unresolved_questions.pop(str(event.get("id") or ""), None)
                         entry = tool_entries.get(event.get("id") or "")
                         if entry is not None:
@@ -11457,8 +11467,9 @@ def _api_chat_impl():
                 # recreation or a silent-death restart.
                 native_prefix += gateway_block + "\n"
                 gateway_key = current_key
-                LOG.info("gateway: per-turn session block handed to %s native chat",
-                         "new" if fresh_session else "continued")
+                LOG.info("gateway: per-turn session block handed to %s native "
+                         "chat (key=%s)", "new" if fresh_session else "continued",
+                         current_key[:8])
             if gateway_block and data.get("tools") is not False:
                 handle = _register_subagent_context(chat_id, client, tz)
                 if handle:

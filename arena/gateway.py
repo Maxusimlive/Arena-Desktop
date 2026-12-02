@@ -55,14 +55,25 @@ class _Handler(BaseHTTPRequestHandler):
             pass
 
     def _authed(self) -> bool:
-        token = self.mgr._token
-        if not token or self.mgr._expired():
+        if self.mgr._expired():
+            self.mgr._info("gateway: rejected call: session expired")
             return False
         auth = self.headers.get("Authorization") or ""
         candidate = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
         if not candidate:
             candidate = self.headers.get("X-Arena-Pairing") or ""
-        return bool(candidate) and hmac.compare_digest(candidate, token)
+        which = self.mgr.token_ok(candidate)
+        if not which:
+            want = (self.mgr._token or "")[:6]
+            self.mgr._info(
+                f"gateway: rejected call: bad or stale token "
+                f"(got {(candidate or 'none')[:6]}..., want {want or 'none'}...) "
+                f"from {self.client_address[0]}")
+            return False
+        if which == "grace":
+            self.mgr._info("gateway: accepted the previous-session token "
+                           "during the grace window")
+        return True
 
     def _wait_seconds(self, payload=None) -> float:
         raw = None
@@ -158,6 +169,12 @@ class GatewayManager:
         # restart until it is acknowledged or a new session starts.
         self._died: Optional[Dict[str, Any]] = None
         self._token: Optional[str] = None
+        # v6.12.12: the previous session's pairing stays valid for a short
+        # grace window after a recreation, so an agent that is mid-turn with
+        # the old block keeps working until the fresh block arrives.
+        self._prev_token: Optional[str] = None
+        self._prev_expires = 0.0
+        self._preferred_protocol: Optional[str] = None
         self._url: Optional[str] = None
         self._servers: List[str] = []
         self._index: Dict[str, Any] = {}
@@ -241,6 +258,7 @@ class GatewayManager:
         # HTTP server/tunnel and orphaning the first one.
         with self._start_lock:
             self._died = None
+            self._preferred_protocol = preferred_protocol
             if self._state in ("on", "starting"):
                 if sorted(servers) != sorted(self._servers):
                     self.stop("restart with a different server set")
@@ -322,6 +340,8 @@ class GatewayManager:
             self._last_error = None if reason == "stopped" else reason
             self._cleanup()
             self._state = "off"
+            if self._token:
+                self._prev_token, self._prev_expires = self._token, time.time() + 180
             self._token = None
             self._url = None
             self._servers = []
@@ -592,8 +612,31 @@ class GatewayManager:
                     return
                 self.stop("tunnel health check failed; check cloudflared and network")
 
+    def token_ok(self, candidate: str) -> str:
+        """v6.12.12: which credential matched: 'current', 'grace' or ''."""
+        if not candidate:
+            return ""
+        if self._token and hmac.compare_digest(candidate, self._token):
+            return "current"
+        if (self._prev_token and time.time() < self._prev_expires
+                and hmac.compare_digest(candidate, self._prev_token)):
+            return "grace"
+        return ""
+
+    def _self_heal(self, servers: List[str],
+                   preferred_protocol: Optional[str]) -> None:
+        try:
+            self.stop("health probe failed twice in a row")
+            status = self.start(servers, wait_seconds=70,
+                                preferred_protocol=preferred_protocol)
+            self._info(f"gateway watch: self-heal finished with state="
+                       f"{status.get('state')} error={status.get('error')}")
+        except Exception:
+            self._info("gateway watch: self-heal failed unexpectedly")
+
     def _watchdog_loop(self, generation: int) -> None:
         failures, last_probe = 0, 0.0
+        tunnel_failures, last_tunnel_probe = 0, 0.0
         while True:
             time.sleep(5)
             with self._start_lock:
@@ -611,13 +654,39 @@ class GatewayManager:
                     self.stop("idle timeout")
                     return
                 active = self._state == "on"
-            if not active or time.monotonic() - last_probe < 15:
-                continue
-            last_probe = time.monotonic()
+                # v6.12.12: the UI can read "on" while the published tunnel
+                # is silently dead. Heartbeat it every 30 s; the probe itself
+                # is network I/O and runs OUTSIDE the start lock below.
+                tunnel_due = (active and self._url
+                              and time.time() - last_tunnel_probe >= 30)
+                tunnel_url = self._url if tunnel_due else None
+                origin_due = active and time.monotonic() - last_probe >= 15
+            if tunnel_url:
+                last_tunnel_probe = time.time()
+                if self.probe_public(timeout=6):
+                    if tunnel_failures:
+                        self._info(f"gateway watch: health ok again after "
+                                   f"{tunnel_failures} failed probe(s)")
+                    tunnel_failures = 0
+                else:
+                    tunnel_failures += 1
+                    self._info(f"gateway watch: health probe FAILED "
+                               f"({tunnel_failures} in a row) url={tunnel_url}")
+                    if tunnel_failures >= 2:
+                        with self._start_lock:
+                            servers = list(self._servers)
+                            preferred = self._preferred_protocol
+                        threading.Thread(target=self._self_heal,
+                                         args=(servers, preferred),
+                                         daemon=True).start()
+                        return
             # Watch the part this process controls. The public path is at
             # the mercy of the local DNS resolver (see _verify_registered)
             # and cloudflared's own exit — reported by its reader — covers
             # tunnel death; a dead origin is the remaining real failure.
+            if not origin_due:
+                continue
+            last_probe = time.monotonic()
             healthy = self._origin_ok()
             failures = 0 if healthy else failures + 1
             if failures >= 3:

@@ -3428,6 +3428,9 @@ def test_gateway_injection_gating(web, monkeypatch):
         def summary(self):
             return {"state": "on"}
 
+        def status(self, include_pairing=False):
+            return {"state": "on", "url": "https://gw.test"}
+
         def probe_public(self, timeout=6.0):
             return True  # healthy tunnel: no silent-death recreation
 
@@ -4049,6 +4052,9 @@ def test_gateway_silent_death_recreated_before_injection(web, monkeypatch):
         def summary(self):
             return {"state": "on"}
 
+        def status(self, include_pairing=False):
+            return {"state": "on", "url": "https://gw.test"}
+
         def probe_public(self, timeout=6.0):
             calls.append("probe")
             return self.alive
@@ -4125,9 +4131,28 @@ def test_native_hard_stop_sends_marker_and_kills_shell(web, monkeypatch):
     assert killed == ["gateway", chat]
 
 
-def test_midturn_gateway_failure_recreates_gateway(web, monkeypatch):
+def test_gateway_token_grace_window():
+    """After a recreation the previous pairing keeps working for the grace
+    window, so a mid-turn agent is not locked out (v6.12.12)."""
+    import time as _t
+    from arena.gateway import GatewayManager
+    mgr = GatewayManager(tool_index=lambda: {}, call_tool=lambda a, b: "",
+                         approve=lambda *a: True, cloudflared_path=lambda: None)
+    mgr._token = "tok-current"
+    mgr._prev_token = "tok-old"
+    mgr._prev_expires = _t.time() + 180
+    assert mgr.token_ok("tok-current") == "current"
+    assert mgr.token_ok("tok-old") == "grace"
+    mgr._prev_expires = _t.time() - 1
+    assert mgr.token_ok("tok-old") == ""
+    assert mgr.token_ok("") == ""
+
+
+def test_midturn_gateway_failure_recreates_gateway(web, monkeypatch, caplog):
     """A tool call aimed at the gateway tunnel that comes back failed
-    recreates the gateway once, mid-turn (v6.12.10)."""
+    recreates the gateway once, mid-turn (v6.12.10), and every attempt of the
+    agent at the gateway is logged (v6.12.12)."""
+    caplog.set_level("INFO", logger="arena.desktop")
     appmod, c, *_ = web
     engine = _FakeNativeChatEngine()
     monkeypatch.setattr(appmod, "ENGINE", engine)
@@ -4161,6 +4186,9 @@ def test_midturn_gateway_failure_recreates_gateway(web, monkeypatch):
         "agent_backend": "arena", "timezone": "Europe/Moscow"}))
     assert ev[0]["type"] == "meta"
     assert recreated == ["agent hit a dead gateway mid-turn"]
+    joined = "\n".join(caplog.messages)
+    assert "gateway watch: agent call g1 -> gw-dead.example" in joined
+    assert "gateway watch: agent call g1 finished ok=False" in joined
 
 
 def test_gateway_workspace_server_index_and_servers(web, monkeypatch, tmp_path):

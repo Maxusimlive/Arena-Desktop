@@ -1,3 +1,13 @@
+## Arena Desktop v6.12.12
+
+### Added in 6.12.12 (the gateway is finally observable - and heals itself)
+
+- **Health heartbeat:** while the gateway reads "on", a watchdog probes the published url every 30 s. Every failed probe is logged (`gateway watch: health probe FAILED (n in a row)`), and after two consecutive failures the session recreates itself without waiting for the next message - the old "the app says on, the agent gets nothing" window is now self-healing and fully logged.
+- **Every agent attempt at the gateway is logged:** each tool call aimed at the tunnel url logs `gateway watch: agent call <id> -> <host> (tool ...)`, and its outcome logs `gateway watch: agent call <id> finished ok=... output=...` - the next desktop log will show exactly what the agent saw.
+- **Rejected calls are logged with a credential hint:** a bad or stale pairing now logs `gateway: rejected call: bad or stale token (got xxx..., want yyy...)` instead of failing silently, so stale-credential cases are distinguishable from dead-tunnel cases.
+- **180-second grace window:** after a recreation the previous session's pairing keeps working for three minutes, so an agent that is mid-turn with the old block is not locked out until the fresh block arrives with the next message.
+- The per-turn handoff log now carries the session key prefix, and a successful pre-handoff probe logs `gateway: health probe ok before handoff (url=...)`.
+
 ## Arena Desktop v6.12.11
 
 ### Fixed in 6.12.11 (Stop actually stops; mid-turn sign-in loss no longer desyncs)

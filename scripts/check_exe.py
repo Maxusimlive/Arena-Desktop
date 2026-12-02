@@ -107,7 +107,12 @@ def build_checks(modules, entries):
     na = modules.get("arena.native_agent", b"")
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.12.11", b"6.12.11" in app))
+    checks.append(("app: APP_VERSION 6.12.12", b"6.12.12" in app))
+    gw = modules.get("arena.gateway", b"")
+    checks.append(("6.12.12: gateway watch heartbeat + token grace + rejection logs",
+                   b"gateway watch: agent call" in app
+                   and b"token_ok" in gw and b"health probe FAILED" in gw
+                   and b"grace window" in gw))
     checks.append(("6.12.11: hard stop kills local shell + repeats marker; mid-turn cookie resync",
                    b"native stop: append HTTP" in app
                    and b"cookies re-synced after HTTP" in app

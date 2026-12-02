@@ -107,8 +107,14 @@ def build_checks(modules, entries):
     na = modules.get("arena.native_agent", b"")
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.12.12", b"6.12.12" in app))
+    checks.append(("app: APP_VERSION 6.12.13", b"6.12.13" in app))
     gw = modules.get("arena.gateway", b"")
+    idx = entries.get("arena/web/static/index.html", b"")
+    checks.append(("6.12.13: gateway transport picker + Configure + setup banner",
+                   b"gateway_transport" in app and b"api/gateway/config" in app
+                   and b"gateway-transports" in app_js and b"Setup required" in app_js
+                   and b"gwSetupBanner" in idx
+                   and b"localhost.run" in gw and b"ssh_binary" in gw))
     checks.append(("6.12.12: gateway watch heartbeat + token grace + rejection logs",
                    b"gateway watch: agent call" in app
                    and b"token_ok" in gw and b"health probe FAILED" in gw

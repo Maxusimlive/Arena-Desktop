@@ -6706,3 +6706,20 @@ body[data-track="google"] .assistant-lane.is-streaming { border-color: rgba(110,
 .preamble-card{margin:0 0 6px;border:1px dashed #3a3f4a;border-radius:8px;background:#171a20}
 .preamble-card summary{cursor:pointer;padding:4px 8px;color:#9aa0ad;font-size:11px}
 .preamble-text{margin:0;padding:6px 8px;max-height:220px;overflow:auto;white-space:pre-wrap;color:#8b8f9a;font-size:11px}
+
+/* v6.12.13: gateway transport picker + composer setup banner */
+.gw-setup-banner { display: flex; align-items: center; gap: 10px; justify-content: space-between; margin: 0 0 8px; padding: 9px 12px; border: 1px solid rgba(255, 122, 90, .45); background: rgba(255, 122, 90, .10); border-radius: 10px; font-size: 12.5px; }
+.gw-setup-banner[hidden] { display: none; }
+.gw-setup-banner .gw-setup-banner-text { flex: 1; opacity: .92; }
+.gw-setup-banner button { border-color: rgba(255, 122, 90, .55); color: #ffb9a3; }
+.gateway-transports { display: grid; gap: 6px; margin: 6px 0 12px; }
+.gw-transport-row { display: flex; gap: 9px; align-items: flex-start; padding: 8px 10px; border: 1px solid #2c2c34; border-radius: 10px; cursor: pointer; }
+.gw-transport-row:hover { border-color: #3a3a46; }
+.gw-transport-row.is-selected { border-color: rgba(120, 220, 160, .55); background: rgba(120, 220, 160, .06); }
+.gw-transport-row.is-dim { opacity: .55; }
+.gw-transport-row input[type="radio"] { margin-top: 3px; }
+.gw-transport-meta { display: grid; gap: 4px; flex: 1; }
+.gw-transport-head { display: flex; gap: 8px; align-items: center; }
+.gw-transport-label { font-weight: 600; font-size: 13px; }
+.gw-transport-field { max-width: 340px; }
+.agent-hub-status-chip.is-required { border-color: rgba(255, 122, 90, .6); color: #ffb9a3; background: rgba(255, 122, 90, .12); }

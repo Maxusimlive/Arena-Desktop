@@ -1,3 +1,13 @@
+## Arena Desktop v6.12.13
+
+### Added in 6.12.13 (the gateway transport is now a choice, not a fate)
+
+- **Settings -> Gateway gained a transport picker**, connector-style rows without custom entries: Cloudflare quick tunnel (the classic), localhost.run / Pinggy / Serveo anonymous SSH tunnels (system OpenSSH, nothing to install), bore.pub, your own Cloudflare named tunnel (token + hostname fields), and a greyed "next release" row for the Hugging Face Spaces relay.
+- **Agent Integrations gateway card gained a Configure button** that jumps straight to that picker, and shows a red **Setup required** badge while no transport is chosen.
+- **The composer warns before you type:** while the gateway is enabled but unconfigured, a banner above the message box says the gateway needs configuring, with a Configure button of its own.
+- **Failure ladder:** if the chosen transport spends its whole start budget without a healthy public address, the gateway falls back to the Cloudflare quick tunnel once per attempt and says so in the logs/status (`fallback_from`), so the agent is never left tool-less because one vendor rate-limited you.
+- SSH/bore lanes parse their public address from the process output, keep the same pairing auth and watchdog/self-heal/grace machinery, and never trigger the QUIC->HTTP/2 ladder (that belongs to cloudflared alone).
+
 ## Arena Desktop v6.12.12
 
 ### Added in 6.12.12 (the gateway is finally observable - and heals itself)

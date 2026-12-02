@@ -4063,7 +4063,7 @@ def test_gateway_silent_death_recreated_before_injection(web, monkeypatch):
             calls.append(f"stop:{reason}")
             return {"state": "off"}
 
-        def start(self, servers, wait_seconds=0, preferred_protocol=None):
+        def start(self, servers, wait_seconds=0, preferred_protocol=None, **kwargs):
             calls.append("start")
             return {"state": "on"}
 
@@ -4129,6 +4129,32 @@ def test_native_hard_stop_sends_marker_and_kills_shell(web, monkeypatch):
     assert not thread.is_alive()
     assert len(appends) == 2 and all(a == {"kind": "stop"} for a in appends)
     assert killed == ["gateway", chat]
+
+
+def test_gateway_transport_registry_and_config_endpoint(web):
+    """v6.12.13: the transport picker persists the choice, publishes it on
+    /api/gateway and refuses soon/unknown lanes."""
+    appmod, c, *_ = web
+    from arena import gateway as gw_mod
+    assert {"cloudflared", "localhost_run", "pinggy", "serveo",
+            "bore", "named", "hf_relay"} <= set(gw_mod.TRANSPORTS)
+    spec, url_re = gw_mod.SSH_TUNNELS["localhost_run"]
+    assert "80:127.0.0.1:1234" in [p.format(port=1234) for p in spec]
+    assert url_re.search("see https://quiet-fox-12.lhr.pub for output")
+
+    before = c.get("/api/gateway").get_json()
+    assert before["configured"] is False and not before["transport"]
+
+    r = c.post("/api/gateway/config", json={"transport": "localhost_run", "opts": {}})
+    assert r.status_code == 200
+    assert appmod.load_config()["gateway_transport"] == "localhost_run"
+    body = c.get("/api/gateway").get_json()
+    assert body["transport"] == "localhost_run" and body["configured"] is True
+    pick = next(t for t in body["transports"] if t["id"] == "localhost_run")
+    assert pick["selected"] is True
+
+    assert c.post("/api/gateway/config", json={"transport": "hf_relay"}).status_code == 409
+    assert c.post("/api/gateway/config", json={"transport": "nope"}).status_code == 400
 
 
 def test_gateway_token_grace_window():

@@ -660,6 +660,7 @@
     getUsage() { return this.request('/api/usage' + settingsQuery()); },
     getGateway() { return this.request('/api/gateway' + settingsQuery()); },
     startGateway() { return this.request('/api/gateway/start', { method: 'POST', body: withScope({}) }); },
+    configureGateway(payload) { return this.request('/api/gateway/config', { method: 'POST', body: withScope(payload) }); },
     stopGateway() { return this.request('/api/gateway/stop', { method: 'POST', body: withScope({}) }); },
     ackGatewayDied() { return this.request('/api/gateway/died/ack', { method: 'POST', body: {} }); },
     getComponents(refresh = false) { return this.request(`/api/components${refresh ? '?refresh=1' : ''}`); },
@@ -1473,12 +1474,24 @@
     async getGateway() {
       await sleep(40);
       const s = demoStore.gatewaySession || null;
+      const dt = demoStore.settings?.gateway_transport || null;
+      const demoTransports = [
+        { id: 'cloudflared', label: 'Cloudflare quick tunnel', note: 'Temporary trycloudflare.com address — the classic default.', available: true, soon: false, fields: [], opts: {} },
+        { id: 'localhost_run', label: 'localhost.run (SSH)', note: 'Anonymous SSH tunnel, nothing to install.', available: true, soon: false, fields: [], opts: {} },
+        { id: 'pinggy', label: 'Pinggy (SSH)', note: 'Anonymous SSH tunnel over port 443.', available: true, soon: false, fields: [], opts: {} },
+        { id: 'serveo', label: 'Serveo (SSH)', note: 'Anonymous SSH tunnel, occasionally busy.', available: true, soon: false, fields: [], opts: {} },
+        { id: 'bore', label: 'bore.pub', note: 'Plain TCP tunnel to a public port.', available: false, soon: false, fields: [], opts: {} },
+        { id: 'named', label: 'Named Cloudflare tunnel', note: 'Your own tunnel token + hostname.', available: true, soon: false, fields: ['token', 'host'], opts: {} },
+        { id: 'hf_relay', label: 'Hugging Face relay', note: 'Stable relay hosted on HF Spaces.', available: true, soon: true, fields: ['url', 'secret'], opts: {} },
+      ].map((t) => ({ ...t, selected: t.id === dt }));
       return { enabled: Boolean(demoStore.settings?.gateway_enabled), auto: Boolean(demoStore.settings?.gateway_auto),
         chosen: null,
         available: [{ name: 'blender', enabled: true, transport: 'stdio' }, { name: 'roblox_studio', enabled: true, transport: 'stdio' }],
         workspace: { available: true, folder: 'C:\\Users\\Demo\\Project', exposed: demoStore.settings?.gateway_workspace !== false },
+        transport: dt, configured: Boolean(dt), transports: demoTransports,
         session: s || { state: 'off', url: null, servers: [], calls: [], error: null }, demo: true };
     },
+    async configureGateway(payload) { demoStore.settings = { ...demoStore.settings, gateway_transport: payload?.transport }; return { ok: true, demo: true }; },
     async startGateway() {
       await sleep(300);
       if (!demoStore.componentsInstalled?.cloudflared) {
@@ -10108,10 +10121,14 @@ You can start with a more structured option: one script, short captions, and a c
         } else {
           const gwCard = el('div', { class: `agent-hub-card ${!integrationOn ? 'is-dim' : ''}` });
           dimmableNodes.push(gwCard);
+          const unconfigured = Boolean(data.enabled) && data.configured === false;
           const gwStatusBadge = el('span', {
-            class: `agent-hub-status-chip ${isOn ? 'is-live' : (data.enabled ? 'is-ready' : 'is-off')}`,
-            text: isOn ? `Tunnel Live · ${(session.servers || []).length} servers` : (data.enabled ? 'Standby' : 'Disabled')
+            class: `agent-hub-status-chip ${unconfigured ? 'is-off is-required' : (isOn ? 'is-live' : (data.enabled ? 'is-ready' : 'is-off'))}`,
+            text: unconfigured ? 'Setup required' : (isOn ? `Tunnel Live · ${(session.servers || []).length} servers` : (data.enabled ? 'Standby' : 'Disabled'))
           });
+          state.gwConfigured = data.configured !== false;
+          state.gwTransport = data.transport || null;
+          refreshGatewayBanner();
 
           const gwSw = makeHubSwitch(Boolean(data.enabled), 'Enable Agent Gateway', async (swBtn) => {
             const next = !data.enabled;
@@ -10168,6 +10185,10 @@ You can start with a more structured option: one script, short captions, and a c
             }
           }, iconEl('zap'), autoLabel);
           gwCtrlStrip.appendChild(autoChip);
+          gwCtrlStrip.appendChild(el('button', {
+            class: 'agent-hub-action-btn', type: 'button',
+            onclick: () => { openSettings('gateway'); }
+          }, iconEl('settings'), el('span', { text: 'Configure' })));
 
           if (isOn) {
             if (session.url) {
@@ -11818,6 +11839,14 @@ You can start with a more structured option: one script, short captions, and a c
   }
 
 
+  function refreshGatewayBanner() {
+    // v6.12.13: the composer warns while the gateway has no transport picked.
+    const banner = document.getElementById('gwSetupBanner');
+    if (!banner) return;
+    const cfg = state.appSettings || {};
+    banner.hidden = !(cfg.gateway_enabled !== false && state.gwConfigured === false);
+  }
+
   function openSettings(initialTab = 'connection', options = {}) {
     // One list for both modes: the switch above it decides whose values are
     // shown, the sections themselves never change.
@@ -12321,6 +12350,55 @@ You can start with a more structured option: one script, short captions, and a c
         if (input.checked) toast('Agent chats will start the gateway when needed and hand the address to the agent automatically while Workspace Sync is on.', 'info', 'Agent Gateway');
         void fill();
       }, !data.enabled));
+
+      state.gwConfigured = data.configured !== false;
+      state.gwTransport = data.transport || null;
+      refreshGatewayBanner();
+
+      // v6.12.13: how the gateway goes public. One choice, connector-style
+      // rows, no custom entries - pick a lane and the app wires it up.
+      host.appendChild(el('h4', { class: 'modal-mini-title', text: 'Public address (transport)' }));
+      const applyTransport = async (t, row) => {
+        const opts = {};
+        row.querySelectorAll('input[data-field]').forEach((i) => { opts[i.dataset.field] = i.value; });
+        try {
+          await API.configureGateway({ transport: t.id, opts });
+          toast(`Gateway transport: ${t.label}.`, 'success', 'Agent Gateway');
+        } catch (error) {
+          toast(errorMessage(error), 'error', 'Agent Gateway');
+        }
+        void fill();
+      };
+      const tlist = el('div', { class: 'gateway-transports' });
+      (data.transports || []).forEach((t) => {
+        const blocked = Boolean(t.soon) || t.available === false;
+        const row = el('label', { class: `gw-transport-row ${t.selected ? 'is-selected' : ''} ${blocked ? 'is-dim' : ''}` });
+        const radio = el('input', { type: 'radio', name: 'gw-transport', checked: Boolean(t.selected), disabled: !data.enabled || blocked });
+        radio.addEventListener('change', () => { if (radio.checked) void applyTransport(t, row); });
+        row.appendChild(radio);
+        const head = el('div', { class: 'gw-transport-head' },
+          el('span', { class: 'gw-transport-label', text: t.label }),
+          t.soon ? el('span', { class: 'agent-hub-status-chip is-off', text: 'next release' })
+            : (t.available === false ? el('span', { class: 'agent-hub-status-chip is-off', text: 'component missing' })
+              : (t.selected ? el('span', { class: 'agent-hub-status-chip is-live', text: 'selected' }) : null)));
+        const meta = el('div', { class: 'gw-transport-meta' }, head,
+          el('p', { class: 'modal-note', text: t.note }));
+        (t.fields || []).forEach((f) => {
+          const field = el('input', {
+            class: 'input gw-transport-field',
+            type: (f === 'secret' || f === 'token') ? 'password' : 'text',
+            placeholder: f === 'host' ? 'gw.example.com' : (f === 'url' ? 'https://your-space.hf.space' : f),
+            value: (t.opts || {})[f] || '',
+            'data-field': f,
+            disabled: !data.enabled,
+          });
+          field.addEventListener('change', () => { if (t.selected) void applyTransport(t, row); });
+          meta.appendChild(field);
+        });
+        row.appendChild(meta);
+        tlist.appendChild(row);
+      });
+      host.appendChild(tlist);
 
       host.appendChild(el('h4', { class: 'modal-mini-title', text: 'MCP servers to expose' }));
       const available = (data.available || []).filter((s) => (s.transport || 'stdio') === 'stdio');
@@ -14936,6 +15014,9 @@ You can start with a more structured option: one script, short captions, and a c
     els.composerForm = $('#composerForm');
     els.composerCard = $('.composer-card');
     els.composerShell = $('.composer-shell');
+    const gwBannerBtn = document.getElementById('gwSetupBannerBtn');
+    if (gwBannerBtn) gwBannerBtn.addEventListener('click', () => openSettings('gateway'));
+    refreshGatewayBanner();
     els.welcomeComposerSlot = $('#welcomeComposerSlot');
     els.mainArea = $('.main-area');
     els.prompt = $('#prompt');

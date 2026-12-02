@@ -348,7 +348,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.13"
+APP_VERSION = "6.12.14"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -1978,11 +1978,15 @@ def api_gateway():
             has_bin = shutil.which("bore") is not None
         elif needs == "cloudflared":
             has_bin = bool(components.cloudflared_path())
+        elif needs == "relay":
+            # v6.12.14: the relay lane needs no binary - just the Space URL.
+            has_bin = bool(str(cfg.get("gateway_relay_url") or "").strip())
         else:
             has_bin = True
         transports.append({
             "id": tid, "label": spec["label"], "note": spec["note"],
             "available": has_bin, "soon": bool(spec.get("soon")),
+            "needs": needs or "",
             "fields": list(spec.get("fields") or ()),
             "selected": selected == tid,
             "opts": {f: cfg.get(_GW_OPT_KEY[f]) or "" for f in (spec.get("fields") or ())},
@@ -2015,8 +2019,19 @@ def api_gateway_config():
     if spec.get("soon"):
         return jsonify({"error": "This transport ships in the next release.",
                         "code": "transport_soon"}), 409
-    opts = data.get("opts") or {}
+    opts = dict(data.get("opts") or {})
     cfg = load_config()
+    if tid == "hf_relay":
+        # v6.12.14: the relay lane is live. The Space URL is mandatory; the
+        # secret generates itself the first time so the user never has to
+        # invent one (relay/README.md).
+        url = str(opts.get("url") or "").strip()
+        if not url:
+            return jsonify({"error": "Paste your Hugging Face Space URL first "
+                                     "(deploy the relay/ folder - see its README).",
+                            "code": "relay_url_missing"}), 400
+        if not str(opts.get("secret") or cfg.get("gateway_relay_secret") or "").strip():
+            opts["secret"] = secrets.token_urlsafe(16)
     cfg["gateway_transport"] = tid
     for field in (spec.get("fields") or ()):
         cfg[_GW_OPT_KEY[field]] = str(opts.get(field) or "").strip()
@@ -2035,7 +2050,8 @@ def api_gateway_config():
             except Exception:
                 LOG.exception("gateway: transport switch restart failed")
         threading.Thread(target=_restart, daemon=True).start()
-    return jsonify({"ok": True, "transport": tid})
+    return jsonify({"ok": True, "transport": tid,
+                    "opts": {f: cfg[_GW_OPT_KEY[f]] for f in (spec.get("fields") or ())}})
 
 
 @app.route("/api/gateway/start", methods=["POST"])

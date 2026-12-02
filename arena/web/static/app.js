@@ -1482,7 +1482,7 @@
         { id: 'serveo', label: 'Serveo (SSH)', note: 'Anonymous SSH tunnel, occasionally busy.', available: true, soon: false, fields: [], opts: {} },
         { id: 'bore', label: 'bore.pub', note: 'Plain TCP tunnel to a public port.', available: false, soon: false, fields: [], opts: {} },
         { id: 'named', label: 'Named Cloudflare tunnel', note: 'Your own tunnel token + hostname.', available: true, soon: false, fields: ['token', 'host'], opts: {} },
-        { id: 'hf_relay', label: 'Hugging Face relay', note: 'Stable relay hosted on HF Spaces.', available: true, soon: true, fields: ['url', 'secret'], opts: {} },
+        { id: 'hf_relay', label: 'Hugging Face Spaces relay', note: 'Deploy the bundled relay to a free HF Space: stable address, no tunnel.', available: true, soon: false, needs: 'relay', fields: ['url', 'secret'], opts: {} },
       ].map((t) => ({ ...t, selected: t.id === dt }));
       return { enabled: Boolean(demoStore.settings?.gateway_enabled), auto: Boolean(demoStore.settings?.gateway_auto),
         chosen: null,
@@ -12371,7 +12371,7 @@ You can start with a more structured option: one script, short captions, and a c
       };
       const tlist = el('div', { class: 'gateway-transports' });
       (data.transports || []).forEach((t) => {
-        const blocked = Boolean(t.soon) || t.available === false;
+        const blocked = Boolean(t.soon) || (t.available === false && t.needs !== 'relay');
         const row = el('label', { class: `gw-transport-row ${t.selected ? 'is-selected' : ''} ${blocked ? 'is-dim' : ''}` });
         const radio = el('input', { type: 'radio', name: 'gw-transport', checked: Boolean(t.selected), disabled: !data.enabled || blocked });
         radio.addEventListener('change', () => { if (radio.checked) void applyTransport(t, row); });
@@ -12379,7 +12379,7 @@ You can start with a more structured option: one script, short captions, and a c
         const head = el('div', { class: 'gw-transport-head' },
           el('span', { class: 'gw-transport-label', text: t.label }),
           t.soon ? el('span', { class: 'agent-hub-status-chip is-off', text: 'next release' })
-            : (t.available === false ? el('span', { class: 'agent-hub-status-chip is-off', text: 'component missing' })
+            : (t.available === false ? el('span', { class: 'agent-hub-status-chip is-off', text: t.needs === 'relay' ? 'needs the Space URL' : 'component missing' })
               : (t.selected ? el('span', { class: 'agent-hub-status-chip is-live', text: 'selected' }) : null)));
         const meta = el('div', { class: 'gw-transport-meta' }, head,
           el('p', { class: 'modal-note', text: t.note }));

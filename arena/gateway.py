@@ -12,6 +12,7 @@ HTTP server all go away together.
 """
 from __future__ import annotations
 
+import base64
 import hmac
 import json
 import os
@@ -21,6 +22,7 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.request
 import uuid
 from collections import deque
@@ -77,19 +79,23 @@ TRANSPORTS: Dict[str, Dict[str, Any]] = {
     },
     "hf_relay": {
         "label": "Hugging Face Spaces relay",
-        "note": "Outbound WebSocket to a relay Space: a stable address with no "
-                "tunnel at all. The relay server ships in the next release.",
+        "note": "Deploy the bundled relay (the relay/ folder) to a free HF Space "
+                "and paste its URL here: a stable address, no tunnel binary, "
+                "outbound WebSocket only. The secret is generated for you.",
+        "needs": "relay",
         "fields": ("url", "secret"),
-        "soon": True,
     },
 }
 
+# v6.12.14: every SSH lane speaks over 443. Field logs showed port 22 simply
+# black-holed (Russian ISPs): ssh connected to nothing, printed nothing and
+# the transport burned its whole budget in silence.
 SSH_TUNNELS: Dict[str, Any] = {
-    "localhost_run": (["-R", "80:127.0.0.1:{port}", "no@localhost.run"],
+    "localhost_run": (["-p", "443", "-R", "80:127.0.0.1:{port}", "no@localhost.run"],
                       re.compile(r"[a-z0-9]+\.lhr\.pub")),
     "pinggy": (["-p", "443", "-R0:127.0.0.1:{port}", "a.pinggy.io"],
                re.compile(r"[a-z0-9.-]*pinggy\.io")),
-    "serveo": (["-R", "80:127.0.0.1:{port}", "serveo.net"],
+    "serveo": (["-p", "443", "-R", "80:127.0.0.1:{port}", "serveo.net"],
                re.compile(r"[a-z0-9-]+\.serveo\.net")),
 }
 SSH_OPTS = ["-T", "-o", "StrictHostKeyChecking=accept-new",
@@ -131,7 +137,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _authed(self) -> bool:
         if self.mgr._expired():
-            self.mgr._info("gateway: rejected call: session expired")
+            self.mgr._info("rejected call: session expired")
             return False
         auth = self.headers.get("Authorization") or ""
         candidate = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
@@ -146,7 +152,7 @@ class _Handler(BaseHTTPRequestHandler):
                 f"from {self.client_address[0]}")
             return False
         if which == "grace":
-            self.mgr._info("gateway: accepted the previous-session token "
+            self.mgr._info("accepted the previous-session token "
                            "during the grace window")
         return True
 
@@ -257,6 +263,11 @@ class GatewayManager:
         self._ladder_spent = False
         self._url_re: Any = _TUNNEL_URL
         self._url_prefix: str = ""
+        # v6.12.14: HF Spaces relay client state (no subprocess on this lane).
+        self._hf_ws: Any = None
+        self._hf_send_lock = threading.Lock()
+        self._hf_base: str = ""
+        self._hf_key: str = ""
         self._url: Optional[str] = None
         self._servers: List[str] = []
         self._index: Dict[str, Any] = {}
@@ -356,7 +367,9 @@ class GatewayManager:
                     return self.status(include_pairing=True)
             if self._state != "starting":
                 cf = self._cloudflared_path() if tunnel else None
-                if tunnel and cf is None:
+                # v6.12.14: only the two cloudflared lanes need the binary -
+                # the whole point of ssh/bore/relay is working without it.
+                if tunnel and cf is None and self._transport in ("cloudflared", "named"):
                     self._state = "needs_cloudflared"
                     self._last_error = "cloudflared is not installed"
                     return self.status(include_pairing=True)
@@ -389,7 +402,7 @@ class GatewayManager:
                     self._worker = threading.Thread(target=self._worker_loop, args=(generation,), daemon=True)
                     self._worker.start()
                     if tunnel:
-                        self._start_transport(str(cf), generation,
+                        self._start_transport(str(cf) if cf else "", generation,
                                               "http2" if preferred_protocol == "http2" else None)
                     else:
                         self._url = f"http://127.0.0.1:{self._http.server_address[1]}"
@@ -406,10 +419,20 @@ class GatewayManager:
         # If the QUIC attempt falls back to HTTP/2 mid-wait, the fallback gets
         # its own full budget — otherwise the caller gives up ("state=
         # starting") seconds before the healthy http2 tunnel is verified.
+        attempt_generation = self._generation
         deadline = time.monotonic() + max(0.0, wait_seconds)
+        loop_start = time.monotonic()
         while not ready.is_set():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                break
+            # v6.12.14: a live ssh/bore lane prints its address within
+            # seconds; one that stayed silent for 30 s is not coming up.
+            # Give up early so the ladder below (and the UI's POST) does not
+            # sit through the whole 65-second budget for nothing.
+            if (self._transport not in ("cloudflared", "named", "hf_relay")
+                    and not self._url
+                    and time.monotonic() - loop_start > 30):
                 break
             if ready.wait(min(remaining, 2.0)):
                 break
@@ -419,28 +442,47 @@ class GatewayManager:
         status = self.status(include_pairing=True)
         if (status.get("state") != "on" and not self._ladder_spent
                 and (self._transport or "cloudflared") != "cloudflared"):
-            # v6.12.13 ladder: the chosen transport spent the whole budget
-            # without a healthy public address. Rather than leave the agent
-            # with no local tools at all, fall back to the quick tunnel once
-            # per start attempt and say so in the status/logs.
-            self._ladder_spent = True
-            self._info(f"gateway: transport {self._transport} did not come up; "
-                       "falling back to the cloudflared quick tunnel")
-            self._fallback_from = self._transport
-            servers_now = list(self._servers)
-            self.stop("transport fallback")
-            return self.start(servers_now, idle_minutes=idle_minutes,
-                              hard_hours=hard_hours, wait_seconds=45, tunnel=tunnel,
-                              preferred_protocol=preferred_protocol,
-                              transport="cloudflared")
+            # v6.12.13 ladder: the chosen transport spent its budget without a
+            # healthy public address. Rather than leave the agent with no local
+            # tools at all, fall back to the quick tunnel once per start
+            # attempt. v6.12.14: the fallback runs in the background (the
+            # caller gets state=starting instead of a 100-second POST) and
+            # only fires when this very attempt still owns the session -
+            # field logs showed a stale ladder stepping on a fresh start the
+            # user had just triggered from Settings.
+            with self._start_lock:
+                fresh = (self._generation == attempt_generation
+                         and self._state != "on" and not self._ladder_spent)
+                if fresh:
+                    self._ladder_spent = True
+                    self._fallback_from = self._transport
+                    self._info(f"transport {self._transport} did not come up; "
+                               "falling back to the cloudflared quick tunnel")
+                    servers_now = list(self._servers)
+                    kwargs = dict(idle_minutes=idle_minutes, hard_hours=hard_hours,
+                                  wait_seconds=45, tunnel=tunnel,
+                                  preferred_protocol=preferred_protocol,
+                                  transport="cloudflared")
+                    threading.Thread(target=self._ladder_fallback,
+                                     args=(servers_now, kwargs),
+                                     daemon=True).start()
+                status = self.status(include_pairing=True)
         return status
+
+    def _ladder_fallback(self, servers: List[str], kwargs: Dict[str, Any]) -> None:
+        try:
+            self.stop("transport fallback")
+            self.start(servers, **kwargs)
+        except Exception:
+            self._info("transport fallback failed unexpectedly")
 
     def stop(self, reason: str = "stopped") -> Dict[str, Any]:
         with self._start_lock:
             if self._state != "off":
                 self._info(f"stopping ({reason})")
                 if self._state in ("on", "starting") and reason not in (
-                        "stopped", "restart with a different server set"):
+                        "stopped", "restart with a different server set",
+                        "transport fallback"):
                     self._died = {"at": time.time(), "reason": str(reason),
                                   "servers": list(self._servers)}
             self._generation += 1
@@ -476,6 +518,12 @@ class GatewayManager:
                     proc.kill()
                 except Exception:
                     pass
+        ws, self._hf_ws = self._hf_ws, None
+        if ws is not None:
+            try:
+                ws.close()
+            except Exception:
+                pass
         if self._http is not None:
             server, self._http = self._http, None
             try:
@@ -510,7 +558,7 @@ class GatewayManager:
         elif t == "bore":
             self._start_bore(generation)
         elif t == "hf_relay":
-            raise RuntimeError("HF Spaces relay server ships in the next release")
+            self._start_hf_relay(generation)
         else:
             self._start_tunnel(cf, generation, protocol=protocol)
 
@@ -531,7 +579,7 @@ class GatewayManager:
                                 bufsize=0, stdin=subprocess.DEVNULL, creationflags=flags)
         self._url_re = url_re
         self._url_prefix = "https://"
-        self._info(f"gateway: {name} ssh tunnel starting (pid {proc.pid})")
+        self._info(f"{name} ssh tunnel starting (pid {proc.pid})")
         self._spawn_tunnel_reader(proc, generation)
 
     def _start_bore(self, generation: int) -> None:
@@ -545,8 +593,141 @@ class GatewayManager:
                                 bufsize=0, stdin=subprocess.DEVNULL, creationflags=flags)
         self._url_re = re.compile(r"\bbore\.pub:\d+")
         self._url_prefix = "http://"
-        self._info(f"gateway: bore tunnel starting (pid {proc.pid})")
+        self._info(f"bore tunnel starting (pid {proc.pid})")
         self._spawn_tunnel_reader(proc, generation)
+
+    # ---------- HF Spaces relay (v6.12.14) ----------
+    # No subprocess on this lane: the desktop dials OUT to a relay Space the
+    # user deployed once (relay/ folder, free HF Docker Space) and keeps a
+    # WebSocket alive. The agent talks to
+    # https://<space>.hf.space/_relay/gw/<key>/... ; the relay forwards every
+    # request over that socket to this machine and carries the answer back.
+    # Stable address, no tunnel binary, nothing listening locally beyond the
+    # loopback gateway itself.
+
+    def _start_hf_relay(self, generation: int) -> None:
+        opts = self._transport_opts or {}
+        base = str(opts.get("url") or "").strip().rstrip("/")
+        key = str(opts.get("secret") or "").strip()
+        if not base or not key:
+            raise RuntimeError("hf_relay needs the Space URL and a secret key")
+        if not base.startswith(("http://", "https://")):
+            base = "https://" + base
+        self._hf_base = base
+        self._hf_key = key
+        self._url = base + "/_relay/gw/" + key
+        self._url_re = re.compile(r"(?!x)x")  # the address is known up front
+        self._url_prefix = ""
+        self._info(f"hf_relay: dialing {base} (public address known up front)")
+        threading.Thread(target=self._hf_relay_loop,
+                         args=(generation,), daemon=True).start()
+
+    def _hf_relay_loop(self, generation: int) -> None:
+        try:
+            import websocket  # websocket-client, already a dependency
+        except Exception:
+            with self._start_lock:
+                if generation == self._generation:
+                    self.stop("hf_relay: websocket-client library is missing")
+            return
+        scheme, _, rest = self._hf_base.partition("://")
+        ws_url = ("ws://" if scheme == "http" else "wss://") + rest + "/_relay/ws"
+        backoff = 3.0
+        probed = False
+        while True:
+            with self._start_lock:
+                if generation != self._generation or not self._running:
+                    return
+            ws = None
+            try:
+                ws = websocket.create_connection(ws_url, timeout=20,
+                                                 enable_multithread=True)
+                ws.send(json.dumps({"key": self._hf_key}))
+                hello = json.loads(ws.recv() or "{}")
+                if not hello.get("ok"):
+                    raise RuntimeError(str(hello.get("error") or "relay refused the key"))
+                # The relay heartbeats every 25 s; 60 s of total silence means
+                # the socket is dead even if TCP has not noticed yet.
+                ws.settimeout(60)
+                with self._start_lock:
+                    if generation != self._generation or not self._running:
+                        return
+                    self._hf_ws = ws
+                self._info("hf_relay: connected; verifying the public address")
+                backoff = 3.0
+                if not probed:
+                    probed = True
+                    threading.Thread(target=self._probe_tunnel,
+                                     args=(self._url, generation),
+                                     daemon=True).start()
+                while True:
+                    with self._start_lock:
+                        if generation != self._generation or not self._running:
+                            return
+                    frame = json.loads(ws.recv() or "{}")
+                    if frame.get("id") and frame.get("req"):
+                        threading.Thread(target=self._hf_answer,
+                                         args=(ws, frame, generation),
+                                         daemon=True).start()
+            except Exception as e:
+                with self._start_lock:
+                    if generation == self._generation and self._running:
+                        self._info(f"hf_relay: connection lost "
+                                   f"({type(e).__name__}: {e}); "
+                                   f"reconnecting in {backoff:.0f}s")
+            finally:
+                with self._start_lock:
+                    if self._hf_ws is ws:
+                        self._hf_ws = None
+                try:
+                    if ws is not None:
+                        ws.close()
+                except Exception:
+                    pass
+            time.sleep(backoff)
+            backoff = min(backoff * 2, 30)
+
+    def _hf_answer(self, ws, frame: Dict[str, Any], generation: int) -> None:
+        """Run one relayed HTTP request against the loopback gateway."""
+        req = frame.get("req") or {}
+        resp: Dict[str, Any] = {"id": frame.get("id")}
+        try:
+            server = self._http
+            if server is None:
+                raise RuntimeError("local gateway is down")
+            port = server.server_address[1]
+            path = req.get("path") or "/"
+            query = req.get("query") or ""
+            url = f"http://127.0.0.1:{port}{path}" + (f"?{query}" if query else "")
+            method = (req.get("method") or "GET").upper()
+            body = base64.b64decode(req.get("body") or "") or None
+            headers = {k: v for k, v in (req.get("headers") or {}).items()
+                       if k.lower() not in ("host", "content-length",
+                                            "connection", "accept-encoding")}
+            call = urllib.request.Request(url, data=body, headers=headers,
+                                          method=method)
+            try:
+                with urllib.request.urlopen(call, timeout=MAX_WAIT_SECONDS) as out:
+                    payload, status = out.read(MAX_BODY), out.status
+                    resp_headers = dict(out.headers.items())
+            except urllib.error.HTTPError as e:
+                payload, status = e.read(MAX_BODY), e.code
+                resp_headers = dict(e.headers.items()) if e.headers else {}
+            resp["status"] = status
+            resp["headers"] = {k: v for k, v in resp_headers.items()
+                               if k.lower() not in ("transfer-encoding",
+                                                    "connection",
+                                                    "content-length")}
+            resp["body"] = base64.b64encode(payload).decode()
+        except Exception as e:
+            body = json.dumps({"error": f"relay client failure: {e}"}).encode()
+            resp.update(status=502, headers={"Content-Type": "application/json"},
+                        body=base64.b64encode(body).decode())
+        try:
+            with self._hf_send_lock:
+                ws.send(json.dumps(resp))
+        except Exception:
+            pass
 
     def _start_named(self, cf: str, generation: int) -> None:
         opts = self._transport_opts or {}
@@ -560,7 +741,7 @@ class GatewayManager:
                                 bufsize=0, creationflags=flags)
         self._url = f"https://{host}"
         self._url_re = re.compile(r"(?!x)x")  # the address is known up front
-        self._info("gateway: named tunnel starting; public url taken from settings")
+        self._info("named tunnel starting; public url taken from settings")
         self._spawn_tunnel_reader(proc, generation)
         threading.Thread(target=self._probe_tunnel,
                          args=(self._url, generation), daemon=True).start()
@@ -641,7 +822,7 @@ class GatewayManager:
             if detail:
                 reason += f": {detail}"
             for line in tail:
-                self._info(f"cloudflared: {line}")
+                self._info(f"{self._transport}: {line}")
             self.stop(reason)
 
     def _fallback_to_http2(self, generation: int, dying=None) -> bool:
@@ -786,7 +967,8 @@ class GatewayManager:
                 # let the transport ladder in start() pick the next lane.
                 if self._transport == "cloudflared" and self._fallback_to_http2(generation):
                     return
-                self.stop("tunnel health check failed; check cloudflared and network")
+                self.stop(f"{self._transport} health check failed; "
+                          "check the tunnel and the network")
 
     def token_ok(self, candidate: str) -> str:
         """v6.12.12: which credential matched: 'current', 'grace' or ''."""
@@ -824,9 +1006,9 @@ class GatewayManager:
                     self.stop("session expired")
                     return
                 if self._state == "starting" and not self._url and time.time() - self._created > 60:
-                    if self._fallback_to_http2(generation):
+                    if self._transport == "cloudflared" and self._fallback_to_http2(generation):
                         continue
-                    self.stop("cloudflared did not provide an address")
+                    self.stop(f"{self._transport} did not provide an address")
                     return
                 if self._state == "on" and time.time() - self._last_activity > self._idle_seconds:
                     self.stop("idle timeout")

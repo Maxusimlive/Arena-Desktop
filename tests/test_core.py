@@ -4153,8 +4153,51 @@ def test_gateway_transport_registry_and_config_endpoint(web):
     pick = next(t for t in body["transports"] if t["id"] == "localhost_run")
     assert pick["selected"] is True
 
-    assert c.post("/api/gateway/config", json={"transport": "hf_relay"}).status_code == 409
     assert c.post("/api/gateway/config", json={"transport": "nope"}).status_code == 400
+
+    # v6.12.14: the relay lane is live - it demands the Space URL and
+    # generates the secret itself on the first save.
+    r = c.post("/api/gateway/config", json={"transport": "hf_relay",
+                                            "opts": {"url": ""}})
+    assert r.status_code == 400
+    assert r.get_json()["code"] == "relay_url_missing"
+    r = c.post("/api/gateway/config", json={
+        "transport": "hf_relay",
+        "opts": {"url": "https://me-arena-relay.hf.space"}})
+    assert r.status_code == 200
+    saved = r.get_json()["opts"]
+    assert saved["url"] == "https://me-arena-relay.hf.space"
+    assert len(saved["secret"]) >= 16
+    assert appmod.load_config()["gateway_relay_secret"] == saved["secret"]
+
+
+def test_gateway_ssh_tunnels_all_speak_443():
+    """Field logs: port 22 is black-holed on the user's network - every ssh
+    lane must dial 443 or it burns its budget in total silence."""
+    from arena import gateway as gw_mod
+    for name, (spec, _url_re) in gw_mod.SSH_TUNNELS.items():
+        assert "443" in spec, name
+
+
+def test_gateway_transport_fallback_is_not_a_death_and_ladder_is_guarded():
+    """v6.12.14: the ladder's own stop() must not raise the 'gateway died'
+    dialog, and a stale attempt must never fire the fallback."""
+    from arena.gateway import GatewayManager
+    mgr = GatewayManager(tool_index=lambda: {}, call_tool=lambda *_: "ok",
+                         approve=lambda *_: True, cloudflared_path=lambda: None)
+    mgr._state = "starting"
+    mgr.stop("transport fallback")
+    assert mgr._died is None and mgr.summary()["state"] == "off"
+
+    # _start_hf_relay refuses to dial without both halves of the address.
+    mgr2 = GatewayManager(tool_index=lambda: {}, call_tool=lambda *_: "ok",
+                          approve=lambda *_: True, cloudflared_path=lambda: None)
+    mgr2._transport_opts = {"url": "", "secret": ""}
+    try:
+        mgr2._start_hf_relay(mgr2._generation)
+        raise AssertionError("expected RuntimeError")
+    except RuntimeError as e:
+        assert "Space URL" in str(e) or "secret" in str(e)
 
 
 def test_gateway_token_grace_window():

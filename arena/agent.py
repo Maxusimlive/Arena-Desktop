@@ -508,6 +508,61 @@ def _interactive_refusal(cmd: str) -> str:
             "e.g. a script file, 'python script.py', 'git log -5', or redirect input from a file.")
 
 
+# v6.12.11: stop scopes for running shell processes. A chat Stop must end the
+# work the agent started on this computer RIGHT AWAY: long run_cmd steps keep
+# the Arena runner inside one tool call for minutes, and the runner only reads
+# the stop marker between steps - so the step itself has to die first.
+import contextvars
+
+_SHELL_TAG = contextvars.ContextVar("arena_shell_tag", default="")
+_ACTIVE_PROCS: Dict[str, List[Any]] = {}
+_ACTIVE_PROCS_LOCK = threading.Lock()
+
+
+def set_shell_tag(tag: str):
+    """Bind the current thread's future shell processes to one stop scope."""
+    return _SHELL_TAG.set(tag)
+
+
+def register_shell_proc(proc, tag: str = None) -> None:
+    scope = tag if tag is not None else _SHELL_TAG.get()
+    if not scope:
+        return
+    with _ACTIVE_PROCS_LOCK:
+        _ACTIVE_PROCS.setdefault(scope, []).append(proc)
+
+
+def unregister_shell_proc(proc) -> None:
+    with _ACTIVE_PROCS_LOCK:
+        for procs in _ACTIVE_PROCS.values():
+            if proc in procs:
+                procs.remove(proc)
+
+
+def kill_shell_procs(tag: str) -> int:
+    """Kill every still-running shell process of one stop scope."""
+    with _ACTIVE_PROCS_LOCK:
+        procs = list(_ACTIVE_PROCS.pop(tag, []))
+    killed = 0
+    for proc in procs:
+        try:
+            if not os_name_is_windows():
+                import os
+                import signal
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            else:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                               capture_output=True, timeout=10)
+            killed += 1
+        except Exception:
+            try:
+                proc.kill()
+                killed += 1
+            except Exception:
+                pass
+    return killed
+
+
 def run_shell_command(cmd: str, cwd) -> str:
     """Run one shell command under a single total time limit.
 
@@ -548,6 +603,7 @@ def run_shell_command(cmd: str, cwd) -> str:
                             text=True, encoding="utf-8", errors="replace",
                             start_new_session=not os_name_is_windows(),
                             **_no_window_kwargs())
+    register_shell_proc(proc)
     out_chunks: List[str] = []
     err_chunks: List[str] = []
 
@@ -592,6 +648,7 @@ def run_shell_command(cmd: str, cwd) -> str:
         pass
     for t in threads:
         t.join(timeout=2)
+    unregister_shell_proc(proc)
     stdout = "".join(out_chunks).strip()
     stderr = "".join(err_chunks).strip()
     if killed:

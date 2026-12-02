@@ -4078,6 +4078,53 @@ def test_gateway_silent_death_recreated_before_injection(web, monkeypatch):
     assert calls == ["probe"]  # healthy tunnel: no needless restart
 
 
+def test_shell_proc_registry_kills_by_tag():
+    """v6.12.11: shell processes registered under a stop scope die on kill."""
+    import subprocess as _sp
+    import sys as _sys
+    import time as _t
+    from arena import agent as agent_mod
+    proc = _sp.Popen([_sys.executable, "-c", "import time; time.sleep(30)"],
+                     start_new_session=True)
+    agent_mod.register_shell_proc(proc, "chat-x")
+    try:
+        assert agent_mod.kill_shell_procs("chat-x") == 1
+        for _ in range(50):
+            if proc.poll() is not None:
+                break
+            _t.sleep(0.1)
+        assert proc.poll() is not None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert agent_mod.kill_shell_procs("chat-x") == 0
+
+
+def test_native_hard_stop_sends_marker_and_kills_shell(web, monkeypatch):
+    """Stop hands the stop marker over with fresh coordinates, kills the
+    chat's running shell processes and repeats the marker (v6.12.11)."""
+    appmod = web[0]
+    chat = "01a2167b-0077-711b-9dbb-6d55e1bdc80e"
+    monkeypatch.setattr(appmod, "_load_chat", lambda cid: {
+        "native": {"session_id": "s-stop",
+                   "trigger_address": "https://arena.ai/agent?c=s-stop"}})
+    monkeypatch.setattr(appmod, "_native_coords",
+                        lambda sid: ("https://arena.ai/agent?c=s-stop", None, None))
+    appends = []
+    monkeypatch.setattr(appmod, "_native_append",
+                        lambda client, addr, pat, payload, part_id=None:
+                        (appends.append(payload), (None, 200))[1])
+    killed = []
+    monkeypatch.setattr(appmod.agent, "kill_shell_procs",
+                        lambda tag: (killed.append(tag), 1)[1])
+    monkeypatch.setattr(appmod, "_GATEWAY_CHAT", {"k": chat})
+    thread = appmod._native_hard_stop(chat, repeat_delay=0.05)
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+    assert len(appends) == 2 and all(a == {"kind": "stop"} for a in appends)
+    assert killed == ["gateway", chat]
+
+
 def test_midturn_gateway_failure_recreates_gateway(web, monkeypatch):
     """A tool call aimed at the gateway tunnel that comes back failed
     recreates the gateway once, mid-turn (v6.12.10)."""

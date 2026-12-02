@@ -713,6 +713,14 @@ class GatewayManager:
             event.set()
 
     def _worker_loop(self, generation: int) -> None:
+        # v6.12.11: every tool this worker runs belongs to the gateway stop
+        # scope, so a chat Stop can kill a long run_cmd while it is still
+        # inside one step (the Arena runner reads stop markers between steps).
+        try:
+            from arena import agent as _agent_mod
+            _agent_mod.set_shell_tag("gateway")
+        except Exception:
+            pass
         while self._running and generation == self._generation:
             with self._job_cv:
                 while self._running and generation == self._generation and not self._job_queue:

@@ -1,3 +1,10 @@
+## Arena Desktop v6.12.11
+
+### Fixed in 6.12.11 (Stop actually stops; mid-turn sign-in loss no longer desyncs)
+
+- **Stop now reaches a runner that is inside a long tool step.** The Arena runner reads stop markers only BETWEEN steps, so a nine-minute bash command used to swallow Stop entirely. On Stop the app now: sends the stop marker immediately with fresh session coordinates, kills every shell process this chat started on this computer (gateway `run_cmd` steps and background commands), and repeats the marker once - the step ends at once and the runner winds down.
+- **Mid-turn sign-in loss heals instead of desyncing:** when the event stream answers 401/403 because the session cookie expired mid-turn, the client re-syncs its cookies from the live arena.ai window once and resumes the stream, instead of burning the retry budget and dropping the turn while the agent keeps working on Arena.
+
 ## Arena Desktop v6.12.10
 
 ### Fixed in 6.12.10 (the gateway no longer gets forgotten or dies silently)

@@ -107,7 +107,11 @@ def build_checks(modules, entries):
     na = modules.get("arena.native_agent", b"")
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.12.10", b"6.12.10" in app))
+    checks.append(("app: APP_VERSION 6.12.11", b"6.12.11" in app))
+    checks.append(("6.12.11: hard stop kills local shell + repeats marker; mid-turn cookie resync",
+                   b"native stop: append HTTP" in app
+                   and b"cookies re-synced after HTTP" in app
+                   and b"kill_shell_procs" in app))
     checks.append(("6.12.10: gateway block per turn, silent-death probe, mid-turn recreate",
                    b"per-turn session block handed" in app
                    and b"probe_public" in app and b"_gateway_recreate_async" in app

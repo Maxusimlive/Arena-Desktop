@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.10"
+APP_VERSION = "6.12.11"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -6835,6 +6835,7 @@ def _bg_run(chat_id: str, cmd: str, cwd) -> str:
     fh = open(log_path, "w", encoding="utf-8", errors="replace")
     proc = subprocess.Popen(cmd, shell=True, cwd=str(cwd), stdout=fh,
                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    agent.register_shell_proc(proc, str(chat_id))
     started = time.time()
     with _BG_LOCK:
         _BG_PROCS[proc.pid] = {"chat_id": chat_id, "cmd": cmd, "log": str(log_path)}
@@ -6842,6 +6843,7 @@ def _bg_run(chat_id: str, cmd: str, cwd) -> str:
 
     def _watch():
         code = proc.wait()
+        agent.unregister_shell_proc(proc)
         try:
             fh.close()
         except Exception:
@@ -7204,6 +7206,7 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
         coords_refreshed = False
         probed_out = False
         session_restarted = False
+        cookies_resynced = False
         publish_native()
         return True
     while not turn_done and cycles < 24 and time.monotonic() < deadline:
@@ -7230,6 +7233,19 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
             resp.close()
             LOG.info("native stream: HTTP %s for %s (pat=%s) %s", status, url_head,
                      "yes" if pat else "no", body_head)
+            # v6.12.11: a mid-turn 401 is usually a cookie expiry, and the
+            # WebView window still holds a live session. Re-sync the client
+            # cookies once before burning the retry budget - otherwise the
+            # turn dies locally while the agent keeps working on Arena.
+            if status in (401, 403) and not cookies_resynced:
+                cookies_resynced = True
+                try:
+                    client.sync_cookies()
+                    LOG.info("native stream: cookies re-synced after HTTP %s", status)
+                    stream_failures = 0
+                    continue
+                except Exception:
+                    LOG.exception("native stream: cookie re-sync failed")
             # The chat snapshot is what the website itself resumes from: it
             # carries the current trigger address and public access token.
             refreshed = False
@@ -12088,6 +12104,57 @@ def api_engine_hide():
     return jsonify({"ok": True})
 
 
+def _native_hard_stop(chat_id: str, repeat_delay: float = 3.0) -> threading.Thread:
+    """v6.12.11: make Stop reach a runner that is inside a long tool step.
+
+    The stream loop alone is not enough: it hands the stop marker over at a
+    record boundary, and the Arena runner only reads appends BETWEEN steps -
+    a nine-minute bash command therefore swallowed the old Stop entirely.
+    Here, right at the moment the person presses Stop: the marker goes out
+    with fresh session coordinates, every shell process this chat started on
+    this computer (gateway run_cmd, background commands) is killed so the
+    current step ends at once, and the marker is repeated once more.
+    """
+    def _work():
+        try:
+            chat = _load_chat(chat_id) or {}
+            nat = chat.get("native") or {}
+            session_id = nat.get("session_id")
+            if session_id:
+                client = get_client()
+                addr, pat, _cerr = _native_coords(session_id)
+                addr = addr or nat.get("trigger_address") or session_id
+                for attempt in (1, 2):
+                    _resp, status = _native_append(client, addr, pat,
+                                                   native_agent.STOP_BODY)
+                    LOG.info("native stop: append HTTP %s for %s (attempt %s)",
+                             status, session_id, attempt)
+                    if status == 200:
+                        break
+                    time.sleep(1.5)
+            if str(chat_id) in [str(v) for v in _GATEWAY_CHAT.values()]:
+                killed = agent.kill_shell_procs("gateway")
+                if killed:
+                    LOG.info("native stop: killed %s running gateway shell "
+                             "process(es) for chat %s", killed, chat_id)
+            killed = agent.kill_shell_procs(str(chat_id))
+            if killed:
+                LOG.info("native stop: killed %s running background shell "
+                         "process(es) for chat %s", killed, chat_id)
+            if session_id and repeat_delay:
+                time.sleep(repeat_delay)
+                _resp, status = _native_append(client, addr, pat,
+                                               native_agent.STOP_BODY)
+                LOG.info("native stop: repeat append HTTP %s for %s",
+                         status, session_id)
+        except Exception:
+            LOG.exception("native stop: hard-stop failed")
+
+    thread = threading.Thread(target=_work, daemon=True)
+    thread.start()
+    return thread
+
+
 @app.route("/api/stop", methods=["POST"])
 def api_stop():
     data = request.get_json(silent=True) or {}
@@ -12096,6 +12163,7 @@ def api_stop():
         # Stop only this chat; other chats keep working.
         _chat_stop_event(str(chat_id)).set()
         cancelled = _NATIVE_SUBAGENTS.cancel_parent(str(chat_id))
+        _native_hard_stop(str(chat_id))
     else:
         _stop.set()
         cancelled = BROKER.cancel_all()

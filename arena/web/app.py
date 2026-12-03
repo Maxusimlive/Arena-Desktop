@@ -339,7 +339,12 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.19"
+APP_VERSION = "6.12.20"
+
+# How many Arena message ids a chat remembers for the stream replay guard.
+# It used to be 40, which a single backlog cycle (899 records in the field)
+# overran completely; the cap now only bounds the size of chat.json.
+_SEEN_MSG_IDS_CAP = 600
 
 # How often a continued session gets the FULL gateway manual instead of the
 # compact credential card (see the send path in /api/chats/<id>/messages).
@@ -389,19 +394,30 @@ def _transcript_shape(messages) -> str:
     """
     if not isinstance(messages, list):
         return "none"
-    parts = []
-    for item in messages[:40]:
+
+    def describe(item) -> str:
         if not isinstance(item, dict):
-            parts.append("?")
-            continue
+            return "?"
         tools = item.get("tools") if isinstance(item.get("tools"), list) else []
         media = sum(1 for tool in tools if isinstance(tool, dict)
                     and isinstance(tool.get("media_choice") or tool.get("mediaChoice"), dict))
         text = " ".join(str(item.get("text") or "").split())
-        parts.append(f"{str(item.get('role') or '?')[:4]}:text={len(text)}"
-                     + (f",b={len(str(item.get('text_b') or ''))}" if "text_b" in item else "")
-                     + (f",tools={len(tools)}" if tools else "")
-                     + (f",media={media}" if media else ""))
+        return (f"{str(item.get('role') or '?')[:4]}:text={len(text)}"
+                + (f",b={len(str(item.get('text_b') or ''))}" if "text_b" in item else "")
+                + (f",tools={len(tools)}" if tools else "")
+                + (f",media={media}" if media else "")
+                + (",id" if item.get("remote_id") else ""))
+
+    # v6.12.20: head AND tail. Printing only the first 40 entries hid exactly
+    # the part that mattered - a refreshed chat appends its duplicates at the
+    # end, so the field log showed the start of the pile and never its growth.
+    head, tail = 12, 12
+    if len(messages) <= head + tail:
+        parts = [describe(item) for item in messages]
+    else:
+        parts = [describe(item) for item in messages[:head]]
+        parts.append(f"…{len(messages) - head - tail} more…")
+        parts.extend(describe(item) for item in messages[-tail:])
     return f"{len(messages)} turns | " + "; ".join(parts)
 
 
@@ -2236,10 +2252,26 @@ def api_chat_refresh(chat_id):
             return jsonify({"ok": False, "error": "Arena did not return a readable Agent transcript.",
                             "code": "arena_refresh"}), 422
         remote_messages = history_sync.agentic_messages(session)
+        snapshot_ids = history_sync.agentic_message_ids(session)
+        # v6.12.20: the snapshot contract is reverse-engineered, so it is
+        # logged - structure only, never message text or credentials.  This is
+        # what confirms whether the page carries stable ids and whether older
+        # pages are reachable through `pagination`.
+        container = history_sync._agentic_container(session)
+        raw_messages = container.get("messages") if isinstance(container.get("messages"), list) else []
+        first_keys = sorted(raw_messages[0].keys())[:14] if raw_messages and isinstance(raw_messages[0], dict) else None
+        pagination = container.get("pagination")
+        LOG.info("snapshot diag: chat=%s raw=%s out=%s ids=%s keys=%s pagination_keys=%s first_msg_keys=%s",
+                 chat_id[:8], len(raw_messages), len(remote_messages), len(snapshot_ids),
+                 sorted(container.keys())[:14],
+                 sorted(pagination.keys())[:8] if isinstance(pagination, dict) else pagination,
+                 first_keys)
         if local_messages and not remote_messages:
             return jsonify({"ok": False, "error": "Arena did not return a readable Agent transcript.",
                             "code": "arena_refresh"}), 422
-        merged, added = history_sync.merge_messages(local_messages, remote_messages)
+        merge_notes: list = []
+        merged, added = history_sync.merge_messages(local_messages, remote_messages,
+                                                    notes=merge_notes)
         title = history_sync.agentic_title(session) or data.get("title") or "Arena Agent"
         cursor = history_sync.agentic_last_event_id(session)
         # The snapshot cursor may lag the locally consumed one by a few
@@ -2254,6 +2286,16 @@ def api_chat_refresh(chat_id):
             "last_event_id": cursor,
             "needs_drain": False if cursor else bool(native.get("needs_drain")),
         })
+        if snapshot_ids:
+            # v6.12.20: the replay guard used to keep only the last 40 message
+            # ids, while a turn that opens behind the session head replays
+            # hundreds of records (desktop-28.log:1486 - records=899).  Every
+            # id the snapshot lists is known content: seed the whole set.
+            known = [str(i) for i in (native.get("seen_msg_ids") or []) if i]
+            for message_id in snapshot_ids:
+                if message_id not in known:
+                    known.append(message_id)
+            native_out["seen_msg_ids"] = known[-_SEEN_MSG_IDS_CAP:]
         _save_chat(chat_id, title=title, messages=merged, mode="agent", modality="text",
                    model_a=None, model_b=None, eval_id=str(remote_id),
                    source=data.get("source") or "arena", agent_backend="arena",
@@ -2275,7 +2317,9 @@ def api_chat_refresh(chat_id):
         if local_messages and not remote_messages:
             return jsonify({"ok": False, "error": "Arena did not return a readable transcript.",
                             "code": "arena_refresh"}), 422
-        merged, added = history_sync.merge_messages(local_messages, remote_messages)
+        merge_notes: list = []
+        merged, added = history_sync.merge_messages(local_messages, remote_messages,
+                                                    notes=merge_notes)
         title = converted.get("title") or data.get("title") or "Arena chat"
         _save_chat(chat_id, title=title, messages=merged,
                    mode=data.get("mode") or converted.get("mode") or "battle",
@@ -2289,6 +2333,7 @@ def api_chat_refresh(chat_id):
         _conversation_history = merged
         get_client().eval_id = str(remote_id)
     LOG.info("chat refresh: chat=%s kind=%s added=%s total=%s", chat_id[:8], kind, added, len(merged))
+    LOG.info("chat refresh: merge %s", "; ".join(merge_notes) or "-")
     LOG.info("chat refresh: local shape %s", _transcript_shape(local_messages))
     LOG.info("chat refresh: remote shape %s", _transcript_shape(remote_messages))
     LOG.info("chat refresh: merged shape %s", _transcript_shape(merged))
@@ -6232,7 +6277,7 @@ def _native_append(client, trigger_address, pat, payload, part_id=None):
     return (seq if isinstance(seq, int) else None), 200
 
 
-def _native_create_session(message, timezone, connectors, files=None):
+def _native_create_session(message, timezone, connectors, files=None, message_id=None):
     """Create the Arena agentic session with a direct API call (like Direct sends).
 
     Generator: may yield challenge events. Returns (bootstrap|None, error|None).
@@ -6270,7 +6315,7 @@ def _native_create_session(message, timezone, connectors, files=None):
         while True:
             body = native_agent.build_create_body(
                 message, timezone, connectors if with_connectors else None,
-                v2_token=v2_token, cx=cx_value, files=files)
+                v2_token=v2_token, cx=cx_value, files=files, message_id=message_id)
             v2_token = None
             if not ENGINE.wait_ready(30):
                 return None, "arena.ai window is still loading"
@@ -6922,7 +6967,8 @@ def _bg_run(chat_id: str, cmd: str, cwd) -> str:
             f"meanwhile instead of waiting.")
 
 
-def _native_agent_run(client, message: str, existing: dict, timezone, result=None, files=None):
+def _native_agent_run(client, message: str, existing: dict, timezone, result=None, files=None,
+                      user_message_id=None):
     """Run one native Arena Agent turn. Yields SSE events; returns a result dict.
 
     The PAT lives only in memory; the persisted state is
@@ -6947,6 +6993,12 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
     # Frozen copy: only EARLIER turns' message ids may trigger the replay
     # skip; the current turn's own ids keep streaming in freely.
     prev_seen = set(seen_ids)
+    if user_message_id:
+        # v6.12.20: our own user message is known content - the desktop wrote
+        # it into the transcript before sending.  Its records must not be
+        # rendered into the answer either.
+        prev_seen.add(str(user_message_id))
+    assistant_message_ids: list = []
     connectors = _native_connected_slugs()
     pat = None
 
@@ -6961,8 +7013,14 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                 # Workspace Sync file-bridge state survives across turns.
                 "file_sync_ok": nat.get("file_sync_ok"),
                 "synced_files": nat.get("synced_files") or {},
-                "seen_msg_ids": seen_ids[-40:],
+                "seen_msg_ids": seen_ids[-_SEEN_MSG_IDS_CAP:],
             }
+        # v6.12.20: the ids of the assistant records Arena created for THIS
+        # turn, so the caller can store them on the saved reply.  Identity by
+        # Arena's own id is what makes the next refresh exact instead of a
+        # text comparison between two transcripts that never look alike.
+        if assistant_message_ids:
+            result["assistant_message_ids"] = list(assistant_message_ids)
 
     def fail(message_text, code="native_agent", retry=True):
         result["error"] = message_text
@@ -6975,7 +7033,8 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
             yield fail("Native Arena Agent works in the desktop app: "
                        "creating a session needs the arena.ai window.", code="engine_required", retry=False)
             return result
-        boot, error = yield from _native_create_session(message, timezone, connectors, files=files)
+        boot, error = yield from _native_create_session(message, timezone, connectors,
+                                                        files=files, message_id=user_message_id)
         if error:
             yield fail(error)
             return result
@@ -7052,7 +7111,8 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
             publish_native()
             LOG.info("native resume: drained imported session to cursor %s", last_event_id)
         payload = native_agent.build_append_body(message, trigger_address, timezone,
-                                                 connectors, cx=pre.get("cx"), files=files)
+                                                 connectors, cx=pre.get("cx"), files=files,
+                                                 message_id=user_message_id)
         _log_file_parts(payload, "first")
         part_id = native_agent.new_uuid()
         _, status = _native_append(client, trigger_address, pat, payload, part_id=part_id)
@@ -7259,6 +7319,11 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
         cookies_resynced = False
         publish_native()
         return True
+    # v6.12.20: without this line a first cycle of 899 records is ambiguous -
+    # a long answer and a cursor that opened behind the session head look the
+    # same in the log. Now the cursor the turn subscribed from is on record.
+    LOG.info("native stream: opening at before_turn_cursor=%s (session=%s, seen_ids=%s)",
+             last_event_id, str(session_id or trigger_address)[:12], len(seen_ids))
     while not turn_done and cycles < 24 and time.monotonic() < deadline:
         cycles += 1
         if _stopped():
@@ -7371,13 +7436,16 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                     if message_id not in seen_set:
                         seen_set.add(message_id)
                         seen_ids.append(message_id)
-                        if len(seen_ids) > 40:
-                            del seen_ids[:len(seen_ids) - 40]
+                        if len(seen_ids) > _SEEN_MSG_IDS_CAP:
+                            del seen_ids[:len(seen_ids) - _SEEN_MSG_IDS_CAP]
                 if isinstance(chunk, dict) and chunk.get("type") == "start":
                     # A new assistant UIMessage must not inherit the previous
                     # message's request node if this one has not named its own.
                     current_message_id = message_id
                     current_node_id = node_id
+                    if message_id and message_id not in prev_seen \
+                            and message_id not in assistant_message_ids:
+                        assistant_message_ids.append(message_id)
                 elif message_id:
                     current_message_id = message_id
                 if node_id:
@@ -7444,9 +7512,13 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                                     native_agent.RECAPTCHA_V3_ACTION) or {}
                             except Exception:
                                 LOG.exception("native auto-retry preflight failed")
+                        # Same logical turn as the first attempt: keep the id
+                        # that was pre-assigned, so the local copy and Arena's
+                        # record of this turn stay one message either way.
                         payload2 = native_agent.build_append_body(
                             message, trigger_address, timezone, connectors,
-                            cx=pre2.get("cx"), files=retry_files)
+                            cx=pre2.get("cx"), files=retry_files,
+                            message_id=user_message_id)
                         _log_file_parts(payload2, "auto-retry")
                         _, st2 = _native_append(client, trigger_address, pat, payload2,
                                                 part_id=native_agent.new_uuid())
@@ -11465,7 +11537,16 @@ def _api_chat_impl():
         tz = data.get("timezone") if isinstance(data.get("timezone"), str) else None
         title = existing.get("title") or message[:50]
         nat_history = _native_retry_dedup(list(existing.get("messages") or []), message)
-        user_entry = {"role": "user", "text": message}
+        # v6.12.20: the outgoing user message gets its Arena id up front and
+        # the same id travels on the wire (message.id in the create/append
+        # body).  Storing it on the local turn is what lets the next refresh
+        # recognise this turn by identity instead of by comparing text - the
+        # text never matches, because the wire copy carries the injected
+        # protocol preamble and the local copy deliberately does not.
+        native_user_message_id = native_agent.new_uuid()
+        user_entry = {"role": "user", "text": message,
+                      "remote_id": native_user_message_id,
+                      "remote_ids": [native_user_message_id]}
         if turn_attachments:
             user_entry["attachments"] = turn_attachments
         nat_history.append(user_entry)
@@ -11577,7 +11658,8 @@ def _api_chat_impl():
                 _native_live_register(chat_id, existing.get("native"))
             try:
                 run = _native_agent_run(client, native_message, existing, tz, result=out,
-                                        files=turn_attachments or None)
+                                        files=turn_attachments or None,
+                                        user_message_id=native_user_message_id)
                 returned = None
                 while True:
                     try:
@@ -11616,6 +11698,13 @@ def _api_chat_impl():
                         reply["reasoning"] = out["reasoning"]
                     if out.get("tools"):
                         reply["tools"] = out["tools"]
+                    # v6.12.20: Arena's own ids for the records of this reply.
+                    # The next refresh matches this turn by id instead of
+                    # guessing from its text.
+                    turn_ids = out.get("assistant_message_ids") or []
+                    if turn_ids:
+                        reply["remote_id"] = str(turn_ids[0])
+                        reply["remote_ids"] = [str(i) for i in turn_ids]
                     if out.get("error") and not out.get("text"):
                         reply["error"] = out["error"]
                     nat_history.append(reply)

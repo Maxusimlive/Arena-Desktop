@@ -785,3 +785,103 @@ def test_refresh_merge_keeps_genuine_repeated_messages():
     assert [m["text"] for m in merged if m["role"] == "user"] == \
         ["продолжай", "продолжай", "продолжай", "готово?"]
     assert added == 2 and len(merged) == 8
+
+
+def test_refresh_merge_takes_the_page_when_nothing_is_stored_locally():
+    """An Arena-side chat opened for the first time has no local transcript:
+    the page IS the transcript, it must not be dropped by the merge."""
+    from arena import history_sync
+
+    page = [{"role": "user", "text": _PREAMBLE + "привет", "remote_id": "u-1"},
+            {"role": "assistant", "text": "здравствуй", "text_b": "", "remote_id": "a-1"}]
+    merged, added = history_sync.merge_messages([], page)
+    assert [m["text"] for m in merged] == ["привет", "здравствуй"]
+    assert added == len(page)
+    assert merged[0]["remote_id"] == "u-1" and merged[1]["remote_id"] == "a-1"
+
+
+def test_refresh_merge_drops_a_stale_copy_that_sits_before_the_window():
+    """The pile a doubled chat leaves behind can hold an older copy of a page
+    turn IN FRONT of the matched one. Keeping it would fold the page turn into
+    the stale copy and break Arena's order, so the stale copy goes."""
+    from arena import history_sync
+
+    stale = [{"role": "user", "text": _PREAMBLE + "старый вопрос"},
+             {"role": "assistant", "text": "старый ответ", "text_b": ""}]
+    live = [{"role": "user", "text": "старый вопрос", "tools": [{"tool": "ls"}]},
+            {"role": "assistant", "text": "старый ответ", "text_b": ""}]
+    newer = [{"role": "user", "text": "новый вопрос"},
+             {"role": "assistant", "text": "новый ответ", "text_b": ""}]
+    page = [{"role": "user", "text": "старый вопрос", "remote_id": "u-1"},
+            {"role": "assistant", "text": "старый ответ", "text_b": "", "remote_id": "a-1"},
+            {"role": "user", "text": "новый вопрос", "remote_id": "u-2"},
+            {"role": "assistant", "text": "новый ответ", "text_b": "", "remote_id": "a-2"}]
+
+    merged, added = history_sync.merge_messages(stale + live + newer, page)
+    assert added == 0
+    assert [m["text"] for m in merged] == ["старый вопрос", "старый ответ",
+                                           "новый вопрос", "новый ответ"]
+    assert merged[0]["tools"] == [{"tool": "ls"}]          # local detail survived
+    assert all(not str(m.get("text", "")).startswith("[Arena Desktop") for m in merged)
+
+    again, added_again = history_sync.merge_messages(merged, page)
+    assert added_again == 0 and again == merged             # a fixed point
+
+
+def test_refresh_merge_absorbs_a_page_that_starts_mid_turn():
+    """Arena's page is the LAST N messages, so it can begin with the tail of a
+    turn whose question sits on the previous page: an assistant record with no
+    user in front of it. That fragment belongs to a local turn that has the
+    question, and re-appending it on every refresh is how a chat grows by one
+    message per refresh (field log desktop-28, chat 147b0782)."""
+    from arena import history_sync
+
+    local = [{"role": "user", "text": "старый вопрос"},
+             {"role": "assistant", "text": "начало ответа", "text_b": ""},
+             {"role": "user", "text": "собери отчёт"},
+             {"role": "assistant", "text": "делаю", "text_b": "",
+              "tools": [{"tool": "run_cmd", "tool_call_id": "c1"}]}]
+    page = [{"role": "assistant", "text": "", "text_b": "",
+             "tools": [{"tool": "write_file", "tool_call_id": "c2"}]},
+            {"role": "user", "text": "собери отчёт"},
+            {"role": "assistant", "text": "делаю", "text_b": "",
+             "tools": [{"tool": "run_cmd", "tool_call_id": "c1"}]}]
+
+    merged, added = history_sync.merge_messages(local, page)
+    assert added == 1                                  # only the new tool record
+    # The fragment is grafted onto the turn that precedes the one the next page
+    # turn matched, and that turn keeps its own order.
+    assert [m["role"] for m in merged] == ["user", "assistant", "assistant", "user", "assistant"]
+    assert [m["text"] for m in merged] == ["старый вопрос", "начало ответа", "",
+                                           "собери отчёт", "делаю"]
+    assert merged[2]["tools"] == [{"tool": "write_file", "tool_call_id": "c2"}]
+    assert merged[4]["tools"] == [{"tool": "run_cmd", "tool_call_id": "c1"}]
+
+    again, added_again = history_sync.merge_messages(merged, page)
+    assert added_again == 0                            # the fragment is recognised now
+    assert [m["text"] for m in again] == [m["text"] for m in merged]
+    assert len(again) == len(merged)
+
+    third, added_third = history_sync.merge_messages(again, page)
+    assert added_third == 0 and len(third) == len(merged)
+
+
+def test_refresh_merge_notes_report_counts_not_message_text():
+    """The merge notes go into the log, so they carry the shape of the decision
+    (how many turns matched, by id or by content, how many copies were dropped)
+    and never a message's text."""
+    from arena import history_sync
+
+    local = [{"role": "user", "text": "секретный вопрос", "remote_id": "u-1"},
+             {"role": "assistant", "text": "секретный ответ", "text_b": "", "remote_id": "a-1"}]
+    page = [{"role": "user", "text": "секретный вопрос", "remote_id": "u-1"},
+            {"role": "assistant", "text": "секретный ответ", "text_b": "", "remote_id": "a-1"},
+            {"role": "user", "text": "новый вопрос", "remote_id": "u-2"},
+            {"role": "assistant", "text": "новый ответ", "text_b": "", "remote_id": "a-2"}]
+    notes: list = []
+    merged, added = history_sync.merge_messages(local, page, notes=notes)
+    assert added == 2 and len(merged) == 4
+    text = "; ".join(notes)
+    assert "matched" in text and "by Arena id" in text
+    for secret in ("секретный вопрос", "секретный ответ", "новый вопрос"):
+        assert secret not in text

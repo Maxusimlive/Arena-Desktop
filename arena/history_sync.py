@@ -442,6 +442,37 @@ def agentic_media_tools(session: Any) -> List[Dict[str, Any]]:
     return tools
 
 
+def _raw_message_id(raw: Any) -> str:
+    """Arena's own id for one snapshot record ('' when the payload has none)."""
+    if not isinstance(raw, dict):
+        return ""
+    for key in ("id", "messageId", "message_id"):
+        value = raw.get(key)
+        if value not in (None, ""):
+            return str(value)
+    return ""
+
+
+def agentic_message_ids(session: Any) -> List[str]:
+    """Every message id the snapshot carries, in transcript order.
+
+    The replay guard needs the whole set, not a 40-id tail: a turn that opens
+    with the cursor behind the session head replays hundreds of records
+    (desktop-28.log:1486 - ``records=899``), and every one of them belongs to a
+    message the snapshot already lists.
+    """
+    container = _agentic_container(session)
+    raw_messages = container.get("messages")
+    if not isinstance(raw_messages, list):
+        return []
+    ids = []
+    for raw in raw_messages:
+        message_id = _raw_message_id(raw)
+        if message_id and message_id not in ids:
+            ids.append(message_id)
+    return ids
+
+
 def agentic_messages(session: Any) -> List[Dict[str, Any]]:
     """Best-effort local messages for one cloud Arena Agent (agentic) session.
 
@@ -449,6 +480,13 @@ def agentic_messages(session: Any) -> List[Dict[str, Any]]:
     ``parts`` (typed part dicts) or ``content``. Anything unrecognised is
     skipped — importing the session coordinates matters more than a perfect
     transcript: continuation must work even if the payload shape drifts.
+
+    Every imported turn keeps Arena's own identity (``remote_id``, plus
+    ``remote_ids`` for an assistant turn that absorbed tool-result records, and
+    ``created_at``).  Refresh used to throw these away and compare turns by
+    text instead, which is how one chat grew 15 → 57 turns across four
+    releases: the same turn looked different on the two sides and was appended
+    again as new.
     """
     container = _agentic_container(session)
     raw_messages = container.get("messages")
@@ -497,6 +535,8 @@ def agentic_messages(session: Any) -> List[Dict[str, Any]]:
             text = _content_text(raw.get("content"))
         text = (text or "").strip()
         tools = _tools_from_parts(parts, known_inputs)
+        raw_id = _raw_message_id(raw)
+        created_at = str(raw.get("createdAt") or raw.get("created_at") or "")
         if role == "user":
             if tools:
                 # Tool results belong to the assistant turn that called them,
@@ -505,10 +545,22 @@ def agentic_messages(session: Any) -> List[Dict[str, Any]]:
                     messages.append({"role": "assistant", "text": "", "text_b": "",
                                      "names": {"a": "Agent", "b": None}, "tools": []})
                 merge_tools(messages[-1].setdefault("tools", []), tools)
+                if raw_id:
+                    # The absorbed record's id belongs to the same visible turn.
+                    folded = messages[-1].setdefault("remote_ids", [])
+                    if raw_id not in folded:
+                        folded.append(raw_id)
+                    messages[-1].setdefault("remote_id", raw_id)
             if text:
                 # Arena stored what we sent: the protocol preamble plus the
                 # user's own words. Only the words belong in the transcript.
-                messages.append({"role": "user", "text": strip_injected_preamble(text)})
+                entry: Dict[str, Any] = {"role": "user", "text": strip_injected_preamble(text)}
+                if raw_id:
+                    entry["remote_id"] = raw_id
+                    entry["remote_ids"] = [raw_id]
+                if created_at:
+                    entry["created_at"] = created_at
+                messages.append(entry)
             continue
         if not text and not tools:
             continue
@@ -516,6 +568,11 @@ def agentic_messages(session: Any) -> List[Dict[str, Any]]:
                      "names": {"a": "Agent", "b": None}}
         if tools:
             assistant["tools"] = [dict(tool) for tool in tools]
+        if raw_id:
+            assistant["remote_id"] = raw_id
+            assistant["remote_ids"] = [raw_id]
+        if created_at:
+            assistant["created_at"] = created_at
         messages.append(assistant)
     return messages
 
@@ -670,6 +727,14 @@ def _merge_pair(local_message: Dict[str, Any], remote_message: Dict[str, Any]) -
             local_tools = item.get("tools")
             if isinstance(value, list) and value and not (isinstance(local_tools, list) and local_tools):
                 item["tools"] = value
+        elif key == "text" and isinstance(value, str) and isinstance(item.get("text"), str):
+            # The desktop saves a reply when the stream ends for it, which can
+            # be mid-answer; Arena's copy is the complete one.  Take the longer
+            # text only when it is a continuation of the local one, so a
+            # genuinely different local text is never overwritten.
+            local_text = item["text"]
+            if len(value) > len(local_text) and value.startswith(local_text[:60]):
+                item["text"] = value
         elif item.get(key) in (None, "", [], {}):
             item[key] = value
     return item
@@ -741,132 +806,405 @@ def _fingerprint_compatible(local_fp: str, remote_fp: str) -> bool:
     return not (local_settled or remote_settled)
 
 
-def _aligned_prefix(local_sigs: List[Tuple[str, ...]], remote_sigs: List[Tuple[str, ...]]) -> int:
-    """How many leading turns are certainly the same conversation."""
-    matched = 0
-    for local_sig, remote_sig in zip(local_sigs, remote_sigs):
-        if not _turns_compatible(local_sig, remote_sig):
-            break
-        matched += 1
-    return matched
+def _remote_ids(message: Dict[str, Any]) -> List[str]:
+    """Arena's own ids for one message (a turn may have absorbed several)."""
+    ids: List[str] = []
+    direct = str(message.get("remote_id") or "")
+    if direct:
+        ids.append(direct)
+    extra = message.get("remote_ids")
+    if isinstance(extra, list):
+        for value in extra:
+            if value and str(value) not in ids:
+                ids.append(str(value))
+    return ids
 
 
-def _aligned_window(local_sigs: List[Tuple[str, ...]],
-                    remote_sigs: List[Tuple[str, ...]]) -> Tuple[int, int]:
-    """Where the remote transcript sits inside the local one: ``(offset, run)``.
+def _segment_turns(messages: List[Dict[str, Any]]) -> List[Tuple[int, int]]:
+    """Split a transcript into ``(start, end)`` turns: a user message plus the
+    assistant records that answer it.
 
-    Arena's session snapshot is a sliding window over the LAST turns of a
-    conversation, so for any chat longer than that window the remote turn 0 is
-    not the local turn 0.  Aligning only at offset 0 (what refresh used to do)
-    therefore failed on every long chat, and the whole window was appended as
-    "new" turns - the transcript doubled and kept growing on each refresh.
-    The longest run of compatible turns wins; a full-window match is final.
+    The snapshot and the local store do not agree on how many records one
+    visible turn takes (Arena folds a tool result into a separate ``user``
+    record, the desktop folds it into the assistant card), so comparing single
+    messages positionally is what produced the doubled transcripts.  A turn is
+    the unit both sides do agree on.
     """
-    if not remote_sigs:
-        return 0, 0
-    best_offset, best_run = 0, 0
-    for offset in range(len(local_sigs)):
-        run = 0
-        while (offset + run < len(local_sigs) and run < len(remote_sigs)
-               and _turns_compatible(local_sigs[offset + run], remote_sigs[run])):
-            run += 1
-        if run > best_run:
-            best_offset, best_run = offset, run
-            if run == len(remote_sigs):
-                break
-    return best_offset, best_run
-
-
-def _collapse_preamble_duplicates(messages: List[Dict[str, Any]],
-                                 sigs: List[Tuple[str, ...]]) -> Tuple[List[Dict[str, Any]], int]:
-    """Undo the doubling older refreshes baked into a transcript.
-
-    A corrupted chat holds the same turn twice: the desktop copy with the
-    clean user text, and the appended Arena copy whose user text still carries
-    the injected preamble.  Both now normalise to one signature, so a later
-    turn whose signature equals an earlier one - but whose RAW user text
-    differs, i.e. exactly the preamble variant - is the duplicate.  Requiring
-    the raw texts to differ is what keeps genuine repeats safe: a user who
-    sends "continue" three times has three identical raw turns and they are
-    never collapsed.  The answer that follows must match too, and the surviving
-    pair absorbs the duplicate's desktop-only details.
-    """
-    drop: set = set()
+    turns: List[Tuple[int, int]] = []
+    start = 0
     for index in range(1, len(messages)):
-        if index in drop:
-            continue
-        item = messages[index]
-        if str(item.get("role") or "") != "user":
-            continue
-        for earlier in range(index):
-            if earlier in drop or sigs[earlier] != sigs[index]:
-                continue
-            if str(messages[earlier].get("text") or "") == str(item.get("text") or ""):
-                continue  # identical raw text: a real repeated message
-            follow_local = messages[index + 1] if index + 1 < len(messages) else None
-            follow_earlier = messages[earlier + 1] if earlier + 1 < len(messages) else None
-            if follow_local is not None and follow_earlier is not None:
-                if not _turns_compatible(_message_signature(follow_earlier),
-                                        _message_signature(follow_local)):
-                    continue
-            drop.add(index)
-            messages[earlier] = _merge_pair(messages[earlier], item)
-            if follow_local is not None and follow_earlier is not None and earlier + 1 < len(messages):
-                messages[earlier + 1] = _merge_pair(follow_earlier, follow_local)
-                drop.add(index + 1)
-            break
-    if not drop:
-        return messages, 0
-    return [item for position, item in enumerate(messages) if position not in drop], len(drop)
+        if str(messages[index].get("role") or "") == "user":
+            if index > start:
+                turns.append((start, index))
+            start = index
+    if len(messages) > start:
+        turns.append((start, len(messages)))
+    return turns
 
 
-def merge_messages(local_messages: Any, remote_messages: Any) -> Tuple[List[Dict[str, Any]], int]:
-    """Merge a fresh Arena transcript into an existing local one.
+def _first_of_role(turn: List[Dict[str, Any]], role: str) -> Optional[Dict[str, Any]]:
+    for message in turn:
+        if str(message.get("role") or "") == role:
+            return message
+    return None
 
-    The remote transcript is a window over the tail of the conversation, so it
-    is placed at its real offset inside the local one: shared turns keep their
-    local desktop-only details (tool calls, votes, saved media choices) and
-    gain missing remote metadata, and only the turns past the local end are
-    appended.  When nothing aligns at all, every local entry is kept and only
-    remote turns with an unseen signature are added.  Either way the result is
-    then cleaned: turns an earlier turn already represents (the doubling older
-    refreshes produced) are collapsed and user turns lose any injected
-    protocol preamble, which was never meant to be part of the transcript.
-    The return value is ``(merged, added)``.
+
+def _turn_compatible_legacy(local_turn: List[Dict[str, Any]],
+                            remote_turn: List[Dict[str, Any]]) -> bool:
+    """Could these two turns be the same turn, judging by content alone?
+
+    Used for chats saved before turns carried Arena's ids.  The question and
+    the first answer must both look like the same pair: requiring the answer
+    too is what keeps a genuine repeat ("continue" sent three times, answered
+    three different ways) from being mistaken for a duplicate.
     """
-    local = [dict(item) for item in local_messages if isinstance(item, dict)] if isinstance(local_messages, list) else []
-    remote = [dict(item) for item in remote_messages if isinstance(item, dict)] if isinstance(remote_messages, list) else []
-    added = 0
-    if not remote:
-        merged = local
-    else:
-        local_sigs = [_message_signature(item) for item in local]
-        remote_sigs = [_message_signature(item) for item in remote]
-        offset, run = _aligned_window(local_sigs, remote_sigs)
-        if run:
-            shared = [_merge_pair(local_item, remote_item)
-                      for local_item, remote_item in zip(local[offset:offset + run], remote[:run])]
-            merged = local[:offset] + shared + local[offset + run:]
-            for message in remote[run:]:
-                merged.append(message)
-                added += 1
-        else:
-            seen = Counter(local_sigs)
-            merged = local
-            for message, signature in zip(remote, remote_sigs):
-                if seen[signature] > 0:
-                    seen[signature] -= 1
+    local_user = _first_of_role(local_turn, "user")
+    remote_user = _first_of_role(remote_turn, "user")
+    if (local_user is None) != (remote_user is None):
+        return False
+    if local_user is not None and not _turns_compatible(
+            _message_signature(local_user), _message_signature(remote_user)):
+        return False
+    local_answer = _first_of_role(local_turn, "assistant")
+    remote_answer = _first_of_role(remote_turn, "assistant")
+    if local_answer is None or remote_answer is None:
+        return True
+    return _turns_compatible(_message_signature(local_answer),
+                             _message_signature(remote_answer))
+
+
+def _fragment_compatible(local_turn: List[Dict[str, Any]],
+                         remote_turn: List[Dict[str, Any]]) -> bool:
+    """Could a page that starts mid-turn be the tail of this local turn?
+
+    ``GET /api/chat/{id}`` returns the LAST page of the session, so its first
+    records can be the end of a turn whose question sits on the previous page:
+    an assistant record with no user in front of it.  The local transcript holds
+    the whole turn, so the fragment belongs to it when one of its answers looks
+    like the fragment's first answer.
+    """
+    remote_answer = _first_of_role(remote_turn, "assistant")
+    if remote_answer is None:
+        return False
+    remote_signature = _message_signature(remote_answer)
+    return any(_turns_compatible(_message_signature(message), remote_signature)
+               for message in local_turn
+               if str(message.get("role") or "") == "assistant")
+
+
+def _merge_fragment(local_turn: List[Dict[str, Any]],
+                    fragment: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Graft a mid-turn page fragment onto the local turn that owns it.
+
+    The local turn keeps its order - the fragment is only a part of it - while
+    the records the fragment carries stay authoritative for their own text and
+    ids, and any record the local turn does not have yet is appended to it.
+    """
+    out: List[Dict[str, Any]] = []
+    used: set = set()
+    for message in local_turn:
+        partner = None
+        for index, item in enumerate(fragment):
+            if index in used:
+                continue
+            ids = set(_remote_ids(item))
+            if (ids and ids.intersection(_remote_ids(message))) or \
+                    _turns_compatible(_message_signature(message), _message_signature(item)):
+                partner = index
+                break
+        if partner is None:
+            out.append(dict(message))
+            continue
+        used.add(partner)
+        out.append(_merge_pair(message, fragment[partner]))
+    for index, item in enumerate(fragment):
+        if index not in used:
+            out.append(dict(item))
+    return out
+
+
+def _turn_detail(turn: List[Dict[str, Any]]) -> int:
+    """How much desktop-only detail one copy of a turn carries."""
+    detail = 0
+    for message in turn:
+        tools = message.get("tools")
+        detail += len(tools) if isinstance(tools, list) else 0
+        detail += sum(1 for key in ("media_choice", "vote", "names", "reasoning", "text_b")
+                      if message.get(key))
+    return detail
+
+
+def _match_turns(local: List[Dict[str, Any]], remote: List[Dict[str, Any]],
+                 local_turns: List[Tuple[int, int]],
+                 remote_turns: List[Tuple[int, int]]) -> List[Optional[int]]:
+    """For every remote turn, the local turn that is the same turn (or None).
+
+    Identity first: Arena's own message ids, searched over the WHOLE local
+    transcript instead of a contiguous run - the local store of a long chat is
+    a pile that earlier refreshes scrambled, so a positional alignment breaks
+    at the first mismatch and the whole page used to be appended as new.
+    Content only as a fallback for turns saved without ids, and then it is
+    anchored to the previous match so the pairing stays order-preserving.
+    """
+    id_owner: Dict[str, int] = {}
+    for local_index, (start, end) in enumerate(local_turns):
+        for position in range(start, end):
+            for remote_id in _remote_ids(local[position]):
+                id_owner.setdefault(remote_id, local_index)
+
+    pairs: List[Optional[int]] = [None] * len(remote_turns)
+    claimed: set = set()
+    for remote_index, (start, end) in enumerate(remote_turns):
+        for position in range(start, end):
+            matched = None
+            for remote_id in _remote_ids(remote[position]):
+                candidate = id_owner.get(remote_id)
+                if candidate is not None and candidate not in claimed:
+                    matched = candidate
+                    break
+            if matched is not None:
+                pairs[remote_index] = matched
+                claimed.add(matched)
+                break
+
+    last = -1
+    for remote_index, (start, end) in enumerate(remote_turns):
+        if pairs[remote_index] is not None:
+            last = pairs[remote_index]
+            continue
+        best, best_key = None, None
+        for local_index, (local_start, local_end) in enumerate(local_turns):
+            if local_index in claimed:
+                continue
+            candidate = local[local_start:local_end]
+            if not _turn_compatible_legacy(candidate, remote[start:end]):
+                continue
+            cost = abs(local_index - (last + 1)) if last >= 0 else local_index
+            # Several local copies of one turn is what a doubled chat leaves
+            # behind: the copy the desktop recorded live carries the tool
+            # cards, media picks and votes, the copy an old refresh appended
+            # from the page carries none. The rich one wins, position breaks
+            # the tie.
+            key = (-_turn_detail(candidate), cost)
+            if best_key is None or key < best_key:
+                best, best_key = local_index, key
+        if best is not None:
+            pairs[remote_index] = best
+            claimed.add(best)
+            last = best
+
+    if pairs and pairs[0] is None:
+        first_start, first_end = remote_turns[0]
+        fragment = remote[first_start:first_end]
+        if _first_of_role(fragment, "user") is None:
+            # The page starts mid-turn. An answer with no text is a weak
+            # signature, so this turn is matched last and anchored to the local
+            # turn right before the one the next page turn matched.
+            anchor = pairs[1] - 1 if len(pairs) > 1 and pairs[1] is not None else None
+            candidates = [index for index, (start, end) in enumerate(local_turns)
+                          if index not in claimed
+                          and _fragment_compatible(local[start:end], fragment)]
+            best = None
+            if anchor is not None and anchor in candidates:
+                best = anchor
+            elif candidates:
+                best = min(candidates,
+                           key=lambda index: abs(index - anchor) if anchor is not None else index)
+            if best is not None:
+                pairs[0] = best
+                claimed.add(best)
+    return pairs
+
+
+def _merge_turn(local_turn: List[Dict[str, Any]],
+                remote_turn: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """One matched turn: Arena's order and text, the desktop's own details.
+
+    Tool cards, media picks, votes, model names and reasoning live only in the
+    local record, so the remote copy may never overwrite them - it fills gaps
+    and completes an answer the desktop saved mid-stream.
+    """
+    used: set = set()
+    out: List[Dict[str, Any]] = []
+    for remote_message in remote_turn:
+        remote_ids = set(_remote_ids(remote_message))
+        remote_sig = _message_signature(remote_message)
+        partner = None
+        for position, local_message in enumerate(local_turn):
+            if position in used:
+                continue
+            if remote_ids and remote_ids.intersection(_remote_ids(local_message)):
+                partner = position
+                break
+        if partner is None:
+            for position, local_message in enumerate(local_turn):
+                if position in used:
                     continue
-                merged.append(message)
-                seen[signature] += 1
-                added += 1
-    merged, _dropped = _collapse_preamble_duplicates(
-        merged, [_message_signature(item) for item in merged])
-    # Last line of defence for chats corrupted before this fix: no protocol
-    # preamble survives in a stored user turn, so the UI can never show it.
-    for item in merged:
+                if _turns_compatible(_message_signature(local_message), remote_sig):
+                    partner = position
+                    break
+        if partner is None:
+            out.append(dict(remote_message))
+            continue
+        used.add(partner)
+        out.append(_merge_pair(local_turn[partner], remote_message))
+    for position, local_message in enumerate(local_turn):
+        if position in used:
+            continue
+        signature = _message_signature(local_message)
+        twin = next((item for item in out
+                     if _turns_compatible(signature, _message_signature(item))), None)
+        if twin is not None:
+            # A second local copy of the same record: fold its details in
+            # instead of showing the user the same answer twice.
+            out[out.index(twin)] = _merge_pair(twin, local_message)
+            continue
+        out.append(dict(local_message))
+    return out
+
+
+def _normalize_transcript(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Stored user turns never keep the injected protocol preamble."""
+    for item in messages:
         if str(item.get("role") or "") == "user" and item.get("text"):
             cleaned = strip_injected_preamble(item["text"])
             if cleaned != item["text"]:
                 item["text"] = cleaned
-    return merged, added
+    return messages
+
+
+def _collapse_duplicate_turns(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Drop turns an earlier turn already represents, folding their details in.
+
+    A chat refreshed by older builds holds several copies of the same turn:
+    every refresh appended the page it failed to recognise.  Two turns are the
+    same turn when the question AND the first answer match - which is what
+    keeps a genuine repeat ("continue" three times, answered three different
+    ways) alive.  The earlier copy is canonical: it is the one the desktop
+    recorded live, with its tool cards, media picks and votes.
+    """
+    kept: List[List[Dict[str, Any]]] = []
+    for start, end in _segment_turns(messages):
+        turn = messages[start:end]
+        twin = next((index for index, candidate in enumerate(kept)
+                     if _turn_compatible_legacy(candidate, turn)), None)
+        if twin is None:
+            kept.append(turn)
+            continue
+        kept[twin] = _merge_turn(kept[twin], turn)
+    return [message for turn in kept for message in turn]
+
+
+def _note(notes: Optional[List[str]], text: str) -> None:
+    """Collect one merge diagnostic for the caller to log (structure only)."""
+    if notes is not None:
+        notes.append(text)
+
+
+def merge_messages(local_messages: Any, remote_messages: Any,
+                   notes: Optional[List[str]] = None) -> Tuple[List[Dict[str, Any]], int]:
+    """Rebuild the local transcript around Arena's authoritative page.
+
+    ``GET /api/chat/{id}`` returns the last page of the session, in the real
+    order.  The local transcript is the whole history plus, in a chat that was
+    refreshed by older builds, one appended copy of every earlier page - a pile
+    whose order no longer matches anything.  Refresh therefore no longer
+    appends what it failed to recognise: the turns the page covers are
+    REBUILT in Arena's order (matched by Arena's own message ids, or by
+    question+answer for chats saved without them), the desktop-only details of
+    the matched local copies are grafted onto them, duplicates of those turns
+    are dropped wherever they sit, and everything the page does not cover stays
+    in front of it untouched.
+
+    The operation is idempotent: after one pass the covered turns carry Arena's
+    ids, so refreshing the same page again matches every turn by id, adds
+    nothing and returns a byte-identical transcript.
+    The return value is ``(merged, added)`` where ``added`` counts the messages
+    of the page turns the local transcript really did not have.  Pass ``notes``
+    (a list) to collect one line per decision the merge took - ids matched,
+    content matched, stale copies dropped - so a field log shows WHY a refresh
+    changed the transcript.  The notes carry counts and kinds only, never text.
+    """
+    local = [dict(item) for item in local_messages if isinstance(item, dict)] if isinstance(local_messages, list) else []
+    remote = [dict(item) for item in remote_messages if isinstance(item, dict)] if isinstance(remote_messages, list) else []
+    if not remote:
+        _note(notes, "no readable page: local transcript kept")
+        return _normalize_transcript(local), 0
+
+    local_turns = _segment_turns(local)
+    remote_turns = _segment_turns(remote)
+
+    if not local:
+        # Nothing stored locally - an Arena-side chat opened for the first
+        # time. The page is the whole transcript, not something to reconcile.
+        _note(notes, f"empty local transcript: page taken as-is ({len(remote)} messages)")
+        return _normalize_transcript(remote), len(remote)
+
+    pairs = _match_turns(local, remote, local_turns, remote_turns)
+    claimed = sorted(index for index in pairs if index is not None)
+    def turn_ids(messages: List[Dict[str, Any]], span: Tuple[int, int]) -> set:
+        start, end = span
+        return {value for position in range(start, end) for value in _remote_ids(messages[position])}
+
+    by_id = sum(1 for remote_index, local_index in enumerate(pairs)
+                if local_index is not None
+                and turn_ids(remote, remote_turns[remote_index]) & turn_ids(local, local_turns[local_index]))
+    _note(notes, f"page {len(remote_turns)} turns matched {len(claimed)} local turns "
+                 f"({by_id} of them by Arena id)")
+
+    if not claimed:
+        # Nothing in common: an unrelated or unreadable page. Keep the local
+        # transcript as it is rather than guessing - appending a page that
+        # shares no turn with the transcript is how a chat doubles.
+        _note(notes, "page matched nothing: local transcript kept")
+        return _normalize_transcript(local), 0
+
+    def is_window_turn_duplicate(turn: List[Dict[str, Any]]) -> bool:
+        """An older copy of a turn the page carries.
+
+        Older refreshes appended every page they failed to recognise, so the
+        local transcript holds several copies of the same turn.  The page copy
+        is the authoritative one - an older copy must not survive in front of
+        it, or the final collapse would fold the page turn INTO the stale copy
+        and the transcript would keep Arena's order broken.
+        """
+        return any(_turn_compatible_legacy(turn, remote[start:end])
+                   or _fragment_compatible(turn, remote[start:end])
+                   for start, end in remote_turns)
+
+    prefix: List[Dict[str, Any]] = []
+    stale = 0
+    for local_index, (start, end) in enumerate(local_turns):
+        if local_index in claimed:
+            continue                      # consumed by the rebuilt window
+        turn = local[start:end]
+        if is_window_turn_duplicate(turn):
+            stale += 1
+            continue                      # a stale copy of a page turn
+        # The page is the tail of the session, so a turn the page does not
+        # carry is either older than it or local-only (a send whose reply never
+        # arrived).  Both belong in front of the page: the tail of the merged
+        # transcript must be Arena's page, in Arena's order.
+        prefix.extend(turn)
+
+    merged: List[Dict[str, Any]] = [dict(item) for item in prefix]
+    added = 0
+    for remote_index, (start, end) in enumerate(remote_turns):
+        local_index = pairs[remote_index]
+        if local_index is None:
+            merged.extend(dict(item) for item in remote[start:end])
+            added += end - start
+            continue
+        local_start, local_end = local_turns[local_index]
+        local_turn = local[local_start:local_end]
+        remote_turn = remote[start:end]
+        if _first_of_role(remote_turn, "user") is None and _first_of_role(local_turn, "user") is not None:
+            merged.extend(_merge_fragment(local_turn, remote_turn))
+        else:
+            merged.extend(_merge_turn(local_turn, remote_turn))
+
+    collapsed = _collapse_duplicate_turns(merged)
+    _note(notes, f"dropped {stale} stale page copies from the prefix, "
+                 f"folded {len(merged) - len(collapsed)} duplicate messages, "
+                 f"appended {added} new ones")
+    return _normalize_transcript(collapsed), added

@@ -107,14 +107,31 @@ def build_checks(modules, entries):
     na = modules.get("arena.native_agent", b"")
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.12.19", b"6.12.19" in app))
+    checks.append(("app: APP_VERSION 6.12.20", b"6.12.20" in app))
     gw = modules.get("arena.gateway", b"")
     hs = modules.get("arena.history_sync", b"")
-    checks.append(("6.12.19: transcript merge strips the injected preamble + aligns the tail window",
-                   b"strip_injected_preamble" in hs and b"_aligned_window" in hs
-                   and b"_collapse_preamble_duplicates" in hs
-                   and b"batch related (?:calls|steps) into one job" in hs
-                   and b"batch related (?:calls|steps) into one job" in app_js))
+    checks.append(("6.12.20: merge rebuilds the covered window in Arena order (no tail alignment)",
+                   b"_segment_turns" in hs and b"_match_turns" in hs and b"_merge_turn" in hs
+                   and b"_collapse_duplicate_turns" in hs and b"_turn_detail" in hs
+                   and b"_merge_fragment" in hs and b"_fragment_compatible" in hs
+                   and b"strip_injected_preamble" in hs
+                   and b"_aligned_window" not in hs
+                   and b"_collapse_preamble_duplicates" not in hs))
+    checks.append(("6.12.20: identity is Arena's own message id, text only as a fallback",
+                   b"_remote_ids" in hs and b"remote_id" in hs and b"agentic_message_ids" in hs
+                   and b"native_user_message_id" in app and b"assistant_message_ids" in app
+                   and b"message_ids_from_chunk" in na))
+    checks.append(("6.12.20: replay guard no longer capped at 40 ids + cursor logged per turn",
+                   b"_SEEN_MSG_IDS_CAP" in app and b"seen_msg_ids" in app
+                   and b"before_turn_cursor" in app and b"seen_ids=" in app))
+    checks.append(("6.12.20: snapshot and merge diagnostics, structure only",
+                   b"snapshot diag" in app and b"pagination_keys=" in app
+                   and b"chat refresh: merge" in app
+                   and b"cannot be diagnosed from a message" in app
+                   and " more\u2026".encode("utf-8") in app))
+    checks.append(("6.12.19: injected preamble never reaches the chat UI",
+                   b"batch related (?:calls|steps) into one job" in app_js
+                   and b"splitPreamble" in app_js))
     checks.append(("6.12.19: compact per-turn credential card, full manual only on change",
                    b"compact" in gw and b"ONLY live credentials" in gw
                    and b"_GATEWAY_MANUAL_EVERY" in app))

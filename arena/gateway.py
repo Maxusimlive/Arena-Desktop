@@ -213,7 +213,6 @@ class GatewayManager:
         # through and clears the backoff.
         self._provision_fails = 0
         self._backoff_until = 0.0  # monotonic
-        self._last_auto_heal = 0.0  # monotonic
         # The tunnel is considered live when cloudflared reports a
         # registered connection AND the local origin answers on loopback.
         # Verifying through the public URL from this same machine proved
@@ -614,25 +613,24 @@ class GatewayManager:
                     self._last_error = None
                     self._ready.set()
                     self._touch()
-                    url = self._url
+                    self._public_check = "loopback-verified (no public probe)"
                 self._info("gateway on (registered tunnel, local origin healthy)")
-                threading.Thread(target=self._public_probe_once,
-                                 args=(url, generation), daemon=True).start()
                 return
             time.sleep(0.5)
 
-    def _public_probe_once(self, url: str, generation: int) -> None:
-        try:
-            with urllib.request.urlopen(f"{url}/v1/health", timeout=8) as resp:
-                payload = json.loads(resp.read(4096))
-                ok = resp.status == 200 and payload.get("ok") is True \
-                    and payload.get("service") == "arena-desktop-gateway"
-            result = "ok" if ok else "unexpected response"
-        except Exception as e:
-            result = f"failed: {type(e).__name__}"
+    def local_alive(self) -> bool:
+        """v6.12.16: zero-public-network liveness. The per-turn silent-death
+        probe used to hit the published URL; a flaky resolver then declared
+        healthy tunnels dead and bought recreations - provisioning requests.
+        Loopback origin + tunnel process + expiry answer the same question
+        without touching Cloudflare at all."""
         with self._start_lock:
-            if generation == self._generation:
-                self._public_check = result
+            if self._state != "on" or self._expired():
+                return False
+            proc = self._tunnel
+        if proc is not None and proc.poll() is not None:
+            return False
+        return self._origin_ok()
 
     def probe_public(self, timeout: float = 6.0) -> bool:
         """One synchronous liveness check of the published url (v6.12.10).
@@ -672,6 +670,7 @@ class GatewayManager:
                         self._last_error = None
                         self._ready.set()
                         self._touch()
+                        self._public_check = "ok (start-time verification)"
                     return
             except Exception:
                 pass
@@ -679,6 +678,7 @@ class GatewayManager:
         with self._start_lock:
             if generation == self._generation and self._running and self._state == "starting":
                 if self._tunnel_registered:
+                    self._public_check = "skipped: registered, verified on loopback"
                     return  # registered tunnels are verified on the local path
                 # 60s of failed health checks on a tunnel that never came
                 # up is the same QUIC failure class, just slower: fall back
@@ -701,30 +701,17 @@ class GatewayManager:
             return "grace"
         return ""
 
-    def _self_heal(self, servers: List[str],
-                   preferred_protocol: Optional[str]) -> None:
-        # v6.12.15: one automatic heal per 10 minutes. A flaky resolver used
-        # to trip the probe repeatedly, and every heal was another tunnel
-        # creation - which is exactly what Cloudflare rate-limits.
-        with self._start_lock:
-            now = time.monotonic()
-            if now - self._last_auto_heal < 600:
-                self._info("gateway watch: self-heal skipped (less than 10 "
-                           "minutes since the last automatic restart)")
-                return
-            self._last_auto_heal = now
-        try:
-            self.stop("health probe failed twice in a row")
-            status = self.start(servers, wait_seconds=70,
-                                preferred_protocol=preferred_protocol)
-            self._info(f"gateway watch: self-heal finished with state="
-                       f"{status.get('state')} error={status.get('error')}")
-        except Exception:
-            self._info("gateway watch: self-heal failed unexpectedly")
-
     def _watchdog_loop(self, generation: int) -> None:
+        # v6.12.16, rewritten after the original ArenaAgentGateway
+        # supervisor: liveness is PROCESS-level and LOOPBACK-level only.
+        # The periodic public-url heartbeat is gone - every timer probe that
+        # hit a flaky edge counted as a death and bought a tunnel
+        # recreation, i.e. another provisioning request straight into
+        # Cloudflare's rate limit (the storm in the field logs). Public
+        # reachability is verified once at start (_probe_tunnel) and after
+        # that failure-driven: the agent's own failing call recreates the
+        # session, exactly the original "stop using a dead URL" contract.
         failures, last_probe = 0, 0.0
-        tunnel_failures, last_tunnel_probe = 0, 0.0
         while True:
             time.sleep(5)
             with self._start_lock:
@@ -744,37 +731,21 @@ class GatewayManager:
                 if self._state == "on" and time.time() - self._last_activity > self._idle_seconds:
                     self.stop("idle timeout")
                     return
-                active = self._state == "on"
-                # v6.12.12: the UI can read "on" while the published tunnel
-                # is silently dead. Heartbeat it every 30 s; the probe itself
-                # is network I/O and runs OUTSIDE the start lock below.
-                tunnel_due = (active and self._url
-                              and time.time() - last_tunnel_probe >= 30)
-                tunnel_url = self._url if tunnel_due else None
-                origin_due = active and time.monotonic() - last_probe >= 15
-            if tunnel_url:
-                last_tunnel_probe = time.time()
-                if self.probe_public(timeout=6):
-                    if tunnel_failures:
-                        self._info(f"gateway watch: health ok again after "
-                                   f"{tunnel_failures} failed probe(s)")
-                    tunnel_failures = 0
-                else:
-                    tunnel_failures += 1
-                    self._info(f"gateway watch: health probe FAILED "
-                               f"({tunnel_failures} in a row) url={tunnel_url}")
-                    if tunnel_failures >= 2:
-                        with self._start_lock:
-                            servers = list(self._servers)
-                            preferred = self._preferred_protocol
-                        threading.Thread(target=self._self_heal,
-                                         args=(servers, preferred),
-                                         daemon=True).start()
-                        return
-            # Watch the part this process controls. The public path is at
-            # the mercy of the local DNS resolver (see _verify_registered)
-            # and cloudflared's own exit — reported by its reader — covers
-            # tunnel death; a dead origin is the remaining real failure.
+                proc = self._tunnel
+                process_gone = (self._state == "on" and proc is not None
+                                and proc.poll() is not None)
+                origin_due = self._state == "on" and time.monotonic() - last_probe >= 15
+            if process_gone:
+                # The pipe reader normally reports the exit first; this is
+                # the net for a reader thread that died early.
+                with self._start_lock:
+                    if (generation == self._generation and self._running
+                            and self._tunnel is not None
+                            and self._tunnel.poll() is not None):
+                        self.stop("tunnel process is gone")
+                return
+            # The only timer check left is the loopback origin: no DNS, no
+            # Cloudflare, no rate limit - just this process's own server.
             if not origin_due:
                 continue
             last_probe = time.monotonic()

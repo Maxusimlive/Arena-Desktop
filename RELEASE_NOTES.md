@@ -1,3 +1,15 @@
+## Arena Desktop v6.12.16
+
+### Rewritten in 6.12.16 (gateway liveness after the original ArenaAgentGateway supervisor)
+
+The lifecycle logic was rewritten around the design the original personal-relay supervisor used: **verify once at start, then trust process liveness; heal on observed failure, never on a timer.**
+
+- **No periodic public health probes at all.** The 30-second public-url heartbeat, the double-probe self-heal and the per-turn silent-death probe are gone. Every one of them turned a flaky local resolver verdict into a tunnel recreation - and every recreation is a quick-tunnel provisioning request, i.e. fuel for the Cloudflare rate-limit storm from the field logs.
+- **What the watchdog still checks (all local, zero rate-limit exposure):** session expiry, idle timeout, the tunnel **process** being alive (`poll()`), and the loopback origin answering `/v1/health` (3 misses = death). Public reachability is verified exactly once at start and recorded in `public_check`.
+- **Healing is demand-driven, like the original contract ("stop using a dead URL"):** the pre-turn handoff now recreates only when `local_alive()` fails (loopback/process/expiry - no public request), and a dead public edge is caught by the agent's own failing call, which triggers the mid-turn recreate.
+- **The mid-turn recreate detector learned the agent's probe format:** `gw=502/503/504` in a bash stdout now counts as an observed gateway failure (previously the `gw=502` line slipped past every pattern and the agent kept a dead address for the rest of the turn).
+- Death of any kind still raises the one-click restart dialog, and the 6.12.15 rate-limit backoff still guards every automatic spawn.
+
 ## Arena Desktop v6.12.15
 
 ### Fixed in 6.12.15 (the quick-tunnel rate-limit storm, straight from the field logs)

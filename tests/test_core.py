@@ -3431,8 +3431,8 @@ def test_gateway_injection_gating(web, monkeypatch):
         def status(self, include_pairing=False):
             return {"state": "on", "url": "https://gw.test"}
 
-        def probe_public(self, timeout=6.0):
-            return True  # healthy tunnel: no silent-death recreation
+        def local_alive(self):
+            return True  # healthy gateway: no silent-death recreation
 
         def injection_block(self):
             return "[gateway block]"
@@ -4055,7 +4055,7 @@ def test_gateway_silent_death_recreated_before_injection(web, monkeypatch):
         def status(self, include_pairing=False):
             return {"state": "on", "url": "https://gw.test"}
 
-        def probe_public(self, timeout=6.0):
+        def local_alive(self):
             calls.append("probe")
             return self.alive
 

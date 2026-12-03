@@ -107,26 +107,30 @@ def build_checks(modules, entries):
     na = modules.get("arena.native_agent", b"")
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.12.15", b"6.12.15" in app))
+    checks.append(("app: APP_VERSION 6.12.16", b"6.12.16" in app))
     gw = modules.get("arena.gateway", b"")
+    checks.append(("6.12.16: process/loopback-only liveness, no timer public probes",
+                   b"local_alive" in gw and b"tunnel process is gone" in gw
+                   and b"_public_probe_once" not in gw and b"_self_heal" not in gw
+                   and b"gw=50" in app))
     checks.append(("6.12.15: quick tunnel rate-limit backoff + manual restart",
                    b"_apply_provision_backoff" in gw
                    and b"Tunnelstore request failed" in gw
                    and b"rate_limited_for" in gw
                    and b"manual restart works immediately" in gw
                    and b"Start a new gateway" in app_js))
-    checks.append(("6.12.12: gateway watch heartbeat + token grace + rejection logs",
+    checks.append(("6.12.12: gateway watch token grace + rejection logs (heartbeat replaced by process liveness in 6.12.16)",
                    b"gateway watch: agent call" in app
-                   and b"token_ok" in gw and b"health probe FAILED" in gw
+                   and b"token_ok" in gw and b"local gateway server stopped responding" in gw
                    and b"grace window" in gw))
     checks.append(("6.12.11: hard stop kills local shell + repeats marker; mid-turn cookie resync",
                    b"native stop: append HTTP" in app
                    and b"cookies re-synced after HTTP" in app
                    and b"kill_shell_procs" in app))
-    checks.append(("6.12.10: gateway block per turn, silent-death probe, mid-turn recreate",
+    checks.append(("6.12.10: gateway block per turn + mid-turn recreate (public probe replaced by local_alive in 6.12.16)",
                    b"per-turn session block handed" in app
-                   and b"probe_public" in app and b"_gateway_recreate_async" in app
-                   and b"silent death detected" in app))
+                   and b"local_alive" in app and b"_gateway_recreate_async" in app
+                   and b"local liveness failed" in app))
     checks.append(("6.12.9: guide-file pointer gone, protocol blocks inline",
                    b"_write_session_guide" not in app
                    and b"Session guide file" not in app))

@@ -330,7 +330,7 @@ def test_watchdog_clears_on_after_three_consecutive_health_failures(monkeypatch)
     mgr._running = True
     mgr._state = "on"
     mgr._url = "https://fake-test.trycloudflare.com"
-    mgr._tunnel = object()
+    mgr._tunnel = SimpleNamespace(poll=lambda: None)  # a living tunnel process
     monkeypatch.setattr(mgr, "_expired", lambda: False)
     clock = iter([20, 20, 40, 40, 60, 60])
     monkeypatch.setattr(gateway, "time", SimpleNamespace(sleep=lambda _: None,

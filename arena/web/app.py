@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.15"
+APP_VERSION = "6.12.16"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -5838,13 +5838,16 @@ def _gateway_injection(data, cfg=None) -> str:
         else:
             LOG.info("gateway: auto-start did not come up (state=%s, error=%s)",
                      status.get("state"), status.get("error"))
-    elif not mgr.probe_public():
-        # v6.12.10: a silent death. The manager still reads "on" while the
-        # published url is already unreachable, so a continued chat would
-        # hand the agent credentials for a tunnel that drops every call.
-        # Probe once per turn composition and recreate before handing out.
-        LOG.info("gateway: silent death detected (health probe failed); recreating")
-        mgr.stop("silent death: published url unreachable")
+    elif not mgr.local_alive():
+        # v6.12.16: liveness WITHOUT a single public request - loopback
+        # origin, tunnel process, expiry. The old per-turn public probe
+        # declared healthy tunnels dead whenever the local resolver
+        # hiccuped, and every such verdict bought a tunnel recreation, i.e.
+        # a provisioning request into Cloudflare's rate limit. A dead public
+        # edge is now left to the failure-driven recreate below (the agent's
+        # own failing call), exactly like the original supervisor design.
+        LOG.info("gateway: local liveness failed; recreating")
+        mgr.stop("silent death: local gateway not alive")
         status = mgr.start(servers, wait_seconds=70,
                            preferred_protocol=_gateway_preferred_protocol(cfg))
         if status.get("state") == "on":
@@ -5861,6 +5864,10 @@ def _gateway_injection(data, cfg=None) -> str:
 _GATEWAY_FAIL_RE = re.compile(
     r"connection (?:refused|reset|aborted)|econnrefused|econnreset|etimedout|"
     r"socket hang up|failed to fetch|fetch failed|network error|"
+    # v6.12.16: the agent's own gateway probe prints "gw=502" style codes
+    # (image-108 case): the old patterns missed them and the mid-turn
+    # recreate never fired, leaving the agent with a dead address.
+    r"gw=50[234]|"
     r"(?:502|503|504)\s+(?:bad gateway|service unavailable|gateway time-?out)|"
     r"tunnel (?:is )?(?:down|unavailable|closed|not running|gone)|"
     r"pairing (?:expired|rejected|invalid|unknown)|"

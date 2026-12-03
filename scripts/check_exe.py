@@ -107,8 +107,14 @@ def build_checks(modules, entries):
     na = modules.get("arena.native_agent", b"")
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.12.12", b"6.12.12" in app))
+    checks.append(("app: APP_VERSION 6.12.15", b"6.12.15" in app))
     gw = modules.get("arena.gateway", b"")
+    checks.append(("6.12.15: quick tunnel rate-limit backoff + manual restart",
+                   b"_apply_provision_backoff" in gw
+                   and b"Tunnelstore request failed" in gw
+                   and b"rate_limited_for" in gw
+                   and b"manual restart works immediately" in gw
+                   and b"Start a new gateway" in app_js))
     checks.append(("6.12.12: gateway watch heartbeat + token grace + rejection logs",
                    b"gateway watch: agent call" in app
                    and b"token_ok" in gw and b"health probe FAILED" in gw

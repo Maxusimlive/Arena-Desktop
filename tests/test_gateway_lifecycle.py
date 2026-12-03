@@ -379,3 +379,61 @@ def test_an_unexpected_gateway_death_raises_a_restart_notice():
         assert mgr.status()["died"] is None
     finally:
         mgr.stop("stopped")
+
+
+def test_provisioning_rate_limit_backs_off_and_manual_restart_always_works(monkeypatch):
+    """v6.12.15: the quick-tunnel rate-limit class from the field logs.
+
+    A provisioning refusal must (1) stop the session with a human reason for
+    the death dialog, (2) pause AUTOMATIC retries with an exponential
+    backoff, (3) still let a manual start through at once, and (4) never
+    fire the http2 fallback (which would double the provisioning requests).
+    """
+    mgr = manager()
+    spawned = []
+
+    class FakeProc:
+        pid = 4242
+        def __init__(self):
+            self.stdout = iter([
+                b"INF Requesting new quick Tunnel on trycloudflare.com...\n",
+                b"ERR quick tunnel provisioning failed with status 530: "
+                b"[10000] Tunnelstore request failed\n",
+            ])
+        def wait(self, timeout=None):
+            return 1
+        def poll(self):
+            return 1
+        def terminate(self):
+            pass
+        def kill(self):
+            pass
+
+    def fake_popen(args, **kwargs):
+        spawned.append(list(args))
+        return FakeProc()
+
+    monkeypatch.setattr("arena.gateway.subprocess.Popen", fake_popen)
+
+    status = mgr.start(["workspace"], wait_seconds=3)
+    assert status["state"] == "off"
+    assert len(spawned) == 1, "the http2 fallback must not re-spawn on a provisioning refusal"
+    died = status["died"]
+    assert died and "rate limit" in died["reason"]
+    assert "Start a new gateway" in died["reason"]
+    assert status["provision_fails"] == 1
+    assert status["rate_limited_for"] > 0
+
+    # An automatic retry inside the window is refused WITHOUT spawning, and
+    # leaves the death dialog standing so the person can act.
+    auto = mgr.start(["workspace"], wait_seconds=1)
+    assert auto["state"] == "off" and "rate-limiting" in (auto["error"] or "")
+    assert len(spawned) == 1
+    assert auto["died"] is not None
+
+    # A manual restart bypasses the backoff and clears it.
+    manual = mgr.start(["workspace"], wait_seconds=3, manual=True)
+    assert len(spawned) == 2
+    assert mgr._backoff_until == 0.0 or manual["state"] == "off"
+    mgr.stop("stopped")
+    assert mgr.status()["state"] == "off"

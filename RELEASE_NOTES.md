@@ -1,3 +1,15 @@
+## Arena Desktop v6.12.15
+
+### Fixed in 6.12.15 (the quick-tunnel rate-limit storm, straight from the field logs)
+
+- **Cloudflare rate-limit detection:** when `api.trycloudflare.com` refuses to create a quick tunnel (`provisioning failed with status 429/530`, `Tunnelstore request failed`, `failed to request quick Tunnel`), the gateway now recognises the class instead of treating it as a generic crash.
+- **Exponential backoff for automatic retries:** 30 s → 1 min → 2 min … capped at 15 min. Every automatic path obeys it - auto-start, silent-death recreation, watchdog self-heal. Public reports confirm immediate retries make the Cloudflare window longer, which is exactly the storm the logs showed.
+- **Manual restart always works:** "Start tunnel now", the enable toggle and the death dialog's **Start a new gateway** button bypass and clear the backoff - the person is never locked out of their own gateway.
+- **The warning window on death:** when the gateway drops (rate limit included), the existing dialog now carries a human reason: what happened, how long automatic retries are paused, and the one-click restart. No more silent "Standby" while the agent has no tools.
+- **Self-heal throttled to once per 10 minutes** - a flaky local resolver can no longer machine-gun tunnel recreations.
+- **The pointless http2 retry is skipped for provisioning failures** (the protocol never came into play when creation itself was refused) - one less duplicate request into the rate-limit window.
+- A successful address or registration resets the failure counter and the backoff.
+
 ## Arena Desktop v6.12.12
 
 ### Added in 6.12.12 (the gateway is finally observable - and heals itself)

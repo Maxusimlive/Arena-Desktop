@@ -204,6 +204,16 @@ class GatewayManager:
         self._cf_path: Optional[str] = None
         self._fallback_at: Optional[float] = None
         self._used_fallback = False
+        # v6.12.15: Cloudflare rate-limits quick tunnel *creation* (the
+        # "provisioning failed with status 429/530 ... Tunnelstore request
+        # failed" family). Field logs and public reports agree: retrying
+        # immediately keeps hitting the same window and makes it longer.
+        # Automatic attempts therefore back off exponentially; a manual
+        # restart (the death-dialog button / Start tunnel now) always goes
+        # through and clears the backoff.
+        self._provision_fails = 0
+        self._backoff_until = 0.0  # monotonic
+        self._last_auto_heal = 0.0  # monotonic
         # The tunnel is considered live when cloudflared reports a
         # registered connection AND the local origin answers on loopback.
         # Verifying through the public URL from this same machine proved
@@ -228,6 +238,9 @@ class GatewayManager:
             "tunnel_protocol": self._tunnel_protocol,
             "cloudflared": self._cf_path,
             "used_fallback": self._used_fallback,
+            "rate_limited_for": (max(0, round(self._backoff_until - time.monotonic()))
+                                 if self._backoff_until else 0),
+            "provision_fails": self._provision_fails,
             "tunnel_registered": self._tunnel_registered,
             "public_check": self._public_check,
             "died": self._died,
@@ -253,10 +266,27 @@ class GatewayManager:
     def start(self, servers: List[str], *, idle_minutes: int = 45,
               hard_hours: int = 8, wait_seconds: float = 45,
               tunnel: bool = True,
-              preferred_protocol: Optional[str] = None) -> Dict[str, Any]:
+              preferred_protocol: Optional[str] = None,
+              manual: bool = False) -> Dict[str, Any]:
         # A second caller joins the existing start instead of creating another
         # HTTP server/tunnel and orphaning the first one.
         with self._start_lock:
+            # v6.12.15: automatic starts respect the provisioning backoff;
+            # they report why and leave the death dialog standing so the
+            # person can force a retry by hand. Manual starts clear it.
+            if (not manual and tunnel
+                    and self._state in ("off", "needs_cloudflared")
+                    and self._backoff_until
+                    and time.monotonic() < self._backoff_until):
+                wait_s = max(1, round(self._backoff_until - time.monotonic()))
+                self._last_error = (
+                    "Cloudflare is rate-limiting quick tunnel creation; the "
+                    f"next automatic attempt is in {wait_s}s (a manual "
+                    "restart works immediately)")
+                return self.status(include_pairing=True)
+            if manual:
+                self._provision_fails = 0
+                self._backoff_until = 0.0
             self._died = None
             self._preferred_protocol = preferred_protocol
             if self._state in ("on", "starting"):
@@ -430,11 +460,15 @@ class GatewayManager:
                     match = _TUNNEL_URL.search(line or "")
                     if match and not self._url:
                         self._url = match.group(0)
+                        self._provision_fails = 0
+                        self._backoff_until = 0.0
                         self._info("tunnel address assigned; checking health")
                         threading.Thread(target=self._probe_tunnel,
                                          args=(self._url, generation), daemon=True).start()
                     if "Registered tunnel connection" in line and not self._tunnel_registered:
                         self._tunnel_registered = True
+                        self._provision_fails = 0
+                        self._backoff_until = 0.0
                         self._info("tunnel connection registered; verifying local gateway")
                         threading.Thread(target=self._verify_registered,
                                          args=(generation,), daemon=True).start()
@@ -452,6 +486,14 @@ class GatewayManager:
                 return
             if self._tunnel is not proc:
                 return  # superseded by a fallback restart; that reader owns the session now
+            # v6.12.15: died while asking api.trycloudflare.com for a tunnel
+            # (429/530 Tunnelstore, "failed to request quick Tunnel") - the
+            # rate-limit class. The http2 fallback is pointless here (the
+            # protocol never came into play) and would only double the
+            # provisioning requests, so classify BEFORE falling back.
+            if self._state == "starting" and self._classify_provision_failure():
+                self.stop(self._apply_provision_backoff())
+                return
             # Quick Tunnels speak QUIC (UDP 7844) by default. Plenty of ISPs
             # and routers let the tiny pre-check probes through and then
             # throttle or NAT-timeout the sustained tunnel: cloudflared gets
@@ -469,6 +511,39 @@ class GatewayManager:
             for line in tail:
                 self._info(f"cloudflared: {line}")
             self.stop(reason)
+
+    # v6.12.15: signatures of the rate-limit class. cloudflared prints one
+    # of these when api.trycloudflare.com refuses (or times out on) handing
+    # out a new quick tunnel - 429/530 with Tunnelstore code 10000 in the
+    # field logs, "failed to request quick Tunnel" for the deadline variant.
+    _PROVISION_MARKERS = (
+        "provisioning failed with status",
+        "Tunnelstore request failed",
+        "failed to request quick Tunnel",
+    )
+
+    def _classify_provision_failure(self) -> bool:
+        """True when the tunnel died during provisioning (before any address
+        or registration). Caller must hold _start_lock."""
+        if self._url or self._tunnel_registered:
+            return False  # it got past provisioning - a different failure class
+        blob = "\n".join(list(self._tunnel_log)[-8:])
+        return any(marker in blob for marker in self._PROVISION_MARKERS)
+
+    def _apply_provision_backoff(self) -> str:
+        """Register a rate-limited provisioning attempt and return the human
+        reason for the death dialog. Caller must hold _start_lock."""
+        self._provision_fails += 1
+        wait_s = min(30 * (2 ** (self._provision_fails - 1)), 900)
+        self._backoff_until = time.monotonic() + wait_s
+        when = (f"{wait_s // 60} min {wait_s % 60:02d} s" if wait_s >= 60
+                else f"{wait_s} s")
+        self._info(f"quick tunnel creation rate-limited (attempt "
+                   f"{self._provision_fails}); automatic retries pause for {when}")
+        return ("Cloudflare refused to create a quick tunnel (rate limit, "
+                f"attempt {self._provision_fails}). Automatic retries pause "
+                f"for {when} because retrying immediately extends the limit "
+                "- press \u201cStart a new gateway\u201d to try again right away.")
 
     def _fallback_to_http2(self, generation: int, dying=None) -> bool:
         """Restart a never-verified tunnel once over HTTP/2 (TCP 443).
@@ -608,6 +683,9 @@ class GatewayManager:
                 # 60s of failed health checks on a tunnel that never came
                 # up is the same QUIC failure class, just slower: fall back
                 # before giving up entirely.
+                if self._classify_provision_failure():
+                    self.stop(self._apply_provision_backoff())
+                    return
                 if self._fallback_to_http2(generation):
                     return
                 self.stop("tunnel health check failed; check cloudflared and network")
@@ -625,6 +703,16 @@ class GatewayManager:
 
     def _self_heal(self, servers: List[str],
                    preferred_protocol: Optional[str]) -> None:
+        # v6.12.15: one automatic heal per 10 minutes. A flaky resolver used
+        # to trip the probe repeatedly, and every heal was another tunnel
+        # creation - which is exactly what Cloudflare rate-limits.
+        with self._start_lock:
+            now = time.monotonic()
+            if now - self._last_auto_heal < 600:
+                self._info("gateway watch: self-heal skipped (less than 10 "
+                           "minutes since the last automatic restart)")
+                return
+            self._last_auto_heal = now
         try:
             self.stop("health probe failed twice in a row")
             status = self.start(servers, wait_seconds=70,
@@ -646,6 +734,9 @@ class GatewayManager:
                     self.stop("session expired")
                     return
                 if self._state == "starting" and not self._url and time.time() - self._created > 60:
+                    if self._classify_provision_failure():
+                        self.stop(self._apply_provision_backoff())
+                        return
                     if self._fallback_to_http2(generation):
                         continue
                     self.stop("cloudflared did not provide an address")

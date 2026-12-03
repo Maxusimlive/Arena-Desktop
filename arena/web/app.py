@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.12"
+APP_VERSION = "6.12.15"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -1978,8 +1978,12 @@ def api_gateway_start():
     if not servers:
         return jsonify({"error": "Nothing to expose: enable a local MCP server under Connectors (Local MCP) or pick a Workspace folder first.",
                         "code": "no_servers"}), 400
+    # v6.12.15: this endpoint is only reachable from user actions (Start
+    # tunnel now, the enable toggle, the death dialog's restart button), so
+    # it is a manual start: it bypasses and clears the rate-limit backoff.
     status = _gateway().start(servers, wait_seconds=65,
-                              preferred_protocol=_gateway_preferred_protocol(cfg))
+                              preferred_protocol=_gateway_preferred_protocol(cfg),
+                              manual=True)
     if status.get("state") == "on":
         _gateway_learn_protocol(status)
     if status["state"] == "starting":

@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.16"
+APP_VERSION = "6.12.17"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -5855,10 +5855,41 @@ def _gateway_injection(data, cfg=None) -> str:
         else:
             LOG.info("gateway: recreation did not come up (state=%s, error=%s)",
                      status.get("state"), status.get("error"))
+    elif mgr.public_suspect():
+        # v6.12.17: an OBSERVED failure flagged the published edge (the
+        # agent's own dead call, an unconfirmed start). Spend exactly ONE
+        # on-demand probe before the handoff - never a timer probe, and
+        # never hand the agent credentials for a suspected-dead tunnel
+        # again (that was the "stale gateway data" turn).
+        if mgr.probe_public(timeout=6):
+            mgr.clear_public_suspect()
+            LOG.info("gateway: suspect edge probed ok before handoff (url=%s)",
+                     mgr.status().get("url"))
+        else:
+            LOG.info("gateway: suspect edge confirmed dead on demand; recreating")
+            mgr.stop("suspected dead public edge confirmed on demand")
+            status = mgr.start(servers, wait_seconds=70,
+                               preferred_protocol=_gateway_preferred_protocol(cfg))
+            if status.get("state") == "on":
+                _gateway_learn_protocol(status)
+            else:
+                LOG.info("gateway: recreation did not come up (state=%s, error=%s)",
+                         status.get("state"), status.get("error"))
     else:
-        LOG.info("gateway: health probe ok before handoff (url=%s)",
+        LOG.info("gateway: local liveness ok before handoff (url=%s)",
                  mgr.status().get("url"))
-    return mgr.injection_block()
+    block = mgr.injection_block()
+    if not block:
+        # v6.12.17: the agent must never get a turn with NO gateway word at
+        # all while the gateway is enabled - silence made it reuse stale
+        # URLs from earlier turns. A down-note travels instead.
+        st = mgr.status()
+        why = st.get("error") or st.get("state") or "unknown"
+        block = ("[Arena Desktop] The local tools gateway is DOWN this turn "
+                 f"({why}). Do NOT call any gateway URL from earlier turns - "
+                 "they are revoked. The user has been asked to restart it; a "
+                 "fresh session block arrives with a later turn.")
+    return block
 
 
 _GATEWAY_FAIL_RE = re.compile(
@@ -7499,6 +7530,8 @@ def _native_agent_run(client, message: str, existing: dict, timezone, result=Non
                                         "The agent could not reach the local gateway; "
                                         "it is being recreated. Fresh connection data "
                                         "goes out with your next message."})
+                            _gateway().mark_public_suspect(
+                                "agent hit a dead gateway mid-turn")
                             _gateway_recreate_async("agent hit a dead gateway mid-turn")
                         if call_id in gw_calls:
                             LOG.info("gateway watch: agent call %s finished ok=%s "

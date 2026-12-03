@@ -1201,6 +1201,15 @@ class BrowserEngine:
         """How to build a brand new arena.ai window (desktop.py provides it)."""
         self._window_factory = factory
 
+    def set_gui_thread(self, ident: int) -> None:
+        """v6.12.17: the GUI thread id (the one running webview.start).
+
+        ensure_window must know it: the window factory is a blocking Invoke
+        ONTO that thread, so the GUI thread waiting on a worker that is
+        mid-Invoke is a deadlock - the hard freeze after a few open/close
+        cycles of the arena.ai window."""
+        self._gui_thread_ident = ident
+
     def ready(self) -> bool:
         return self.window is not None and not self._window_closed and self.loaded
 
@@ -1221,10 +1230,27 @@ class BrowserEngine:
         factory = getattr(self, "_window_factory", None)
         if factory is None:
             return False
+        # v6.12.17: let a just-closed window finish disposing before its
+        # replacement is created - create-during-destroy is where the
+        # EdgeChromium backend hangs.
+        grace = 0.6 - (time.time() - getattr(self, "_closed_at", 0.0))
+        gui = (threading.current_thread().ident
+               == getattr(self, "_gui_thread_ident", None))
+        if grace > 0 and not gui:
+            time.sleep(grace)
         lock = self._window_lock
         if lock.locked() and threading.current_thread() is getattr(self, "_window_builder", None):
             return self.window_alive()
-        with lock:
+        # Bounded wait, and a very short one on the GUI thread: the factory
+        # blocks ONTO the GUI thread, so a GUI-thread caller (pywebview JS
+        # bridge callbacks run there) queueing behind a worker mid-Invoke
+        # deadlocks the whole app. Bailing out costs one failed call;
+        # waiting forever costs the freeze people reported.
+        if not lock.acquire(timeout=0.25 if gui else 10):
+            LOG.warning("engine: window rebuild lock busy; refusing to wait "
+                        "(gui_thread=%s)", gui)
+            return self.window_alive()
+        try:
             self._window_builder = threading.current_thread()
             try:
                 if self.window_alive():
@@ -1245,8 +1271,9 @@ class BrowserEngine:
             except Exception:
                 LOG.exception("engine: could not rebuild the arena.ai window")
                 return False
-            finally:
-                self._window_builder = None
+        finally:
+            self._window_builder = None
+            lock.release()
 
     def wait_ready(self, timeout: float = 30.0) -> bool:
         self.ensure_window()
@@ -1279,6 +1306,7 @@ class BrowserEngine:
     def _on_closed(self, *a):
         """The window is gone: forget it so the next call rebuilds one."""
         self._window_closed = True
+        self._closed_at = time.time()
         self.loaded = False
         self.visible = False
         self.login_open = False

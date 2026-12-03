@@ -1,3 +1,11 @@
+## Arena Desktop v6.12.17
+
+### Fixed in 6.12.17 (stale/missing gateway data in agent turns + the open/close freeze)
+
+- **No more stale gateway credentials in agent turns.** When anything OBSERVES the published edge misbehave (the agent's own 502ing call, an unconfirmed start-time verification), the session is flagged suspect; the next turn handoff spends exactly ONE on-demand public probe and, if the edge is confirmed dead, recreates the session BEFORE handing out the block. Timer probes stay gone - this is demand-driven, at most one request per suspicious turn.
+- **No more silent turns without gateway data.** While the gateway is enabled but down (rate-limit backoff included), the agent now receives an explicit down-note ("gateway DOWN this turn, earlier URLs are revoked, a fresh block arrives later") instead of an empty injection that made it reuse dead addresses.
+- **The hard freeze after opening/closing the arena.ai window is dead.** The window-rebuild factory is a blocking Invoke onto the GUI thread; a GUI-thread caller (pywebview JS bridge) queueing behind a worker mid-Invoke deadlocked the whole app. Rebuilds now wait on a bounded lock (0.25 s on the GUI thread, 10 s on workers), GUI callers bail instead of freezing, and a 0.6 s dispose grace separates a destroyed window from its replacement.
+
 ## Arena Desktop v6.12.16
 
 ### Rewritten in 6.12.16 (gateway liveness after the original ArenaAgentGateway supervisor)

@@ -3434,6 +3434,18 @@ def test_gateway_injection_gating(web, monkeypatch):
         def local_alive(self):
             return True  # healthy gateway: no silent-death recreation
 
+        def public_suspect(self):
+            return False
+
+        def probe_public(self, timeout=6.0):
+            return True
+
+        def mark_public_suspect(self, reason=""):
+            pass
+
+        def clear_public_suspect(self):
+            pass
+
         def injection_block(self):
             return "[gateway block]"
 
@@ -4046,8 +4058,9 @@ def test_gateway_silent_death_recreated_before_injection(web, monkeypatch):
     calls = []
 
     class _FakeMgr:
-        def __init__(self, alive):
+        def __init__(self, alive, suspect=False):
             self.alive = alive
+            self.suspect = suspect
 
         def summary(self):
             return {"state": "on"}
@@ -4058,6 +4071,19 @@ def test_gateway_silent_death_recreated_before_injection(web, monkeypatch):
         def local_alive(self):
             calls.append("probe")
             return self.alive
+
+        def public_suspect(self):
+            return self.suspect
+
+        def probe_public(self, timeout=6.0):
+            calls.append("publicprobe")
+            return False  # the suspect edge is confirmed dead
+
+        def mark_public_suspect(self, reason=""):
+            self.suspect = True
+
+        def clear_public_suspect(self):
+            self.suspect = False
 
         def stop(self, reason="stopped"):
             calls.append(f"stop:{reason}")
@@ -4082,6 +4108,16 @@ def test_gateway_silent_death_recreated_before_injection(web, monkeypatch):
     monkeypatch.setattr(appmod, "_gateway", lambda: alive)
     assert appmod._gateway_injection({}, cfg) == "[gw block]"
     assert calls == ["probe"]  # healthy tunnel: no needless restart
+
+    # v6.12.17: a locally-alive but SUSPECTED edge gets one on-demand public
+    # probe; a confirmed-dead edge is recreated BEFORE the handoff, so the
+    # agent never receives credentials for a tunnel that 502s.
+    calls.clear()
+    suspect = _FakeMgr(alive=True, suspect=True)
+    monkeypatch.setattr(appmod, "_gateway", lambda: suspect)
+    assert appmod._gateway_injection({}, cfg) == "[gw block]"
+    assert "publicprobe" in calls and any(c.startswith("stop:") for c in calls) \
+        and "start" in calls
 
 
 def test_shell_proc_registry_kills_by_tag():
@@ -4165,6 +4201,9 @@ def test_midturn_gateway_failure_recreates_gateway(web, monkeypatch, caplog):
     class _FakeMgr:
         def status(self, include_pairing=False):
             return {"state": "on", "url": "https://gw-dead.example"}
+
+        def mark_public_suspect(self, reason=""):
+            self.suspected = reason
 
     monkeypatch.setattr(appmod, "_gateway", lambda: _FakeMgr())
     lines = [

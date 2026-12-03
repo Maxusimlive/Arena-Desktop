@@ -213,6 +213,12 @@ class GatewayManager:
         # through and clears the backoff.
         self._provision_fails = 0
         self._backoff_until = 0.0  # monotonic
+        # v6.12.17: something OBSERVED the published edge misbehave (the
+        # agent's own failing call, a failed start-time verification). The
+        # next turn handoff then spends ONE on-demand public probe instead
+        # of handing credentials for a possibly-dead tunnel - the "stale
+        # gateway data" turn people kept seeing.
+        self._public_suspect = False
         # The tunnel is considered live when cloudflared reports a
         # registered connection AND the local origin answers on loopback.
         # Verifying through the public URL from this same machine proved
@@ -286,6 +292,7 @@ class GatewayManager:
             if manual:
                 self._provision_fails = 0
                 self._backoff_until = 0.0
+            self._public_suspect = False
             self._died = None
             self._preferred_protocol = preferred_protocol
             if self._state in ("on", "starting"):
@@ -618,6 +625,20 @@ class GatewayManager:
                 return
             time.sleep(0.5)
 
+    def mark_public_suspect(self, reason: str = "") -> None:
+        """v6.12.17: flag the published edge as untrusted until proven."""
+        with self._start_lock:
+            self._public_suspect = True
+            self._info(f"public edge marked suspect ({reason or 'observed failure'})")
+
+    def clear_public_suspect(self) -> None:
+        with self._start_lock:
+            self._public_suspect = False
+
+    def public_suspect(self) -> bool:
+        with self._start_lock:
+            return self._public_suspect
+
     def local_alive(self) -> bool:
         """v6.12.16: zero-public-network liveness. The per-turn silent-death
         probe used to hit the published URL; a flaky resolver then declared
@@ -671,10 +692,20 @@ class GatewayManager:
                         self._ready.set()
                         self._touch()
                         self._public_check = "ok (start-time verification)"
+                        self._public_suspect = False
                     return
             except Exception:
                 pass
             time.sleep(1.5)
+        with self._start_lock:
+            if generation == self._generation and self._running:
+                if self._state == "on":
+                    # Registered and loopback-healthy, but the public edge
+                    # never confirmed: trust the local verdict, yet let the
+                    # next handoff spend one on-demand probe.
+                    self._public_suspect = True
+                    self._public_check = "unconfirmed at start"
+                return
         with self._start_lock:
             if generation == self._generation and self._running and self._state == "starting":
                 if self._tunnel_registered:

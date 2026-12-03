@@ -597,6 +597,10 @@ def main():
 
     storage = CONFIG_DIR / "webview"
     storage.mkdir(parents=True, exist_ok=True)
+    # v6.12.17: tell the engine which thread is the GUI one - rebuilding the
+    # arena.ai window from THAT thread must never queue behind a worker that
+    # is invoking into it (the open/close freeze).
+    ENGINE.set_gui_thread(threading.get_ident())
     webview.start(gui="edgechromium", private_mode=False, storage_path=str(storage),
                   icon=str(ico) if ico.exists() else None, debug=bool(os.environ.get("ARENA_DEBUG")))
     os._exit(0)

@@ -107,8 +107,12 @@ def build_checks(modules, entries):
     na = modules.get("arena.native_agent", b"")
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.12.16", b"6.12.16" in app))
+    checks.append(("app: APP_VERSION 6.12.17", b"6.12.17" in app))
     gw = modules.get("arena.gateway", b"")
+    checks.append(("6.12.17: suspect-edge on-demand probe + down-note + GUI deadlock guard",
+                   b"public_suspect" in gw and b"DOWN this turn" in app
+                   and b"rebuild lock busy" in engine
+                   and b"set_gui_thread" in engine))
     checks.append(("6.12.16: process/loopback-only liveness, no timer public probes",
                    b"local_alive" in gw and b"tunnel process is gone" in gw
                    and b"_public_probe_once" not in gw and b"_self_heal" not in gw

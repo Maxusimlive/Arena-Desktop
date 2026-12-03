@@ -108,9 +108,9 @@ def build_checks(modules, entries):
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
     checks.append(("app: APP_VERSION 6.12.18", b"6.12.18" in app))
+    gw = modules.get("arena.gateway", b"")
     checks.append(("6.12.18: supersede line against stale gateway blocks + Copy token button",
                    b"SUPERSEDES every gateway URL" in gw and b"Copy token" in app_js))
-    gw = modules.get("arena.gateway", b"")
     checks.append(("6.12.17: suspect-edge on-demand probe + down-note + GUI deadlock guard",
                    b"public_suspect" in gw and b"DOWN this turn" in app
                    and b"rebuild lock busy" in engine

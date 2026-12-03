@@ -9,6 +9,7 @@ are mirrored here; all network access stays in the authenticated app engine.
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -32,6 +33,66 @@ _WIRE_TO_UI_MODALITY = {
     "audio": "text",
     "p2l": "text",
 }
+
+
+# --- injected-protocol preamble -------------------------------------------------
+# The desktop prepends its own protocol blocks (memory, compaction digest,
+# gateway credentials, sub-agent guide) to the text it sends to arena.ai.  The
+# local transcript keeps the CLEAN user text, while Arena's own session snapshot
+# returns the text it received - preamble included.  Two consequences used to
+# break every refresh of an Agent chat:
+#   * the same turn looked different on the two sides (546 chars vs 5397), so
+#     merge_messages could not recognise it and appended the remote copy as a
+#     NEW turn - the transcript doubled and grew on every refresh, and the
+#     user's own bubbles filled with walls of "[Arena Desktop ...]" text;
+#   * the duplicated copies carried the OLD gateway blocks, so ancient tunnel
+#     URLs and revoked pairing codes stayed visible in the conversation.
+# Stripping the preamble on import makes both sides comparable and keeps the
+# protocol text out of the transcript (it was never meant to be shown).
+_PREAMBLE_HEAD = re.compile(r"^\s*\[(?:Arena Desktop|Supervisor)", re.IGNORECASE)
+_PREAMBLE_HEAD_ALT = re.compile(r"^\s*The user is chatting in Arena Desktop", re.IGNORECASE)
+_PREAMBLE_ENDS = (
+    re.compile(r"Private handle:\s*\S+[ \t]*\n?", re.IGNORECASE),
+    re.compile(r"\[End of memory\][ \t]*\n?", re.IGNORECASE),
+    re.compile(r"batch related (?:calls|steps) into one job\.[ \t]*\n?", re.IGNORECASE),
+    re.compile(r"follow it for this whole session\.[ \t]*\n?", re.IGNORECASE),
+    re.compile(r"User message:\s*\n?", re.IGNORECASE),
+    re.compile(r"---[ \t]*\n+", re.IGNORECASE),
+)
+
+
+def strip_injected_preamble(text: Any) -> str:
+    """Return ``text`` without the protocol blocks the desktop prepended.
+
+    The blocks are contiguous at the start of the message and each ends with a
+    known marker, so they are removed one header at a time: as soon as what is
+    left does not start with a protocol header, the rest is the user's own
+    message and is returned untouched.  Text without a header is returned
+    unchanged, which makes this safe to call on every imported turn.
+    """
+    txt = str(text or "")
+    if not txt:
+        return ""
+    cut = 0
+    window = txt[:12000]
+    while cut < len(window):
+        rest = window[cut:]
+        if not (_PREAMBLE_HEAD.match(rest) or _PREAMBLE_HEAD_ALT.match(rest)):
+            break
+        end = -1
+        for pattern in _PREAMBLE_ENDS:
+            match = pattern.search(rest)
+            if match and match.end() > end:
+                end = match.end()
+        if end <= 0:
+            break
+        cut += end
+    if not cut:
+        return txt
+    body = txt[cut:].lstrip("\r\n")
+    # A preamble that swallowed the whole message is not a cleaning success:
+    # keep the original rather than show an empty bubble.
+    return body or txt
 
 
 def ui_selection(mode: Any, modality: Any) -> Tuple[str, str]:
@@ -445,7 +506,9 @@ def agentic_messages(session: Any) -> List[Dict[str, Any]]:
                                      "names": {"a": "Agent", "b": None}, "tools": []})
                 merge_tools(messages[-1].setdefault("tools", []), tools)
             if text:
-                messages.append({"role": "user", "text": text})
+                # Arena stored what we sent: the protocol preamble plus the
+                # user's own words. Only the words belong in the transcript.
+                messages.append({"role": "user", "text": strip_injected_preamble(text)})
             continue
         if not text and not tools:
             continue
@@ -568,15 +631,22 @@ def _message_signature(message: Dict[str, Any]) -> Tuple[str, str, str, str]:
     Imported local messages do not retain Arena's remote IDs, so refresh
     compares role plus whitespace-normalised text.  Reasoning is excluded:
     Arena and the local stream may preserve it with slightly different
-    framing while the visible turn is identical.
+    framing while the visible turn is identical.  A user turn is compared
+    WITHOUT the injected protocol preamble: Arena's copy of the turn carries
+    it, the desktop copy does not, and that one difference used to make every
+    shared turn look new (transcript doubled on each refresh).
     """
 
     def clean(value: Any) -> str:
         return " ".join(str(value or "").strip().split())
 
+    role = str(message.get("role") or "")
+    text = message.get("text")
+    if role == "user":
+        text = strip_injected_preamble(text)
     return (
-        str(message.get("role") or ""),
-        clean(message.get("text")),
+        role,
+        clean(text),
         clean(message.get("text_b")),
         _tools_fingerprint(message),
     )
@@ -681,41 +751,122 @@ def _aligned_prefix(local_sigs: List[Tuple[str, ...]], remote_sigs: List[Tuple[s
     return matched
 
 
+def _aligned_window(local_sigs: List[Tuple[str, ...]],
+                    remote_sigs: List[Tuple[str, ...]]) -> Tuple[int, int]:
+    """Where the remote transcript sits inside the local one: ``(offset, run)``.
+
+    Arena's session snapshot is a sliding window over the LAST turns of a
+    conversation, so for any chat longer than that window the remote turn 0 is
+    not the local turn 0.  Aligning only at offset 0 (what refresh used to do)
+    therefore failed on every long chat, and the whole window was appended as
+    "new" turns - the transcript doubled and kept growing on each refresh.
+    The longest run of compatible turns wins; a full-window match is final.
+    """
+    if not remote_sigs:
+        return 0, 0
+    best_offset, best_run = 0, 0
+    for offset in range(len(local_sigs)):
+        run = 0
+        while (offset + run < len(local_sigs) and run < len(remote_sigs)
+               and _turns_compatible(local_sigs[offset + run], remote_sigs[run])):
+            run += 1
+        if run > best_run:
+            best_offset, best_run = offset, run
+            if run == len(remote_sigs):
+                break
+    return best_offset, best_run
+
+
+def _collapse_preamble_duplicates(messages: List[Dict[str, Any]],
+                                 sigs: List[Tuple[str, ...]]) -> Tuple[List[Dict[str, Any]], int]:
+    """Undo the doubling older refreshes baked into a transcript.
+
+    A corrupted chat holds the same turn twice: the desktop copy with the
+    clean user text, and the appended Arena copy whose user text still carries
+    the injected preamble.  Both now normalise to one signature, so a later
+    turn whose signature equals an earlier one - but whose RAW user text
+    differs, i.e. exactly the preamble variant - is the duplicate.  Requiring
+    the raw texts to differ is what keeps genuine repeats safe: a user who
+    sends "continue" three times has three identical raw turns and they are
+    never collapsed.  The answer that follows must match too, and the surviving
+    pair absorbs the duplicate's desktop-only details.
+    """
+    drop: set = set()
+    for index in range(1, len(messages)):
+        if index in drop:
+            continue
+        item = messages[index]
+        if str(item.get("role") or "") != "user":
+            continue
+        for earlier in range(index):
+            if earlier in drop or sigs[earlier] != sigs[index]:
+                continue
+            if str(messages[earlier].get("text") or "") == str(item.get("text") or ""):
+                continue  # identical raw text: a real repeated message
+            follow_local = messages[index + 1] if index + 1 < len(messages) else None
+            follow_earlier = messages[earlier + 1] if earlier + 1 < len(messages) else None
+            if follow_local is not None and follow_earlier is not None:
+                if not _turns_compatible(_message_signature(follow_earlier),
+                                        _message_signature(follow_local)):
+                    continue
+            drop.add(index)
+            messages[earlier] = _merge_pair(messages[earlier], item)
+            if follow_local is not None and follow_earlier is not None and earlier + 1 < len(messages):
+                messages[earlier + 1] = _merge_pair(follow_earlier, follow_local)
+                drop.add(index + 1)
+            break
+    if not drop:
+        return messages, 0
+    return [item for position, item in enumerate(messages) if position not in drop], len(drop)
+
+
 def merge_messages(local_messages: Any, remote_messages: Any) -> Tuple[List[Dict[str, Any]], int]:
     """Merge a fresh Arena transcript into an existing local one.
 
-    The common case is that the cloud transcript simply continues the
-    local one; shared turns then keep their local desktop-only details
-    (tool calls, votes and saved media choices), gain any missing remote
-    metadata, and the remote tail is appended.  When the transcripts do
-    not align, keep every local entry and append only remote turns whose
-    signatures are not already represented locally.
+    The remote transcript is a window over the tail of the conversation, so it
+    is placed at its real offset inside the local one: shared turns keep their
+    local desktop-only details (tool calls, votes, saved media choices) and
+    gain missing remote metadata, and only the turns past the local end are
+    appended.  When nothing aligns at all, every local entry is kept and only
+    remote turns with an unseen signature are added.  Either way the result is
+    then cleaned: turns an earlier turn already represents (the doubling older
+    refreshes produced) are collapsed and user turns lose any injected
+    protocol preamble, which was never meant to be part of the transcript.
     The return value is ``(merged, added)``.
     """
     local = [dict(item) for item in local_messages if isinstance(item, dict)] if isinstance(local_messages, list) else []
     remote = [dict(item) for item in remote_messages if isinstance(item, dict)] if isinstance(remote_messages, list) else []
-    if not remote:
-        return local, 0
-    local_sigs = [_message_signature(item) for item in local]
-    remote_sigs = [_message_signature(item) for item in remote]
-    aligned = _aligned_prefix(local_sigs, remote_sigs)
-    if aligned:
-        merged = [_merge_pair(local_item, remote_item)
-                  for local_item, remote_item in zip(local[:aligned], remote[:aligned])]
-        merged.extend(local[aligned:])
-        added = 0
-        for message in remote[aligned:]:
-            merged.append(message)
-            added += 1
-        return merged, added
-    seen = Counter(local_sigs)
-    merged = local
     added = 0
-    for message, signature in zip(remote, remote_sigs):
-        if seen[signature] > 0:
-            seen[signature] -= 1
-            continue
-        merged.append(message)
-        seen[signature] += 1
-        added += 1
+    if not remote:
+        merged = local
+    else:
+        local_sigs = [_message_signature(item) for item in local]
+        remote_sigs = [_message_signature(item) for item in remote]
+        offset, run = _aligned_window(local_sigs, remote_sigs)
+        if run:
+            shared = [_merge_pair(local_item, remote_item)
+                      for local_item, remote_item in zip(local[offset:offset + run], remote[:run])]
+            merged = local[:offset] + shared + local[offset + run:]
+            for message in remote[run:]:
+                merged.append(message)
+                added += 1
+        else:
+            seen = Counter(local_sigs)
+            merged = local
+            for message, signature in zip(remote, remote_sigs):
+                if seen[signature] > 0:
+                    seen[signature] -= 1
+                    continue
+                merged.append(message)
+                seen[signature] += 1
+                added += 1
+    merged, _dropped = _collapse_preamble_duplicates(
+        merged, [_message_signature(item) for item in merged])
+    # Last line of defence for chats corrupted before this fix: no protocol
+    # preamble survives in a stored user turn, so the UI can never show it.
+    for item in merged:
+        if str(item.get("role") or "") == "user" and item.get("text"):
+            cleaned = strip_injected_preamble(item["text"])
+            if cleaned != item["text"]:
+                item["text"] = cleaned
     return merged, added

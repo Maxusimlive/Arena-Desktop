@@ -339,7 +339,11 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.18"
+APP_VERSION = "6.12.19"
+
+# How often a continued session gets the FULL gateway manual instead of the
+# compact credential card (see the send path in /api/chats/<id>/messages).
+_GATEWAY_MANUAL_EVERY = 8
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -5810,12 +5814,13 @@ def _gateway_learn_protocol(status) -> None:
         LOG.exception("gateway: could not persist tunnel protocol preference")
 
 
-def _gateway_injection(data, cfg=None) -> str:
+def _gateway_injection(data, cfg=None, compact: bool = False) -> str:
     """Protocol block for a native agent session (auto mode), or ''.
 
     Ensures the gateway session is running — starting a fresh tunnel when
     the previous one was stopped or expired (v5.6.1: also on continued
-    chats, not only new ones)."""
+    chats, not only new ones).  ``compact`` asks for the per-turn credential
+    card instead of the full manual (see GatewayManager.injection_block)."""
     cfg = cfg or load_config()
     if not _gateway_enabled(cfg) or cfg.get("gateway_auto") is False:
         return ""
@@ -5878,7 +5883,7 @@ def _gateway_injection(data, cfg=None) -> str:
     else:
         LOG.info("gateway: local liveness ok before handoff (url=%s)",
                  mgr.status().get("url"))
-    block = mgr.injection_block()
+    block = mgr.injection_block(compact=compact)
     if not block:
         # v6.12.17: the agent must never get a turn with NO gateway word at
         # all while the gateway is enabled - silence made it reuse stale
@@ -11498,11 +11503,27 @@ def _api_chat_impl():
         gateway_key = existing.get("gateway_session") or ""
         gateway_block = ""
         try:
-            gateway_block = _gateway_injection(data)
+            fresh_session = not (existing.get("native") or {}).get("session_id")
+            # v6.12.19: the full manual no longer rides every turn. It used to
+            # (~5 KB per turn), so a long session piled up dozens of copies,
+            # each advertising its own tunnel URL and pairing code - and the
+            # agent kept picking an ancient one out of that flood. The full
+            # manual now travels when the session is new, when the credentials
+            # actually changed, and every _GATEWAY_MANUAL_EVERY-th turn as a
+            # refresh; every other turn carries the compact credential card,
+            # which still hands over the live URL + code (so no turn is ever
+            # without gateway data) and states that it revokes its elders.
+            live_key = _gateway_session_key()
+            same_credentials = bool(live_key) and live_key == gateway_key \
+                and (_gateway().summary().get("state") == "on")
+            turns_so_far = sum(1 for entry in nat_history
+                               if isinstance(entry, dict) and entry.get("role") == "user")
+            full_manual = (fresh_session or not same_credentials
+                           or turns_so_far % _GATEWAY_MANUAL_EVERY == 0)
+            gateway_block = _gateway_injection(data, compact=not full_manual)
             current_key = _gateway_session_key() if gateway_block else ""
             if current_key:
                 _GATEWAY_CHAT[current_key] = chat_id
-            fresh_session = not (existing.get("native") or {}).get("session_id")
             if gateway_block and current_key:
                 # v6.12.10: the block rides EVERY turn, not only new sessions
                 # or key changes. Long Arena sessions compact their context
@@ -11512,8 +11533,10 @@ def _api_chat_impl():
                 native_prefix += gateway_block + "\n"
                 gateway_key = current_key
                 LOG.info("gateway: per-turn session block handed to %s native "
-                         "chat %s (key=%s)", "new" if fresh_session else "continued",
-                         chat_id[:8], current_key[:8])
+                         "chat %s (key=%s, form=%s, turn=%s)",
+                         "new" if fresh_session else "continued",
+                         chat_id[:8], current_key[:8],
+                         "full" if full_manual else "compact", turns_so_far)
             if gateway_block and data.get("tools") is not False:
                 handle = _register_subagent_context(chat_id, client, tz)
                 if handle:

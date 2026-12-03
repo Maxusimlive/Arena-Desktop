@@ -4589,18 +4589,33 @@ You can start with a more structured option: one script, short captions, and a c
     // "[Arena Desktop ...]" protocol text. New sessions keep only a one-line
     // pointer to a workspace guide file; old chats get their preamble folded
     // into a collapsed card instead of polluting the transcript.
+    // v6.12.19: the marker list must match the backend stripper in
+    // arena/history_sync.py exactly - it used to say "batch related calls into
+    // one job" while the gateway block ends with "batch related steps into one
+    // job", so the whole gateway manual stayed visible in the user's bubble.
     const txt = String(raw || '');
     const guide = txt.match(/^\[Arena Desktop\] Session guide file:[^\n]*\n+/);
     if (guide) return { chip: guide[0].trim(), preamble: '', body: txt.slice(guide[0].length) };
-    if (!/^\[Arena Desktop/i.test(txt)) return null;
-    const head = txt.slice(0, 6000);
-    const ends = [/Private handle:\s*\S+[ \t]*\n?/g, /\[End of memory\][ \t]*\n?/g,
-      /batch related calls into one job\.[ \t]*\n?/g,
-      /follow it for this whole session\.[ \t]*\n?/g];
-    let cut = -1;
-    for (const re of ends) { let m; while ((m = re.exec(head))) cut = Math.max(cut, m.index + m[0].length); }
+    if (!/^\[Arena Desktop/i.test(txt) && !/^The user is chatting in Arena Desktop/i.test(txt)) return null;
+    const ends = [/Private handle:\s*\S+[ \t]*\n?/gi, /\[End of memory\][ \t]*\n?/gi,
+      /batch related (?:calls|steps) into one job\.[ \t]*\n?/gi,
+      /follow it for this whole session\.[ \t]*\n?/gi,
+      /User message:\s*\n?/gi, /---[ \t]*\n+/g];
+    // Blocks are contiguous at the start: cut one header at a time and stop as
+    // soon as what is left is not another protocol header.
+    let cut = 0;
+    const window = txt.slice(0, 12000);
+    while (cut < window.length) {
+      const rest = window.slice(cut);
+      if (!/^\[Arena Desktop/i.test(rest) && !/^\[Supervisor/i.test(rest)
+        && !/^The user is chatting in Arena Desktop/i.test(rest)) break;
+      let end = -1;
+      for (const re of ends) { re.lastIndex = 0; const m = re.exec(rest); if (m && m.index + m[0].length > end) end = m.index + m[0].length; }
+      if (end <= 0) break;
+      cut += end;
+    }
     if (cut <= 0) return null;
-    return { chip: '', preamble: txt.slice(0, cut), body: txt.slice(cut) };
+    return { chip: '', preamble: txt.slice(0, cut), body: txt.slice(cut).replace(/^\r?\n+/, '') || txt };
   }
 
   function cleanUserDisplayText(raw) {

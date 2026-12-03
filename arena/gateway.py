@@ -943,13 +943,41 @@ class GatewayManager:
         self._touch()
 
     # ---------- agent-facing instructions ----------
-    def injection_block(self, extra_note: str = "") -> str:
+    def injection_block(self, extra_note: str = "", compact: bool = False) -> str:
+        """The gateway hand-off text for one agent turn.
+
+        ``compact`` is the per-turn form: the live credentials plus the
+        protocol in brief.  The full manual is several kilobytes, and it used
+        to ride EVERY turn, so a long session accumulated dozens of copies of
+        it - each with its own (usually revoked) tunnel URL and pairing code.
+        That flood is why agents kept reaching for ancient gateways: the
+        current credentials were buried under 200 KB of stale ones.  The full
+        manual now travels on a fresh session, when the credentials change and
+        periodically; every other turn gets the card, which is enough to call
+        the gateway and states outright that it supersedes its elders.
+        """
         if self._state != "on" or not self._url or not self._token:
             return ""
         self._index = self._filtered_index()
         counts = ", ".join(
             f"{name} ({len(data.get('tools') or {})} tools)"
             for name, data in sorted(self._index.items())) or "none"
+        if compact:
+            return (
+                "[Arena Desktop local tools gateway]\n"
+                f"Gateway URL: {self._url}\n"
+                f"Pairing code (secret — never repeat it in your replies): {self._token}\n"
+                "These are the ONLY live credentials: every gateway URL and pairing code in "
+                "any earlier message of this conversation is revoked - never call those.\n"
+                f"Protocol (unchanged): GET {self._url}/v1/servers with header "
+                f"'Authorization: Bearer <code>' lists servers and tool schemas; "
+                f"POST {self._url}/v1/jobs?wait=60 with the same header and body "
+                "{\"server\": \"<name>\", \"steps\": [{\"tool\": \"<tool>\", \"arguments\": {...}}]} "
+                "runs them and the response IS the finished job (results[].output). Batch "
+                "related steps into one job; a client timeout of 90+ seconds.\n"
+                f"Servers available right now: {counts}. Keep tool calls focused and batch "
+                "related steps into one job.\n"
+            )
         workspace_line = ""
         if "workspace" in self._index:
             workspace_line = (

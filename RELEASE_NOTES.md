@@ -1,3 +1,13 @@
+## Arena Desktop v6.12.19
+
+### Fixed in 6.12.19 (the message pipeline itself: doubled transcripts, ancient gateways)
+
+- **Refresh no longer doubles a conversation.** Arena's session snapshot is a sliding window over the LAST turns, while the desktop keeps the whole history — and the merge only ever tried to align them at turn 0, so on any long chat nothing matched and the entire window was appended again as "new" turns. Field evidence: one chat went 44 → 46 → 50 turns across three refreshes while the agent's own transcript stayed correct. The merge now finds the window's real offset inside the local history, merges those turns in place and appends only what is genuinely new.
+- **The injected protocol preamble is stripped from imported turns.** The desktop sends `[Arena Desktop memory/gateway/sub-agents …] + your message` but stores only your message; Arena returns the text it received, so the same turn looked like 5397 characters remotely and 546 locally — a constant 4851-character difference — and no comparison could ever match. Both sides are now normalised before merging, imported turns are stored clean, and already-corrupted chats are repaired on the next refresh: the preamble-laden duplicate of a turn collapses into the clean one, keeping the desktop-only tool cards. Genuinely repeated messages ("continue" three times) are never collapsed — only the preamble variant of a turn counts as a duplicate.
+- **Agents stop reaching for ancient gateways.** The full gateway manual (~5 KB, with its own tunnel URL and pairing code) rode every single turn, so a long session accumulated dozens of credential sets, most of them revoked — the live one was buried under ~200 KB of stale ones. Every turn still carries the live URL and pairing code, but as a compact card that states outright it revokes every earlier one; the full manual now travels only on a fresh session, when the credentials actually change, and every 8th turn.
+- **The frontend marker list matches the backend.** It looked for "batch related calls into one job" while the gateway block ends with "batch related **steps** into one job", so the whole manual stayed visible inside the user's own bubble; blocks are now cut one header at a time with the shared marker set.
+- Handoff logs name the form that was sent (`form=full|compact, turn=N`) alongside the chat id.
+
 ## Arena Desktop v6.12.18
 
 ### Fixed in 6.12.18 (ancient gateways in agent turns + the bearer token button)

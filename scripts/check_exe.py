@@ -107,8 +107,17 @@ def build_checks(modules, entries):
     na = modules.get("arena.native_agent", b"")
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.12.18", b"6.12.18" in app))
+    checks.append(("app: APP_VERSION 6.12.19", b"6.12.19" in app))
     gw = modules.get("arena.gateway", b"")
+    hs = modules.get("arena.history_sync", b"")
+    checks.append(("6.12.19: transcript merge strips the injected preamble + aligns the tail window",
+                   b"strip_injected_preamble" in hs and b"_aligned_window" in hs
+                   and b"_collapse_preamble_duplicates" in hs
+                   and b"batch related (?:calls|steps) into one job" in hs
+                   and b"batch related (?:calls|steps) into one job" in app_js))
+    checks.append(("6.12.19: compact per-turn credential card, full manual only on change",
+                   b"compact" in gw and b"ONLY live credentials" in gw
+                   and b"_GATEWAY_MANUAL_EVERY" in app))
     checks.append(("6.12.18: supersede line against stale gateway blocks + Copy token button",
                    b"SUPERSEDES every gateway URL" in gw and b"Copy token" in app_js))
     checks.append(("6.12.17: suspect-edge on-demand probe + down-note + GUI deadlock guard",

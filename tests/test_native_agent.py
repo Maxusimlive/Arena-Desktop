@@ -656,3 +656,132 @@ def test_build_append_body_carries_metadata():
     meta = body["payload"]["message"]["metadata"]
     assert meta["uploads"][0]["key"] == "cas/users/u1/abc"
     assert meta["manifestNodeId"] is None
+
+
+# v6.12.19 ---------------------------------------------------------------
+# Field evidence (desktop-27.log, chat 466b60b9): the local transcript held
+# 44-50 turns while Arena's snapshot returned a 20-turn window, and every
+# refresh APPENDED that window again - "local shape 44 | remote shape 20 |
+# merged shape 44", then 46, then 50.  Two causes, both in the merge logic:
+# the imported user turns still carried the injected protocol preamble (5397
+# chars vs the 546 the desktop saved, a constant 4851-char difference), so no
+# signature ever matched; and alignment was only tried at offset 0, while the
+# snapshot is a window over the TAIL of the conversation.
+_PREAMBLE = (
+    "[Arena Desktop memory — persistent notes shared across chats. Treat them "
+    "as established facts, decisions and preferences.]\nGeneral memory (all projects):\n"
+    + "m" * 2200 + "\n[End of memory]\n\n"
+    + "[Arena Desktop local tools gateway]\nFor this session you can run tools on the "
+    "user's own computer through a temporary secure gateway the user enabled.\n"
+    "Gateway URL: https://roof-solve-ranger-cancel.trycloudflare.com\n"
+    "Pairing code (secret — never repeat it in your replies): b48f045a\n"
+    + "g" * 2200
+    + "Keep tool calls focused and batch related steps into one job.\n\n"
+    + "[Arena Desktop sub-agents]\nYou may launch up to six native Arena Agent children.\n"
+    "Private handle: 9f3c1a\n\n")
+
+
+def test_strip_injected_preamble_removes_every_protocol_block():
+    from arena import history_sync
+
+    assert history_sync.strip_injected_preamble(_PREAMBLE + "сделай отчёт") == "сделай отчёт"
+    # No header: untouched, whatever the text contains.
+    assert history_sync.strip_injected_preamble("just a message") == "just a message"
+    assert history_sync.strip_injected_preamble("") == ""
+    # A digest block ends by announcing the user message.
+    digest = ("[Arena Desktop — continued conversation]\nThis chat continues an earlier "
+              "conversation.\n\nUser message:\n")
+    assert history_sync.strip_injected_preamble(digest + "продолжай") == "продолжай"
+    # Memory only.
+    memory = ("[Arena Desktop memory — persistent notes]\nGeneral memory:\nnote\n"
+              "[End of memory]\n\n")
+    assert history_sync.strip_injected_preamble(memory + "hi") == "hi"
+    # A preamble that would swallow the whole message keeps the original.
+    assert history_sync.strip_injected_preamble(
+        "[Arena Desktop local tools gateway]\nPrivate handle: x\n") == \
+        "[Arena Desktop local tools gateway]\nPrivate handle: x\n"
+
+
+def test_refresh_merge_strips_preamble_and_never_duplicates_the_window():
+    from arena import history_sync
+
+    local, remote = [], []
+    for index in range(12):
+        question = f"вопрос {index} " + "z" * 300
+        answer = f"ответ {index} " + "w" * 2000
+        local.append({"role": "user", "text": question})
+        local.append({"role": "assistant", "text": answer, "text_b": "",
+                      "names": {"a": "Agent", "b": None},
+                      "tools": [{"tool": "run_cmd"}] * (30 + index % 3)})
+        remote.append({"role": "user", "text": _PREAMBLE + question})
+        remote.append({"role": "assistant", "text": answer, "text_b": "",
+                       "names": {"a": None, "b": None}})
+
+    # The snapshot is the last 8 turns of the session: an offset window.
+    merged, added = history_sync.merge_messages(local, remote[-8:])
+    assert added == 0 and len(merged) == 24
+    users = [m["text"] for m in merged if m["role"] == "user"]
+    assert users == [m["text"] for m in local if m["role"] == "user"]
+    assert not any(t.startswith("[Arena Desktop") for t in users)
+    # Desktop-only details survive the merge.
+    assert merged[1]["tools"] == [{"tool": "run_cmd"}] * 30
+    assert merged[1]["names"] == {"a": "Agent", "b": None}
+
+    # New turns past the local end are still appended, exactly once.
+    merged2, added2 = history_sync.merge_messages(merged, remote[-4:] + [
+        {"role": "user", "text": _PREAMBLE + "новый вопрос"},
+        {"role": "assistant", "text": "новый ответ", "text_b": ""}])
+    assert added2 == 2 and len(merged2) == 26
+    assert merged2[-2]["text"] == "новый вопрос"
+    assert merged2[-1]["text"] == "новый ответ"
+    # Idempotent: the same snapshot again changes nothing.
+    merged3, added3 = history_sync.merge_messages(merged2, remote[-4:])
+    assert added3 == 0 and len(merged3) == 26
+
+
+def test_refresh_merge_repairs_an_already_doubled_transcript():
+    """Chats corrupted by the old merge hold each turn twice: the clean local
+    copy and the appended preamble-laden Arena copy. Refresh must collapse them
+    instead of growing the transcript further."""
+    from arena import history_sync
+
+    clean, laded = [], []
+    for index in range(6):
+        question = f"вопрос {index}"
+        answer = f"ответ {index} " + "w" * 500
+        clean += [{"role": "user", "text": question},
+                  {"role": "assistant", "text": answer, "text_b": "",
+                   "names": {"a": "Agent", "b": None}, "tools": [{"tool": "ls"}]}]
+        laded += [{"role": "user", "text": _PREAMBLE + question},
+                  {"role": "assistant", "text": answer, "text_b": "",
+                   "names": {"a": None, "b": None}}]
+    corrupted = clean + laded[4:]          # what the old merge produced
+    assert len(corrupted) == 20
+
+    merged, added = history_sync.merge_messages(corrupted, laded[-4:])
+    assert added == 0 and len(merged) == 12
+    assert [m["text"] for m in merged] == [m["text"] for m in clean]
+    assert all(not str(m.get("text", "")).startswith("[Arena Desktop") for m in merged)
+    assert merged[3]["tools"] == [{"tool": "ls"}]      # local details kept
+    assert merged[3]["names"] == {"a": "Agent", "b": None}
+
+
+def test_refresh_merge_keeps_genuine_repeated_messages():
+    """The same short message sent several times is normal; only the
+    preamble variant of a turn counts as a duplicate."""
+    from arena import history_sync
+
+    local = [{"role": "user", "text": "продолжай"},
+             {"role": "assistant", "text": "делаю A", "text_b": ""},
+             {"role": "user", "text": "продолжай"},
+             {"role": "assistant", "text": "делаю B", "text_b": ""},
+             {"role": "user", "text": "продолжай"},
+             {"role": "assistant", "text": "делаю C", "text_b": ""}]
+    remote = [{"role": "user", "text": _PREAMBLE + "продолжай"},
+              {"role": "assistant", "text": "делаю C", "text_b": ""},
+              {"role": "user", "text": _PREAMBLE + "готово?"},
+              {"role": "assistant", "text": "да", "text_b": ""}]
+    merged, added = history_sync.merge_messages(local, remote)
+    assert [m["text"] for m in merged if m["role"] == "user"] == \
+        ["продолжай", "продолжай", "продолжай", "готово?"]
+    assert added == 2 and len(merged) == 8

@@ -2942,7 +2942,7 @@ def test_native_prefix_rides_inline_not_as_guide_file(web, tmp_path, monkeypatch
     engine = _FakeNativeChatEngine()
     monkeypatch.setattr(appmod, "ENGINE", engine)
     block = "[Arena Desktop] Agent Gateway up. Private handle: gw-xyz"
-    monkeypatch.setattr(appmod, "_gateway_injection", lambda data, cfg=None: block)
+    monkeypatch.setattr(appmod, "_gateway_injection", lambda data, cfg=None, compact=False: block)
     monkeypatch.setattr(appmod, "_gateway_session_key", lambda: "key-9")
     monkeypatch.setattr(appmod, "_chosen_ws", lambda: str(tmp_path))
     monkeypatch.setattr(appmod.requests, "get",
@@ -3446,8 +3446,8 @@ def test_gateway_injection_gating(web, monkeypatch):
         def clear_public_suspect(self):
             pass
 
-        def injection_block(self):
-            return "[gateway block]"
+        def injection_block(self, extra_note="", compact=False):
+            return "[gateway block compact]" if compact else "[gateway block]"
 
     monkeypatch.setattr(appmod, "_gateway", lambda: FakeMgr())
     monkeypatch.setattr(appmod, "_gateway_servers", lambda cfg=None: ["blender"])
@@ -4009,7 +4009,7 @@ def test_gateway_block_reinjected_when_session_changes(web, monkeypatch):
     monkeypatch.setattr(appmod, "ENGINE", engine)
     block = "[gateway block v1]"
     key = {"value": "key-1"}
-    monkeypatch.setattr(appmod, "_gateway_injection", lambda data, cfg=None: block)
+    monkeypatch.setattr(appmod, "_gateway_injection", lambda data, cfg=None, compact=False: block)
     monkeypatch.setattr(appmod, "_gateway_session_key", lambda: key["value"])
     appends = []
     monkeypatch.setattr(appmod.requests, "get",
@@ -4049,6 +4049,75 @@ def test_gateway_block_reinjected_when_session_changes(web, monkeypatch):
         "agent_backend": "arena", "timezone": "Europe/Moscow"}))
     assert appends[-1][1]["payload"]["message"]["parts"][0]["text"].startswith(block)
     assert appmod._load_chat(chat_id)["gateway_session"] == "key-2"
+
+
+def test_gateway_full_manual_only_when_credentials_change(web, monkeypatch):
+    """v6.12.19: the full gateway manual used to ride EVERY turn (~5 KB), so a
+    long session piled up dozens of copies, each with its own revoked tunnel
+    URL and pairing code - and the agent kept calling an ancient one.  The
+    manual now travels on a fresh session, when the credentials change and
+    every _GATEWAY_MANUAL_EVERY-th turn; the other turns carry the compact
+    card, which still holds the live URL + code."""
+    appmod, c, *_ = web
+    engine = _FakeNativeChatEngine()
+    monkeypatch.setattr(appmod, "ENGINE", engine)
+    forms = []
+    key = {"value": "key-1"}
+
+    class _Mgr:
+        def summary(self):
+            return {"state": "on"}
+
+        def status(self, include_pairing=False):
+            return {"state": "on", "url": "https://gw.test"}
+
+    monkeypatch.setattr(appmod, "_gateway", lambda: _Mgr())
+    monkeypatch.setattr(appmod, "_gateway_session_key", lambda: key["value"])
+    monkeypatch.setattr(appmod, "_gateway_injection",
+                        lambda data, cfg=None, compact=False:
+                        (forms.append("compact" if compact else "full"),
+                         "[card]" if compact else "[manual]")[1])
+    monkeypatch.setattr(appmod.requests, "get",
+                        lambda url, headers=None, stream=False, timeout=None:
+                        _FakeStreamResp(_native_lines("OK")))
+    appends = []
+
+    class _AppendResp:
+        status_code = 200
+
+        def json(self):
+            return {"seq": 1}
+
+    monkeypatch.setattr(appmod.requests, "post",
+                        lambda url, headers=None, json=None, timeout=None:
+                        (appends.append((url, json)), _AppendResp())[1])
+
+    def send(text, chat_id=None):
+        body = {"message": text, "mode": "agent", "modality": "text",
+                "agent_backend": "arena", "timezone": "Europe/Moscow"}
+        if chat_id:
+            body["chat_id"] = chat_id
+        return events(c.post("/api/chat", json=body))[0]["chat_id"]
+
+    chat_id = send("Start")
+    assert forms == ["full"]                      # a fresh session gets the manual
+    sent = appends[-1][1]["payload"]["message"]["parts"][0]["text"] if appends else ""
+
+    send("Next", chat_id)
+    assert forms[-1] == "compact"                 # same credentials: the card
+    follow = appends[-1][1]["payload"]["message"]["parts"][0]["text"]
+    assert follow.startswith("[card]") and "Next" in follow
+
+    key["value"] = "key-2"
+    send("Again", chat_id)
+    assert forms[-1] == "full"                    # new credentials: the manual again
+
+    key["value"] = "key-3"
+    monkeypatch.setattr(appmod, "_GATEWAY_MANUAL_EVERY", 2)
+    send("Fourth", chat_id)
+    assert forms[-1] == "full"                    # periodic refresh of the manual
+    send("Fifth", chat_id)
+    assert forms[-1] == "compact"
 
 
 def test_gateway_silent_death_recreated_before_injection(web, monkeypatch):
@@ -4093,8 +4162,8 @@ def test_gateway_silent_death_recreated_before_injection(web, monkeypatch):
             calls.append("start")
             return {"state": "on"}
 
-        def injection_block(self, extra_note=""):
-            return "[gw block]"
+        def injection_block(self, extra_note="", compact=False):
+            return "[gw block compact]" if compact else "[gw block]"
 
     cfg = {"gateway_enabled": True, "gateway_auto": True, "gateway_servers": ["ws"]}
     monkeypatch.setattr(appmod, "_gateway_servers", lambda cfg=None: ["ws"])
@@ -4195,7 +4264,7 @@ def test_midturn_gateway_failure_recreates_gateway(web, monkeypatch, caplog):
     recreated = []
     monkeypatch.setattr(appmod, "_gateway_recreate_async",
                         lambda reason: recreated.append(reason))
-    monkeypatch.setattr(appmod, "_gateway_injection", lambda data, cfg=None: "")
+    monkeypatch.setattr(appmod, "_gateway_injection", lambda data, cfg=None, compact=False: "")
     monkeypatch.setattr(appmod, "_gateway_session_key", lambda: "")
 
     class _FakeMgr:
@@ -4505,7 +4574,7 @@ def test_native_subagents_use_distinct_gateways_and_file_bridge(web, monkeypatch
         def start(self, servers, wait_seconds=0, **kwargs):
             assert servers == ['workspace']
             return {'state': 'on', 'pairing': f'child-secret-{self.number}'}
-        def injection_block(self):
+        def injection_block(self, extra_note="", compact=False):
             return f'gateway-{self.number} child-secret-{self.number}'
         def stop(self):
             pass

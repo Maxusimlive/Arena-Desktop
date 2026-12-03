@@ -1,3 +1,11 @@
+## Arena Desktop v6.12.18
+
+### Fixed in 6.12.18 (ancient gateways in agent turns + the bearer token button)
+
+- **Every fresh gateway block now explicitly SUPERSEDES older ones.** A long arena.ai session keeps one block per turn in its own history; when a turn went out without a fresh block (gateway down or rate-limit backoff), the newest credentials the agent could see were ancient revoked ones - and it called them. The block now carries a line invalidating every URL/pairing code that appears earlier in the conversation.
+- **Copy token button** on the Agent Integrations gateway card, next to Copy URL: one click copies the live bearer pairing code (with a "this is a live secret" toast).
+- **Handoff logs carry the chat id** (`handed to continued native chat <chat> (key=…)`) so a cross-chat mix-up, if any, is pinpointable from the next log instead of guessed.
+
 ## Arena Desktop v6.12.17
 
 ### Fixed in 6.12.17 (stale/missing gateway data in agent turns + the open/close freeze)

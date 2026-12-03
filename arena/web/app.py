@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.17"
+APP_VERSION = "6.12.18"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -11512,8 +11512,8 @@ def _api_chat_impl():
                 native_prefix += gateway_block + "\n"
                 gateway_key = current_key
                 LOG.info("gateway: per-turn session block handed to %s native "
-                         "chat (key=%s)", "new" if fresh_session else "continued",
-                         current_key[:8])
+                         "chat %s (key=%s)", "new" if fresh_session else "continued",
+                         chat_id[:8], current_key[:8])
             if gateway_block and data.get("tools") is not False:
                 handle = _register_subagent_context(chat_id, client, tz)
                 if handle:

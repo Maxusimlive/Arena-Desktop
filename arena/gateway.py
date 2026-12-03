@@ -973,6 +973,14 @@ class GatewayManager:
             "temporary secure gateway the user enabled.\n"
             f"Gateway URL: {self._url}\n"
             f"Pairing code (secret — never repeat it in your replies): {self._token}\n"
+            # v6.12.18: a long arena session accumulates one block per turn in
+            # its own history. When a turn went out without a fresh block
+            # (gateway down/backoff), the NEWEST block the agent could see was
+            # an ancient one - and it happily called revoked tunnels. This
+            # line makes every fresh block explicitly invalidate its elders.
+            "This block SUPERSEDES every gateway URL or pairing code that appears "
+            "earlier in this conversation - those sessions are revoked. Always "
+            "use the URL and code from THIS block.\n"
             "How to use:\n"
             "1. GET {url}/v1/servers with header 'Authorization: Bearer <code>' ONCE to list "
             "servers, tools and their JSON input schemas (or call `desktop_connectors` directly; "

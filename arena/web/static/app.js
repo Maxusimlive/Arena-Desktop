@@ -10176,6 +10176,14 @@ You can start with a more structured option: one script, short captions, and a c
                 onclick: async () => { await copyText(session.url); toast('Gateway URL copied.', 'success'); }
               }, iconEl('copy'), el('span', { text: 'Copy URL' })));
             }
+            if (session.pairing) {
+              // v6.12.18: the bearer token, one click away (the user asked).
+              // It is a live secret: the toast says so.
+              gwCtrlStrip.appendChild(el('button', {
+                class: 'agent-hub-action-btn', type: 'button',
+                onclick: async () => { await copyText(session.pairing); toast('Bearer token copied - it is a live secret, share with care.', 'success'); }
+              }, iconEl('copy'), el('span', { text: 'Copy token' })));
+            }
             gwCtrlStrip.appendChild(el('button', {
               class: 'agent-hub-action-btn is-danger', type: 'button',
               onclick: async () => { await API.stopGateway().catch(() => undefined); toast('Gateway stopped.', 'info', 'Agent Gateway'); void fill(); }

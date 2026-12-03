@@ -4063,7 +4063,7 @@ def test_gateway_silent_death_recreated_before_injection(web, monkeypatch):
             calls.append(f"stop:{reason}")
             return {"state": "off"}
 
-        def start(self, servers, wait_seconds=0, preferred_protocol=None, **kwargs):
+        def start(self, servers, wait_seconds=0, preferred_protocol=None):
             calls.append("start")
             return {"state": "on"}
 
@@ -4129,75 +4129,6 @@ def test_native_hard_stop_sends_marker_and_kills_shell(web, monkeypatch):
     assert not thread.is_alive()
     assert len(appends) == 2 and all(a == {"kind": "stop"} for a in appends)
     assert killed == ["gateway", chat]
-
-
-def test_gateway_transport_registry_and_config_endpoint(web):
-    """v6.12.13: the transport picker persists the choice, publishes it on
-    /api/gateway and refuses soon/unknown lanes."""
-    appmod, c, *_ = web
-    from arena import gateway as gw_mod
-    assert {"cloudflared", "localhost_run", "pinggy", "serveo",
-            "bore", "named", "hf_relay"} <= set(gw_mod.TRANSPORTS)
-    spec, url_re = gw_mod.SSH_TUNNELS["localhost_run"]
-    assert "80:127.0.0.1:1234" in [p.format(port=1234) for p in spec]
-    assert url_re.search("see https://quiet-fox-12.lhr.pub for output")
-
-    before = c.get("/api/gateway").get_json()
-    assert before["configured"] is False and not before["transport"]
-
-    r = c.post("/api/gateway/config", json={"transport": "localhost_run", "opts": {}})
-    assert r.status_code == 200
-    assert appmod.load_config()["gateway_transport"] == "localhost_run"
-    body = c.get("/api/gateway").get_json()
-    assert body["transport"] == "localhost_run" and body["configured"] is True
-    pick = next(t for t in body["transports"] if t["id"] == "localhost_run")
-    assert pick["selected"] is True
-
-    assert c.post("/api/gateway/config", json={"transport": "nope"}).status_code == 400
-
-    # v6.12.14: the relay lane is live - it demands the Space URL and
-    # generates the secret itself on the first save.
-    r = c.post("/api/gateway/config", json={"transport": "hf_relay",
-                                            "opts": {"url": ""}})
-    assert r.status_code == 400
-    assert r.get_json()["code"] == "relay_url_missing"
-    r = c.post("/api/gateway/config", json={
-        "transport": "hf_relay",
-        "opts": {"url": "https://me-arena-relay.hf.space"}})
-    assert r.status_code == 200
-    saved = r.get_json()["opts"]
-    assert saved["url"] == "https://me-arena-relay.hf.space"
-    assert len(saved["secret"]) >= 16
-    assert appmod.load_config()["gateway_relay_secret"] == saved["secret"]
-
-
-def test_gateway_ssh_tunnels_all_speak_443():
-    """Field logs: port 22 is black-holed on the user's network - every ssh
-    lane must dial 443 or it burns its budget in total silence."""
-    from arena import gateway as gw_mod
-    for name, (spec, _url_re) in gw_mod.SSH_TUNNELS.items():
-        assert "443" in spec, name
-
-
-def test_gateway_transport_fallback_is_not_a_death_and_ladder_is_guarded():
-    """v6.12.14: the ladder's own stop() must not raise the 'gateway died'
-    dialog, and a stale attempt must never fire the fallback."""
-    from arena.gateway import GatewayManager
-    mgr = GatewayManager(tool_index=lambda: {}, call_tool=lambda *_: "ok",
-                         approve=lambda *_: True, cloudflared_path=lambda: None)
-    mgr._state = "starting"
-    mgr.stop("transport fallback")
-    assert mgr._died is None and mgr.summary()["state"] == "off"
-
-    # _start_hf_relay refuses to dial without both halves of the address.
-    mgr2 = GatewayManager(tool_index=lambda: {}, call_tool=lambda *_: "ok",
-                          approve=lambda *_: True, cloudflared_path=lambda: None)
-    mgr2._transport_opts = {"url": "", "secret": ""}
-    try:
-        mgr2._start_hf_relay(mgr2._generation)
-        raise AssertionError("expected RuntimeError")
-    except RuntimeError as e:
-        assert "Space URL" in str(e) or "secret" in str(e)
 
 
 def test_gateway_token_grace_window():

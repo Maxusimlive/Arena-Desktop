@@ -1,28 +1,3 @@
-## Arena Desktop v6.12.14
-
-### Added in 6.12.14 (the HF relay is real; the field-log bugs are fixed)
-
-- **Hugging Face Spaces relay is live** - no more "next release" stub. The new `relay/` folder is a complete free Space (Docker, ~140 lines of aiohttp): deploy it once, paste the Space URL into Settings -> Gateway, the secret generates itself. The desktop dials OUT over WebSocket, the agent gets a **stable address** `https://<space>.hf.space/_relay/gw/<key>/...` with no tunnel binary, no inbound ports and automatic reconnects (25 s heartbeat keeps the free Space awake). Instructions: `relay/README.md`.
-- **All SSH tunnels now dial port 443** (localhost.run, Pinggy, Serveo). Field logs showed port 22 silently black-holed on Russian ISPs: ssh printed nothing and the transport burned its whole minute-long budget for no reason.
-
-### Fixed in 6.12.14 (everything the desktop-24 log reported)
-
-- **`POST /api/gateway/start` no longer hangs 100-116 seconds** when the chosen transport is dead: a silent ssh/bore lane is abandoned after 30 s, and the cloudflared fallback now runs in the background (the API answers `starting` immediately, the card keeps polling).
-- **The fallback ladder no longer races a fresh start**: it only fires while the very same attempt still owns the session - the log's "serveo did not come up; falling back" *after* the user had already switched transports is gone.
-- **Honest messages**: "stopping (cloudflared did not provide an address)" and "cloudflared: <line>" now name the transport that is actually running (`localhost_run did not provide an address`, `serveo: <line>`, ...), and the doubled "gateway: gateway:" log prefix is gone.
-- **A planned transport fallback no longer marks the session as "died"** - no spurious death dialog while the ladder is doing exactly what it was built for.
-- The QUIC->HTTP/2 retry stays where it belongs (cloudflared only); the watchdog can no longer fire it from under an ssh/bore/named/relay session.
-
-## Arena Desktop v6.12.13
-
-### Added in 6.12.13 (the gateway transport is now a choice, not a fate)
-
-- **Settings -> Gateway gained a transport picker**, connector-style rows without custom entries: Cloudflare quick tunnel (the classic), localhost.run / Pinggy / Serveo anonymous SSH tunnels (system OpenSSH, nothing to install), bore.pub, your own Cloudflare named tunnel (token + hostname fields), and a greyed "next release" row for the Hugging Face Spaces relay.
-- **Agent Integrations gateway card gained a Configure button** that jumps straight to that picker, and shows a red **Setup required** badge while no transport is chosen.
-- **The composer warns before you type:** while the gateway is enabled but unconfigured, a banner above the message box says the gateway needs configuring, with a Configure button of its own.
-- **Failure ladder:** if the chosen transport spends its whole start budget without a healthy public address, the gateway falls back to the Cloudflare quick tunnel once per attempt and says so in the logs/status (`fallback_from`), so the agent is never left tool-less because one vendor rate-limited you.
-- SSH/bore lanes parse their public address from the process output, keep the same pairing auth and watchdog/self-heal/grace machinery, and never trigger the QUIC->HTTP/2 ladder (that belongs to cloudflared alone).
-
 ## Arena Desktop v6.12.12
 
 ### Added in 6.12.12 (the gateway is finally observable - and heals itself)

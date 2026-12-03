@@ -174,16 +174,7 @@ def _find_preview_url(val):
 
 
 from arena import agent, components, connectors, contracts, crypto, desktop_connectors, history_sync, native_agent, permissions, workspace
-from arena import gateway as gateway_mod
 from arena.gateway import GatewayManager
-
-# v6.12.13: where each transport's extra field lives in the config file.
-_GW_OPT_KEY = {"token": "gateway_named_token", "host": "gateway_named_host",
-               "url": "gateway_relay_url", "secret": "gateway_relay_secret"}
-
-
-def _gateway_transport_opts(cfg) -> dict:
-    return {field: cfg.get(key) or "" for field, key in _GW_OPT_KEY.items()}
 from arena.native_subagents import NativeSubagentPool
 from arena.api import generate_uuidv7
 from arena.auth import get_clipboard_text
@@ -348,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.14"
+APP_VERSION = "6.12.12"
 
 # The WebView2 profile survives updates, so index.html's asset URLs are
 # stamped with the running version at serve time (see `index()`).
@@ -1963,34 +1954,6 @@ def api_gateway():
     except Exception:
         pass
     workspace_root = _chosen_ws()
-    # v6.12.13: transport picker. The choice stays empty until the user picks
-    # a lane in Settings -> Gateway; an empty choice is what the Agent
-    # Integrations card flags as "Setup required" (and what the composer
-    # banner warns about). Starting still defaults to the quick tunnel so
-    # nothing regresses for users who ignore the banner.
-    selected = cfg.get("gateway_transport")
-    transports = []
-    for tid, spec in gateway_mod.TRANSPORTS.items():
-        needs = spec.get("needs")
-        if needs == "ssh":
-            has_bin = gateway_mod.ssh_binary() is not None
-        elif needs == "bore":
-            has_bin = shutil.which("bore") is not None
-        elif needs == "cloudflared":
-            has_bin = bool(components.cloudflared_path())
-        elif needs == "relay":
-            # v6.12.14: the relay lane needs no binary - just the Space URL.
-            has_bin = bool(str(cfg.get("gateway_relay_url") or "").strip())
-        else:
-            has_bin = True
-        transports.append({
-            "id": tid, "label": spec["label"], "note": spec["note"],
-            "available": has_bin, "soon": bool(spec.get("soon")),
-            "needs": needs or "",
-            "fields": list(spec.get("fields") or ()),
-            "selected": selected == tid,
-            "opts": {f: cfg.get(_GW_OPT_KEY[f]) or "" for f in (spec.get("fields") or ())},
-        })
     return jsonify({
         "enabled": _gateway_enabled(cfg),
         "auto": cfg.get("gateway_auto") is not False,
@@ -2001,57 +1964,8 @@ def api_gateway():
             "folder": str(workspace_root) if workspace_root is not None else "",
             "exposed": _gateway_workspace_on(cfg),
         },
-        "transport": selected,
-        "configured": bool(selected),
-        "transports": transports,
         "session": _gateway().status(include_pairing=True),
     })
-
-
-@app.route("/api/gateway/config", methods=["POST"])
-def api_gateway_config():
-    """v6.12.13: pick how the gateway goes public (Settings -> Gateway)."""
-    data = request.get_json(silent=True) or {}
-    tid = str(data.get("transport") or "")
-    spec = gateway_mod.TRANSPORTS.get(tid)
-    if spec is None:
-        return jsonify({"error": "Unknown gateway transport.", "code": "bad_transport"}), 400
-    if spec.get("soon"):
-        return jsonify({"error": "This transport ships in the next release.",
-                        "code": "transport_soon"}), 409
-    opts = dict(data.get("opts") or {})
-    cfg = load_config()
-    if tid == "hf_relay":
-        # v6.12.14: the relay lane is live. The Space URL is mandatory; the
-        # secret generates itself the first time so the user never has to
-        # invent one (relay/README.md).
-        url = str(opts.get("url") or "").strip()
-        if not url:
-            return jsonify({"error": "Paste your Hugging Face Space URL first "
-                                     "(deploy the relay/ folder - see its README).",
-                            "code": "relay_url_missing"}), 400
-        if not str(opts.get("secret") or cfg.get("gateway_relay_secret") or "").strip():
-            opts["secret"] = secrets.token_urlsafe(16)
-    cfg["gateway_transport"] = tid
-    for field in (spec.get("fields") or ()):
-        cfg[_GW_OPT_KEY[field]] = str(opts.get(field) or "").strip()
-    save_config(cfg)
-    mgr = _gateway()
-    if mgr.summary()["state"] == "on":
-        def _restart():
-            try:
-                mgr.stop("transport changed in settings")
-                servers = _gateway_servers(cfg)
-                if servers:
-                    mgr.start(servers, wait_seconds=65,
-                              preferred_protocol=_gateway_preferred_protocol(cfg),
-                              transport=tid,
-                              transport_opts=_gateway_transport_opts(cfg))
-            except Exception:
-                LOG.exception("gateway: transport switch restart failed")
-        threading.Thread(target=_restart, daemon=True).start()
-    return jsonify({"ok": True, "transport": tid,
-                    "opts": {f: cfg[_GW_OPT_KEY[f]] for f in (spec.get("fields") or ())}})
 
 
 @app.route("/api/gateway/start", methods=["POST"])
@@ -2065,9 +1979,7 @@ def api_gateway_start():
         return jsonify({"error": "Nothing to expose: enable a local MCP server under Connectors (Local MCP) or pick a Workspace folder first.",
                         "code": "no_servers"}), 400
     status = _gateway().start(servers, wait_seconds=65,
-                              preferred_protocol=_gateway_preferred_protocol(cfg),
-                              transport=cfg.get("gateway_transport") or "cloudflared",
-                              transport_opts=_gateway_transport_opts(cfg))
+                              preferred_protocol=_gateway_preferred_protocol(cfg))
     if status.get("state") == "on":
         _gateway_learn_protocol(status)
     if status["state"] == "starting":
@@ -5916,9 +5828,7 @@ def _gateway_injection(data, cfg=None) -> str:
     mgr = _gateway()
     if mgr.summary()["state"] != "on":
         status = mgr.start(servers, wait_seconds=70,
-                           preferred_protocol=_gateway_preferred_protocol(cfg),
-                           transport=cfg.get("gateway_transport") or "cloudflared",
-                           transport_opts=_gateway_transport_opts(cfg))
+                           preferred_protocol=_gateway_preferred_protocol(cfg))
         if status.get("state") == "on":
             _gateway_learn_protocol(status)
         else:
@@ -5932,9 +5842,7 @@ def _gateway_injection(data, cfg=None) -> str:
         LOG.info("gateway: silent death detected (health probe failed); recreating")
         mgr.stop("silent death: published url unreachable")
         status = mgr.start(servers, wait_seconds=70,
-                           preferred_protocol=_gateway_preferred_protocol(cfg),
-                           transport=cfg.get("gateway_transport") or "cloudflared",
-                           transport_opts=_gateway_transport_opts(cfg))
+                           preferred_protocol=_gateway_preferred_protocol(cfg))
         if status.get("state") == "on":
             _gateway_learn_protocol(status)
         else:
@@ -5972,9 +5880,7 @@ def _gateway_recreate_async(reason: str) -> None:
             if not servers and not isinstance(cfg.get("gateway_servers"), list):
                 servers = [desktop_connectors.GATEWAY_SERVER_NAME]
             status = mgr.start(servers, wait_seconds=70,
-                               preferred_protocol=_gateway_preferred_protocol(cfg),
-                               transport=cfg.get("gateway_transport") or "cloudflared",
-                               transport_opts=_gateway_transport_opts(cfg))
+                               preferred_protocol=_gateway_preferred_protocol(cfg))
             if status.get("state") == "on":
                 _gateway_learn_protocol(status)
             LOG.info("gateway: recreated (%s); new state=%s", reason, status.get("state"))

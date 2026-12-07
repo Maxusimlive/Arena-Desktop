@@ -7607,6 +7607,37 @@ You can start with a more structured option: one script, short captions, and a c
     let name;
     let sub;
     let avatarClass = '';
+    if (state.track === 'qwen') {
+      // The Qwen track shows the Qwen identity, never the arena.ai account:
+      // "not signed in" until the webview/attach flow lifts a session.
+      const q = qwenState();
+      name = q.connected ? (q.email || 'Qwen account') : 'Not signed in to Qwen';
+      sub = q.connected
+        ? `chat.qwen.ai session${q.source ? ` via ${q.source}` : ''}`
+        : 'Sign in - the session is lifted by itself, nothing is pasted';
+      if (els.accountName) els.accountName.textContent = name;
+      if (els.accountState) els.accountState.textContent = sub;
+      if (els.accountAvatar) {
+        els.accountAvatar.classList.toggle('is-anonymous', !q.connected);
+        els.accountAvatar.classList.toggle('is-demo', false);
+        els.accountAvatar.classList.remove('is-google');
+        els.accountAvatar.classList.toggle('is-qwen', q.connected);
+        delete els.accountAvatar.dataset.avatarUrl;
+        els.accountAvatar.textContent = q.connected ? 'Q' : '?';
+      }
+      if (els.accountDot) {
+        els.accountDot.classList.toggle('is-online', q.connected);
+        els.accountDot.classList.toggle('is-error', false);
+      }
+      if (els.accountButton) {
+        els.accountButton.setAttribute('aria-label', `Qwen: ${name}. ${sub}. Open accounts`);
+        els.accountButton.classList.toggle('is-signed-in', q.connected);
+        els.accountButton.classList.toggle('is-expired', !q.connected);
+        els.accountButton.hidden = false;
+        if (els.accountCheck) els.accountCheck.hidden = true;
+      }
+      return;
+    }
     if (state.track === 'own') {
       // API mode signs in to nobody: the credential is a key for a provider the
       // person chose, so that is what the sidebar says.
@@ -7620,6 +7651,7 @@ You can start with a more structured option: one script, short captions, and a c
         els.accountAvatar.classList.toggle('is-anonymous', !ready);
         els.accountAvatar.classList.toggle('is-demo', false);
         els.accountAvatar.classList.remove('is-google');
+        els.accountAvatar.classList.remove('is-qwen');
         delete els.accountAvatar.dataset.avatarUrl;
         els.accountAvatar.textContent = ready ? 'A' : '?';
       }
@@ -7656,6 +7688,7 @@ You can start with a more structured option: one script, short captions, and a c
         els.accountAvatar.classList.toggle('is-demo', false);
         delete els.accountAvatar.dataset.avatarUrl;
         els.accountAvatar.textContent = g.signedIn && g.expired ? '?' : 'G';
+        els.accountAvatar.classList.remove('is-qwen');
         els.accountAvatar.classList.add('is-google');
       }
       if (els.accountDot) {
@@ -7693,6 +7726,7 @@ You can start with a more structured option: one script, short captions, and a c
       return;
     }
     els.accountAvatar?.classList.remove('is-google');
+    els.accountAvatar?.classList.remove('is-qwen');
     if (state.demo) {
       name = state.authenticated ? (state.fullName || 'Demo User') : 'Not signed in';
       sub = state.authenticated ? 'Simulation · no tokens' : 'Demo mode';
@@ -10071,7 +10105,7 @@ You can start with a more structured option: one script, short captions, and a c
     const q = qwenState();
     if (!q._ui) {
       const gate = el('div', { class: 'system-banner', id: 'qwenGate', role: 'status', hidden: true });
-      gate.appendChild(el('span', { class: 'banner-icon' }, iconEl('plug')));
+      gate.appendChild(iconEl('plug', ' banner-icon'));
       const copy = el('div', { class: 'banner-copy' });
       copy.appendChild(el('strong', { text: 'Qwen is not connected yet' }));
       const sub = el('span', { id: 'qwenGateText',
@@ -10102,17 +10136,20 @@ You can start with a more structured option: one script, short captions, and a c
       const typeChip = el('button', { class: 'composer-chip', type: 'button',
         id: 'qwenTypeButton', hidden: true, 'aria-haspopup': 'listbox',
         'aria-expanded': 'false', 'aria-label': 'Qwen work type' });
-      typeChip.appendChild(el('span', {}, iconEl('spark')));
+      // Icons must be DIRECT children of the chip button: the chip is a flex
+      // row and only flex items honour the 13px icon width - a wrapper span
+      // stays inline and the svg blows up to its intrinsic size.
+      typeChip.appendChild(iconEl('spark'));
       const typeLabel = el('span', { class: 'chip-label', id: 'qwenTypeLabel', text: 'Agent mode' });
       typeChip.appendChild(typeLabel);
-      typeChip.appendChild(el('span', { class: 'chip-chevron' }, iconEl('chevron-down')));
+      typeChip.appendChild(iconEl('chevron-down', ' chip-chevron'));
       const modelChip = el('button', { class: 'composer-chip', type: 'button',
         id: 'qwenModelButton', hidden: true, 'aria-haspopup': 'listbox',
         'aria-expanded': 'false', 'aria-label': 'Qwen model' });
-      modelChip.appendChild(el('span', {}, iconEl('chart')));
+      modelChip.appendChild(iconEl('chart'));
       const modelLabel = el('span', { class: 'chip-label', id: 'qwenModelLabel', text: 'Model' });
       modelChip.appendChild(modelLabel);
-      modelChip.appendChild(el('span', { class: 'chip-chevron' }, iconEl('chevron-down')));
+      modelChip.appendChild(iconEl('chevron-down', ' chip-chevron'));
       typeChip.addEventListener('click', () => openQwenTypePopover(typeChip));
       modelChip.addEventListener('click', () => openQwenModelPopover(modelChip));
       if (toolbar && els.attachButton) {
@@ -10184,6 +10221,7 @@ You can start with a more structured option: one script, short captions, and a c
     }
     if (q.connected) { void qwenLoadChats(); }
     qwenSyncTrack();
+    updateAccountUI();
   }
 
   function qwenSyncTrack() {
@@ -10291,6 +10329,19 @@ You can start with a more structured option: one script, short captions, and a c
     qwenSyncTrack();
     void qwenRefreshState();
     renderQwenRail();
+  }
+
+  function qwenSignInFlow() {
+    const q = qwenState();
+    const ui = q._ui;
+    if (ui) {
+      ui.sub.textContent = 'A Qwen window opened inside the app - sign in there, this screen notices by itself.';
+      ui.gate.hidden = false;
+    }
+    qwenFetch('/api/qwen/web/window', {}).catch((e) => {
+      if (ui) ui.sub.textContent = errorMessage(e);
+    });
+    qwenPollGate();
   }
 
   async function qwenSend(text) {
@@ -12220,6 +12271,76 @@ You can start with a more structured option: one script, short captions, and a c
     }
   }
 
+  function buildQwenAccountMenu(content, render) {
+    // The Qwen track's account menu: the same card language as the arena and
+    // Google menus (image the user showed), but about the chat.qwen.ai session.
+    const q = qwenState();
+    content.appendChild(el('p', { class: 'account-menu-head', text: 'Qwen account' }));
+    content.appendChild(el('div', { class: `account-menu-row${q.connected ? ' is-current' : ''}` },
+      el('button', {
+        class: 'account-menu-main', type: 'button', 'data-popover-action': 'qwen-account',
+        onclick: () => {
+          closePopover(false);
+          if (!q.connected) void qwenSignInFlow();
+        }
+      },
+        el('span', { class: `account-avatar is-qwen${q.connected ? '' : ' is-expired'}`,
+          'aria-hidden': 'true', text: q.connected ? 'Q' : '?' }),
+        el('span', { class: 'account-menu-copy' },
+          el('span', { class: 'account-menu-email',
+            text: q.connected ? (q.email || 'Qwen account') : 'Qwen: not signed in' }),
+          el('span', { class: 'account-menu-sub', text: q.connected
+            ? `chat.qwen.ai session${q.source ? ` via ${q.source}` : ''}`
+            : 'Sign in - the session is lifted by itself, nothing is pasted' })),
+        q.connected
+          ? el('span', { class: 'account-current-label', text: 'Current' })
+          : el('span', { class: 'account-menu-chev', 'aria-hidden': 'true' },
+              iconEl('chevron-right'))
+        )));
+    if (!q.connected) {
+      content.appendChild(el('div', { class: 'account-menu-row' },
+        el('button', {
+          class: 'account-menu-main', type: 'button', 'data-popover-action': 'qwen-attach',
+          onclick: () => {
+            closePopover(false);
+            qwenFetch('/api/qwen/web/attach', {}).then(() => {
+              toast('Qwen session attached from this machine’s browsers.', 'success', 'Qwen connected');
+              void qwenRefreshState(); updateAccountUI();
+            }).catch((e) => toast(errorMessage(e), 'error', 'Qwen attach'));
+          }
+        },
+          el('span', { class: 'account-avatar', 'aria-hidden': 'true', text: '⇄' }),
+          el('span', { class: 'account-menu-copy' },
+            el('span', { class: 'account-menu-email', text: 'Attach from my browser' }),
+            el('span', { class: 'account-menu-sub',
+              text: 'Reads the qwen.ai cookie from Chrome/Edge/Brave/Firefox on this PC' })),
+          el('span', { class: 'account-menu-chev', 'aria-hidden': 'true' },
+            iconEl('chevron-right'))
+          )));
+    } else {
+      content.appendChild(el('div', { class: 'account-menu-row' },
+        el('button', {
+          class: 'account-menu-main', type: 'button', 'data-popover-action': 'qwen-forget',
+          onclick: () => {
+            closePopover(false);
+            qwenFetch('/api/qwen/web/forget', {}).then(() => {
+              q.connected = false; q.email = ''; q.chatId = '';
+              toast('Qwen session removed from this app.', 'success', 'Signed out of Qwen');
+              void qwenRefreshState(); updateAccountUI(); renderQwenRail();
+            }).catch((e) => toast(errorMessage(e), 'error', 'Qwen sign out'));
+          }
+        },
+          el('span', { class: 'account-avatar is-expired', 'aria-hidden': 'true', text: '⎋' }),
+          el('span', { class: 'account-menu-copy' },
+            el('span', { class: 'account-menu-email', text: 'Sign out of Qwen' }),
+            el('span', { class: 'account-menu-sub',
+              text: 'Forget the session stored in this app (the browser keeps its own)' })),
+          el('span', { class: 'account-menu-chev', 'aria-hidden': 'true' },
+            iconEl('chevron-right'))
+          )));
+    }
+  }
+
   function buildGoogleAccountMenu(content, render) {
     const google = googleIdentity();
     const accounts = state.google?.accounts || [];
@@ -12332,6 +12453,10 @@ You can start with a more structured option: one script, short captions, and a c
         buildGoogleAccountMenu(content, render);
         return;
       }
+      if (state.track === 'qwen') {
+        buildQwenAccountMenu(content, render);
+        return;
+      }
       content.appendChild(el('p', { class: 'account-menu-head', text: 'Accounts' }));
       const accounts = Array.isArray(state.accounts) ? state.accounts : [];
       if (!accounts.length) {
@@ -12438,6 +12563,17 @@ You can start with a more structured option: one script, short captions, and a c
       void loadGoogleStatus({ silent: true }).then(() => {
         if (content.isConnected) content._rerender?.();
       });
+      return;
+    }
+    if (state.track === 'qwen') {
+      void qwenFetch('/api/qwen/web/state').then((s) => {
+        const q = qwenState();
+        q.connected = Boolean(s && s.connected);
+        q.email = (s && s.email) || '';
+        q.source = (s && s.source) || '';
+        updateAccountUI();
+        if (content.isConnected) content._rerender?.();
+      }).catch(() => undefined);
       return;
     }
     void API.getAccounts?.().then((result) => {

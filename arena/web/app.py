@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.15.4"
+APP_VERSION = "6.15.5"
 
 # How many Arena message ids a chat remembers for the stream replay guard.
 # It used to be 40, which a single backlog cycle (899 records in the field)
@@ -2244,6 +2244,15 @@ def api_qwen_web_attach():
     LOG.info("qwen web: attached as %s from %s",
              result.get("email"), result.get("source"))
     return jsonify({"ok": True, **result})
+
+
+@app.route("/api/qwen/web/forget", methods=["POST"])
+def api_qwen_web_forget():
+    """Sign out of Qwen inside this app: drop the stored pair (the browsers
+    keep their own cookies)."""
+    _qwen_web_save({})
+    _QWEN_WEB_MODELS.update({"ts": 0.0, "models": [], "agent": []})
+    return jsonify({"ok": True})
 
 
 @app.route("/api/qwen/web/window", methods=["POST"])

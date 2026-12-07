@@ -15577,9 +15577,18 @@ You can start with a more structured option: one script, short captions, and a c
     els.navQwenMode?.addEventListener('click', () => {
       // Qwen mode is a bridge console, not a chat track: it opens its own
       // page (same server, same local token) and leaves the current track
-      // and chat exactly as they are.
+      // and chat exactly as they are. It must open INSIDE the app — a
+      // window.open('_blank') from WebView2 escapes to the external browser,
+      // so we ask the desktop bridge for a real in-app window and only fall
+      // back to same-window navigation (never the external browser).
       setModeMenuOpen(false);
-      window.open('/qwen', '_blank');
+      const bridge = window.pywebview && window.pywebview.api
+        && window.pywebview.api.open_app_page;
+      let opened = false;
+      if (typeof bridge === 'function') {
+        try { opened = Boolean(bridge('/qwen')); } catch (e) { opened = false; }
+      }
+      if (!opened) window.location.href = '/qwen';
     });
     els.navSeeMore?.addEventListener('click', () => {
       const more = $('#navMore');

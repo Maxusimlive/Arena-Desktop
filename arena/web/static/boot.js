@@ -76,7 +76,9 @@
       btn.addEventListener('click', () => install(check, btn));
       row.appendChild(btn);
     } else if (check.signin) {
-      const btn = el('button', 'primary', check.id === 'google' ? 'Sign in to Google' : 'Sign in to Arena');
+      const label = check.id === 'google' ? 'Sign in to Google'
+        : check.id === 'qwen' ? 'Sign in to Qwen' : 'Sign in to Arena';
+      const btn = el('button', 'primary', label);
       btn.title = 'Opens its own window — your settings stay as they are';
       btn.addEventListener('click', () => signIn(check, btn));
       row.appendChild(btn);
@@ -144,14 +146,36 @@
     if (!finished && !busy) window.setTimeout(refresh, POLL_MS);
   }
 
+  function openExternal(url) {
+    // The desktop window can't route window.open to the system browser; the
+    // pywebview bridge does. Fall back to a plain tab for browser builds.
+    const bridge = window.pywebview && window.pywebview.api && window.pywebview.api.open_url;
+    if (typeof bridge === 'function') {
+      try { if (bridge(url)) return true; } catch (e) { /* fall through */ }
+    }
+    try { window.open(url, '_blank', 'noopener'); return true; } catch (e) { return false; }
+  }
+
   async function install(check, btn) {
     const label = btn.textContent;
     btn.disabled = true;
     btn.textContent = 'Starting…';
     busy = true;
     try {
-      await api('/api/bootstrap/install', { id: check.install.id });
-      hintEl.textContent = `Installing ${check.label || check.id}. This screen updates by itself.`;
+      const result = await api('/api/bootstrap/install', { id: check.install.id });
+      const job = (result && result.job) || {};
+      if (job.open_url) {
+        // node/Python with no winget: the app hands back a download page.
+        // Without opening it the button looked dead — that was the bug.
+        const opened = openExternal(job.open_url);
+        hintEl.textContent = opened
+          ? `Opened the ${check.label || check.id} download page in your browser. Install it, then this screen detects it.`
+          : `Could not open the download page automatically: ${job.open_url}`;
+      } else if (job.hint) {
+        hintEl.textContent = job.hint;
+      } else {
+        hintEl.textContent = `Installing ${check.label || check.id}. This screen updates by itself.`;
+      }
     } catch (error) {
       hintEl.textContent = `The install could not be started: ${error.message || error}`;
       btn.disabled = false;
@@ -166,7 +190,9 @@
     busy = true;
     hintEl.textContent = check.id === 'google'
       ? 'Opening the Google window — sign in there; this screen notices by itself.'
-      : 'Opening the arena.ai window — sign in there; this screen notices by itself.';
+      : check.id === 'qwen'
+        ? 'Opening the Qwen window — sign in there; the session is lifted automatically, nothing to paste.'
+        : 'Opening the arena.ai window — sign in there; this screen notices by itself.';
     try {
       await api('/api/bootstrap/signin', { which: check.signin });
     } catch (error) {

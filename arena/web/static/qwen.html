@@ -72,6 +72,35 @@
   .opt .d { font-size: 11.5px; line-height: 1.35; color: #93a693; }
   .opt .tick { color: #7ee2a8; flex: 0 0 auto; }
   .opt.is-active { border-color: #3c5c44; background: #1d2a20; }
+  /* Qwen composer: the Arena composer card, but with a blue tint. */
+  .qcomposer { border: 1px solid #2b3d52; border-radius: 14px;
+    background: linear-gradient(180deg, #121a24, #0e151d); padding: 14px 16px; }
+  .qcomposer .qbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .qcomposer textarea { background: #0b1219; color: #dfe9f3;
+    border: 1px solid #26384a; border-radius: 10px; padding: 10px 12px;
+    font: 13.5px/1.5 "Segoe UI", system-ui, sans-serif; min-height: 54px;
+    width: 100%; box-sizing: border-box; resize: vertical; }
+  .qcomposer textarea::placeholder { color: #6d8299; }
+  .qchip { display: inline-flex; align-items: center; gap: 8px; max-width: 340px;
+    padding: 7px 12px; border: 1px solid #2c3d50; border-radius: 999px;
+    background: #141d27; color: #cfe0f0; font: inherit; cursor: pointer; }
+  .qchip:hover { background: #1a2632; }
+  .qchip[aria-expanded="true"] { background: #22303d; border-color: #3a5568; }
+  .qchip .chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .qchip .chev { color: #7d93a8; font-size: 11px; flex: 0 0 auto; }
+  .qbtn { background: #16222e; color: #cfe0f0; border: 1px solid #2f4a5e;
+    border-radius: 8px; padding: 7px 14px; font: inherit; cursor: pointer; }
+  .qbtn:hover { background: #1c2c3a; }
+  .qbtn.good { border-color: #2f6b7a; color: #a8e6f0; background: #14252b; }
+  .qbtn.good:hover { background: #183038; }
+  .qbtn.send { border-color: #2f5a8e; color: #bcd8f5; background: #16233a;
+    font-weight: 600; }
+  .qbtn.send:hover { background: #1c2c46; }
+  .qbtn.is-on { border-color: #3a8a6a; color: #b6f0d4; background: #14302a; }
+  .qbtn.is-on:hover { background: #183a30; }
+  .qcomposer .pop { background: #101a24; border-color: #2b3d52; }
+  .qcomposer .opt.is-active { border-color: #3c5a7a; background: #1a2836; }
+  .qcomposer .opt .tick { color: #8fd0ff; }
 </style>
 </head>
 <body>
@@ -84,27 +113,41 @@
   <a href="/">← back to chat</a>
 </header>
 <main>
-  <section>
-    <h2>0 · Qwen web session — native, no paste into the browser</h2>
-    <div class="row">
-      <input type="password" id="webPaste" size="46"
-        placeholder="Cookie header (or Bearer token) from a signed-in chat.qwen.ai tab">
-      <button id="webConnect" class="good">Connect</button>
-      <span class="muted" id="webWho">not connected</span>
+  <section class="qcomposer">
+    <h2 style="color:#bcd8f5">0 · Qwen — in-app, no paste anywhere</h2>
+    <div class="row" style="margin-top:2px">
+      <button id="webLogin" class="qbtn good">Sign in to Qwen (in-app window)</button>
+      <button id="webAttach" class="qbtn">Attach from my browser</button>
+      <span class="muted" id="webWho" style="color:#8fa8bf">not connected</span>
     </div>
-    <div class="row">
-      <input type="text" id="webText" size="60" placeholder="Ask the web brain…">
-      <button id="webSend">Send</button>
-      <button id="webBridge" class="good">Start bridge session (one click)</button>
-      <span class="muted" id="webNote"></span>
+    <textarea id="webText" placeholder="Ask anything…"></textarea>
+    <div class="qbar" style="margin-top:8px">
+      <div class="dd">
+        <button class="qchip" id="modalityChip" aria-haspopup="listbox"
+          aria-expanded="false"><span class="chip-label" id="modalityLabel">Modality</span>
+          <span class="chev">▾</span></button>
+        <div class="pop" id="modalityPop" hidden></div>
+      </div>
+      <div class="dd">
+        <button class="qchip" id="webModelChip" aria-haspopup="listbox"
+          aria-expanded="false"><span class="chip-label" id="webModelLabel">Model</span>
+          <span class="chev">▾</span></button>
+        <div class="pop" id="webModelPop" hidden></div>
+      </div>
+      <span style="flex:1"></span>
+      <button id="webBridge" class="qbtn good">Agent integration</button>
+      <button id="webSend" class="qbtn send">Send ▸</button>
     </div>
-    <pre id="webOut" style="white-space:pre-wrap;min-height:90px;margin:8px 0;
-      background:#0d110d;border:1px solid #263026;border-radius:8px;padding:10px;
-      color:#cfe0cf;font-size:12.5px;font-family:Consolas,monospace"></pre>
-    <p class="muted">Session tokens stay in this app's protected config. Chat
-      streams through chat.qwen.ai's own API on your free account; the bridge
-      button opens an agent-mode chat and sends the bootstrap message by
-      itself — the sandbox then queues jobs into section 2.</p>
+    <pre id="webOut" style="white-space:pre-wrap;min-height:90px;margin:10px 0 0;
+      background:#0b1219;border:1px solid #26384a;border-radius:8px;padding:10px;
+      color:#dfe9f3;font-size:12.5px;font-family:Consolas,monospace"></pre>
+    <p class="muted" id="webNote" style="color:#8fa8bf"></p>
+    <p class="muted" style="color:#7e93a8">Sign in opens chat.qwen.ai in its own
+      app window and lifts the session by itself — nothing is copied or pasted.
+      «Attach» reads the qwen.ai cookie straight from the browsers on this
+      machine. Pick a modality (chat, agent, web-dev, image, video, search) and
+      Send; the answer streams here. «Agent integration» opens an agent-mode
+      bridge chat and sends the gateway bootstrap on its own.</p>
   </section>
 
   <section>
@@ -203,7 +246,17 @@
   const TOKEN = document.querySelector('meta[name="api-token"]')?.content || '';
   const $ = (id) => document.getElementById(id);
   const state = { models: [], modes: [], styles: [], providers: [],
-    pick: { model: '', style: 'Thinking', intensity: 'High', modes: ['agent', 'tools'] },
+    modalities: [
+      { id: 'chat', name: 'Chat', note: 'Plain text answer (qwen4-max).' },
+      { id: 'agent', name: 'Agent mode', note: 'lite agent — tools + reasoning.' },
+      { id: 'webdev', name: 'Web dev', note: 'artifacts / web_dev — builds a page.' },
+      { id: 'image', name: 'Image', note: 'qwen-image-3.0, 16:9 generation.' },
+      { id: 'video', name: 'Video', note: 'happyhorse 720P 5 s — async task.' },
+      { id: 'search', name: 'Web search', note: 'auto_search grounded answer.' },
+      { id: 'research', name: 'Deep research', note: 'research_mode deep (probed).' },
+    ],
+    pick: { model: '', style: 'Thinking', intensity: 'High',
+      modes: ['agent', 'tools'], modality: 'agent' },
     dds: [] };
 
   async function api(path, body) {
@@ -278,6 +331,11 @@
     $('intensityChip').disabled = state.pick.style !== 'Thinking';
     $('modesLabel').textContent = 'Modes: ' +
       (state.pick.modes.join(', ') || 'none');
+    const mod = state.modalities.find((x) => x.id === state.pick.modality);
+    if ($('modalityLabel')) $('modalityLabel').textContent =
+      mod ? mod.name : 'Modality';
+    if ($('webModelLabel')) $('webModelLabel').textContent =
+      m ? m.name : 'Model';
   }
 
   makeDropdown('modelChip', 'modelPop',
@@ -311,6 +369,14 @@
       const at = state.pick.modes.indexOf(item.id);
       if (at >= 0) state.pick.modes.splice(at, 1); else state.pick.modes.push(item.id);
     }, true);
+  makeDropdown('modalityChip', 'modalityPop',
+    () => state.modalities.map((x) => ({ title: x.name, desc: x.note,
+      id: x.id, active: x.id === state.pick.modality })),
+    (item) => { state.pick.modality = item.id; }, false);
+  makeDropdown('webModelChip', 'webModelPop',
+    () => state.models.map((m) => ({ title: m.name, desc: m.note,
+      id: m.id, active: m.id === state.pick.model })),
+    (item) => { state.pick.model = item.id; }, false);
 
   function renderInbox(rows) {
     const body = $('inboxRows'); body.replaceChildren();
@@ -387,6 +453,7 @@
       chip.textContent = `gateway: ${s.gateway.state}`;
       chip.classList.toggle('on', s.gateway.state === 'on');
       $('gwUrl').textContent = s.gateway.url || '— (start it in Settings)';
+      syncBridgeButton(s.gateway.state === 'on', s.gateway.url || '');
       $('inboxToken').textContent = s.inbox_token
         ? s.inbox_token.slice(0, 6) + '…' + s.inbox_token.slice(-4) : '—';
       $('inboxToken').dataset.full = s.inbox_token || '';
@@ -468,12 +535,31 @@
   };
 
   /* ---- section 0: native web session ---- */
-  const web = { chatId: '' };
+  const web = { chatId: '', bridgeLive: false };
+  function syncBridgeButton(gwOn, gwUrl) {
+    const btn = $('webBridge');
+    if (!btn) return;
+    btn.classList.toggle('is-on', web.bridgeLive && gwOn);
+    if (!gwOn) {
+      btn.title = 'Agent integration: start the gateway in Settings first — then '
+        + 'Qwen’s agent can drive this computer (Desktop Connectors, MCP, and '
+        + 'workspace tools), exactly like arena’s Agent integration.';
+    } else if (web.bridgeLive) {
+      btn.title = 'Agent integration is on: Qwen’s agent can use Desktop '
+        + 'Connectors, MCP, and workspace tools on this machine through the '
+        + 'gateway (' + (gwUrl || '') + '). A rotated gateway re-sends itself.';
+    } else {
+      btn.title = 'Agent integration: connect Qwen’s agent to this computer — '
+        + 'Desktop Connectors, MCP, and workspace tools through the gateway, '
+        + 'the same permissions as arena.ai. Click to open the bridge chat.';
+    }
+  }
   function webReset() {
     const out = $('webOut'); out.replaceChildren();
     const think = document.createElement('span');
-    think.id = 'webThink'; think.style.color = '#7d907d';
+    think.id = 'webThink'; think.style.color = '#7d93a8'; think.style.fontStyle = 'italic';
     const ans = document.createElement('span'); ans.id = 'webAns';
+    ans.style.color = '#dfe9f3';
     out.appendChild(think); out.appendChild(ans);
   }
   async function webState() {
@@ -497,29 +583,51 @@
       }
     } catch { /* the offline catalog stays */ }
   }
-  $('webConnect').onclick = async () => {
-    $('webNote').textContent = 'Connecting…';
+  $('webLogin').onclick = async () => {
+    $('webNote').textContent = 'Opening the in-app Qwen window…';
     try {
-      const r = await api('/api/qwen/web/connect',
-        { paste: $('webPaste').value });
-      $('webPaste').value = '';
-      $('webNote').textContent = 'Connected as ' + (r.email || '?') + '.';
+      await api('/api/qwen/web/window', {});
+      $('webNote').textContent = 'Sign in inside the window — the session is '
+        + 'picked up automatically. This line turns green when it lands.';
+      pollWebState();
+    } catch (e) {
+      $('webNote').textContent = String(e.message || e);
+    }
+  };
+  $('webAttach').onclick = async () => {
+    $('webNote').textContent = 'Reading the qwen.ai cookie from your browsers…';
+    try {
+      const r = await api('/api/qwen/web/attach', {});
+      $('webNote').textContent = 'Attached as ' + (r.email || '?') +
+        ' (from ' + (r.source || 'browser') + ').';
       webState(); loadLiveModels();
     } catch (e) { $('webNote').textContent = String(e.message || e); }
   };
+  let webPoll = null;
+  function pollWebState() {
+    if (webPoll) clearInterval(webPoll);
+    let tries = 0;
+    webPoll = setInterval(async () => {
+      tries += 1;
+      const on = await webState();
+      if (on) { clearInterval(webPoll); webPoll = null; loadLiveModels();
+        $('webNote').textContent = 'Signed in — pick a modality and ask.'; }
+      else if (tries > 150) { clearInterval(webPoll); webPoll = null; }
+    }, 2000);
+  }
   $('webSend').onclick = async () => {
     const text = $('webText').value.trim();
     if (!text) return;
     $('webText').value = ''; webReset();
-    $('webNote').textContent = 'Streaming…';
+    const mod = state.pick.modality;
+    $('webNote').textContent = 'Streaming (' + mod + ')…';
     try {
       const response = await fetch('/api/qwen/web/send', {
         method: 'POST', credentials: 'same-origin', cache: 'no-store',
         headers: { 'X-Arena-Token': TOKEN, 'Content-Type': 'application/json' },
         body: JSON.stringify({ text, chat_id: web.chatId,
           model: state.pick.model, style: state.pick.style,
-          intensity: state.pick.intensity,
-          agent: state.pick.modes.includes('agent') }) });
+          intensity: state.pick.intensity, modality: mod }) });
       if (!response.ok) {
         const payload = await response.json().catch(() => ({}));
         throw new Error(payload.error || response.status);
@@ -542,6 +650,25 @@
             const node = ev.phase === 'think' ? $('webThink') : $('webAns');
             if (node) node.textContent += ev.text || '';
           }
+          if (ev.kind === 'media') {
+            const out = $('webOut');
+            const a = document.createElement('a');
+            a.href = ev.url; a.target = '_blank'; a.rel = 'noreferrer';
+            a.textContent = '\n[' + (ev.media_type || 'media') + '] ' + ev.url;
+            out.appendChild(a);
+          }
+          if (ev.kind === 'task') {
+            $('webNote').textContent = 'Generation task ' +
+              ev.task_id.slice(0, 12) + '… ' + (ev.status || '');
+            if (ev.final && ev.content) {
+              const out = $('webOut');
+              const a = document.createElement('a');
+              a.href = ev.content; a.target = '_blank'; a.rel = 'noreferrer';
+              a.textContent = '\n[video ready] ' + ev.content;
+              out.appendChild(a);
+              $('webNote').textContent = 'Video ready.';
+            }
+          }
           if (ev.kind === 'error') $('webNote').textContent = ev.text;
           if (ev.kind === 'done') $('webNote').textContent = 'Done.';
         }
@@ -549,15 +676,16 @@
     } catch (e) { $('webNote').textContent = String(e.message || e); }
   };
   $('webBridge').onclick = async () => {
-    $('webNote').textContent = 'Opening bridge session…';
+    $('webNote').textContent = 'Opening the agent-integration bridge…';
     try {
       const r = await api('/api/qwen/web/bridge', {
         model: state.pick.model, style: state.pick.style,
         intensity: state.pick.intensity, modes: state.pick.modes });
-      web.chatId = r.chat_id;
+      web.chatId = r.chat_id; web.bridgeLive = true;
       webReset(); $('webAns').textContent = r.reply;
-      $('webNote').textContent = 'Bridge session ' +
-        r.chat_id.slice(0, 8) + '… is live: the sandbox knows the protocol.';
+      $('webNote').textContent = 'Agent integration live (' +
+        r.chat_id.slice(0, 8) + '…): the sandbox knows the protocol. A rotated '
+        + 'gateway re-sends this bootstrap by itself.';
       refresh();
     } catch (e) { $('webNote').textContent = String(e.message || e); }
   };

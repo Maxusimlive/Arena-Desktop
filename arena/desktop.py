@@ -303,6 +303,55 @@ class JsBridge:
         result = self._window.create_file_dialog(_dialog("FOLDER"))
         return (result[0] if result else None) if isinstance(result, (list, tuple)) else result
 
+    def open_url(self, url):
+        """Open an external https link in the system browser.
+
+        A WebView2 window does not route target=_blank / window.open to the
+        desktop browser, so the startup screen's dependency links (node.js,
+        Python download pages) came back dead. This bridge is how they open.
+        """
+        try:
+            url = str(url or "")
+            if url.startswith("http://") or url.startswith("https://"):
+                import webbrowser
+                webbrowser.open(url)
+                return True
+        except Exception:
+            LOG.exception("could not open external url")
+        return False
+
+    def open_app_page(self, path):
+        """Open one of this app's own pages in a NEW in-app window.
+
+        window.open(path, '_blank') from a WebView2 window escapes to the
+        external browser (that is why the Qwen console kept landing outside
+        the app). This creates a real second app window on the same local
+        server instead, so the page stays inside Arena Desktop.
+        """
+        try:
+            import urllib.parse
+            import webview
+            path = str(path or "/")
+            if not path.startswith("/"):
+                path = "/" + path
+            base = self._app_url or ""
+            if not base:
+                return False
+            parts = urllib.parse.urlsplit(base.split("?")[0])
+            url = urllib.parse.urlunsplit(
+                (parts.scheme, parts.netloc, path, "", ""))
+            window = webview.create_window(
+                "Arena Desktop", url, width=1120, height=800,
+                background_color="#101410", text_select=True)
+            try:
+                window.events.closed += lambda *a: None
+            except Exception:
+                pass
+            return True
+        except Exception:
+            LOG.exception("could not open the in-app page window")
+        return False
+
 
 def _user32():
     import ctypes

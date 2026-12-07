@@ -173,7 +173,7 @@ def _find_preview_url(val):
     return None
 
 
-from arena import agent, components, connectors, contracts, crypto, desktop_connectors, economy, history_sync, native_agent, own_api, permissions, workspace
+from arena import agent, components, connectors, contracts, crypto, desktop_connectors, economy, history_sync, native_agent, own_api, permissions, qwen_web, workspace
 from arena.gateway import GatewayManager
 from arena.native_subagents import NativeSubagentPool
 from arena.api import generate_uuidv7
@@ -2122,6 +2122,166 @@ def api_qwen_policy():
     return jsonify({"ok": True, "auto": gw.inbox_auto()})
 
 
+# --- Qwen web session: the native client over chat.qwen.ai's own v2 API ----
+# Reconstructed from the user's HAR of 07.12.2026. The tokens live in this
+# app's protected config (same DPAPI/crypto envelope as the arena cookie);
+# nothing is ever pasted into the browser again.
+_QWEN_WEB_FILE = CONFIG_DIR / "qwen_web.json"
+_QWEN_WEB_MODELS = {"ts": 0.0, "models": [], "agent": []}
+
+
+def _qwen_web_store() -> dict:
+    try:
+        if not _QWEN_WEB_FILE.exists():
+            return {}
+        raw = crypto.decode_cookie(_QWEN_WEB_FILE.read_text(encoding="utf-8"))
+        return json.loads(raw or "{}")
+    except Exception:
+        return {}
+
+
+def _qwen_web_save(store: dict) -> None:
+    ensure_config_dir()
+    _QWEN_WEB_FILE.write_text(crypto.protect_text(json.dumps(store)),
+                              encoding="utf-8")
+
+
+def _qwen_web_client():
+    store = _qwen_web_store()
+    client = qwen_web.QwenWebClient(store.get("access") or "",
+                                    store.get("refresh") or "")
+    if not client.access and not client.refresh_token:
+        raise qwen_web.QwenWebError("No Qwen web session: connect first.",
+                                    code="no_session")
+    return client
+
+
+@app.route("/api/qwen/web/state")
+def api_qwen_web_state():
+    store = _qwen_web_store()
+    return jsonify({"connected": bool(store.get("access") or
+                                      store.get("refresh")),
+                    "email": store.get("email")})
+
+
+@app.route("/api/qwen/web/connect", methods=["POST"])
+def api_qwen_web_connect():
+    payload = request.get_json(silent=True) or {}
+    got = qwen_web.parse_paste(str(payload.get("paste") or ""))
+    if not got["access"] and not got["refresh"]:
+        return jsonify({"ok": False,
+                        "error": "Paste the Cookie header (or the Bearer "
+                                 "token) from a signed-in chat.qwen.ai tab."}), 400
+    client = qwen_web.QwenWebClient(got["access"], got["refresh"])
+    try:
+        if client.refresh_token:
+            client.refresh()
+        me = client.me()
+    except qwen_web.QwenWebError as exc:
+        return jsonify({"ok": False, "error": exc.message}), 400
+    _qwen_web_save({"access": client.access,
+                    "refresh": client.refresh_token,
+                    "email": str(me.get("email") or "")})
+    LOG.info("qwen web: connected as %s", me.get("email"))
+    return jsonify({"ok": True, "email": me.get("email")})
+
+
+@app.route("/api/qwen/web/models")
+def api_qwen_web_models():
+    if time.time() - _QWEN_WEB_MODELS["ts"] < 300 and _QWEN_WEB_MODELS["models"]:
+        return jsonify(_QWEN_WEB_MODELS)
+    try:
+        client = _qwen_web_client()
+        models = client.models(agent=False)
+        agent = [m["id"] for m in client.models(agent=True)]
+    except qwen_web.QwenWebError as exc:
+        return jsonify({"ok": False, "error": exc.message}), 400
+    _QWEN_WEB_MODELS.update({"ts": time.time(), "models": models,
+                             "agent": agent})
+    return jsonify(_QWEN_WEB_MODELS)
+
+
+@app.route("/api/qwen/web/chats")
+def api_qwen_web_chats():
+    try:
+        return jsonify({"ok": True, "chats": _qwen_web_client().chats()})
+    except qwen_web.QwenWebError as exc:
+        return jsonify({"ok": False, "error": exc.message}), 400
+
+
+@app.route("/api/qwen/web/workspace")
+def api_qwen_web_workspace():
+    chat_id = str(request.args.get("chat_id") or "")
+    try:
+        return jsonify({"ok": True,
+                        "files": _qwen_web_client().workspace_files(chat_id)})
+    except qwen_web.QwenWebError as exc:
+        return jsonify({"ok": False, "error": exc.message}), 400
+
+
+@app.route("/api/qwen/web/send", methods=["POST"])
+def api_qwen_web_send():
+    """Proxy the SSE stream straight into the panel: the free web brain as a
+    live streaming backend, with zero copy-paste into the browser."""
+    payload = request.get_json(silent=True) or {}
+    text = str(payload.get("text") or "").strip()
+    if not text:
+        return jsonify({"ok": False, "error": "Empty message."}), 400
+    try:
+        client = _qwen_web_client()
+        chat_id = str(payload.get("chat_id") or "")
+        if not chat_id:
+            chat_id = client.new_chat(text[:40] or "Arena Desktop",
+                                      str(payload.get("model") or ""))
+        leaf, _title = client.chat_leaf(chat_id)
+    except qwen_web.QwenWebError as exc:
+        return jsonify({"ok": False, "error": exc.message}), 400
+
+    def gen():
+        yield "data: " + json.dumps({"kind": "meta",
+                                     "chat_id": chat_id}) + "\n\n"
+        for event in client.stream(
+                chat_id, leaf, text,
+                str(payload.get("model") or "qwen3.7-plus"),
+                str(payload.get("style") or "Thinking"),
+                str(payload.get("intensity") or "High"),
+                bool(payload.get("agent", True))):
+            yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
+
+    return Response(stream_with_context(gen()),
+                    mimetype="text/event-stream",
+                    headers={"Cache-Control": "no-store",
+                             "X-Accel-Buffering": "no"})
+
+
+@app.route("/api/qwen/web/bridge", methods=["POST"])
+def api_qwen_web_bridge():
+    """One click: open an agent-mode chat through the native client and send
+    the bootstrap message itself - the browser paste step disappears."""
+    payload = request.get_json(silent=True) or {}
+    gw = _gateway()
+    url = str(gw.status().get("url") or "").rstrip("/")
+    if not url:
+        return jsonify({"ok": False,
+                        "error": "The gateway tunnel is not up: start it in "
+                                 "Settings first."}), 409
+    try:
+        client = _qwen_web_client()
+        model = str(payload.get("model") or "qwen4-max")
+        chat_id = client.new_chat("Arena bridge", model)
+        result = client.send(chat_id, None,
+                             _qwen_bootstrap_text(gw, url, payload),
+                             model,
+                             str(payload.get("style") or "Thinking"),
+                             str(payload.get("intensity") or "High"),
+                             agent=True)
+    except qwen_web.QwenWebError as exc:
+        return jsonify({"ok": False, "error": exc.message}), 400
+    LOG.info("qwen web: bridge session %s opened", chat_id)
+    return jsonify({"ok": True, "chat_id": chat_id,
+                    "reply": result["answer"][:400]})
+
+
 @app.route("/api/qwen/token/rotate", methods=["POST"])
 def api_qwen_token_rotate():
     return jsonify({"ok": True, "inbox_token": _gateway().rotate_inbox_token()})
@@ -2134,17 +2294,9 @@ def api_qwen_inbox_decide(inbox_id: str):
     return jsonify({"ok": ok, "state": message}), (200 if ok else 409)
 
 
-@app.route("/api/qwen/bootstrap", methods=["POST"])
-def api_qwen_bootstrap():
-    """The one message the person pastes into chat.qwen.ai to open a bridge
-    session: the bridge protocol plus the session profile from the panel."""
-    payload = request.get_json(silent=True) or {}
-    gw = _gateway()
-    url = str(payload.get("url") or gw.status().get("url") or "").rstrip("/")
-    if not url:
-        return jsonify({"ok": False,
-                        "error": "The gateway tunnel is not up: start it in "
-                                 "Settings first, the bridge rides on it."}), 409
+def _qwen_bootstrap_text(gw, url: str, payload: dict) -> str:
+    """The one message that opens a bridge session: protocol + profile.
+    Shared by the manual paste flow and the native one-click flow."""
     token = gw.inbox_token()
     model = str(payload.get("model") or "qwen3.7-plus")
     style = str(payload.get("style") or "Thinking")
@@ -2173,7 +2325,23 @@ def api_qwen_bootstrap():
         f"Session profile: {profile}.\n"
         "Acknowledge with one line, BRIDGE READY, then wait for my first task."
     )
-    return jsonify({"ok": True, "text": text, "url": url})
+    return text
+
+
+@app.route("/api/qwen/bootstrap", methods=["POST"])
+def api_qwen_bootstrap():
+    """The one message the person pastes into chat.qwen.ai to open a bridge
+    session: the bridge protocol plus the session profile from the panel."""
+    payload = request.get_json(silent=True) or {}
+    gw = _gateway()
+    url = str(payload.get("url") or gw.status().get("url") or "").rstrip("/")
+    if not url:
+        return jsonify({"ok": False,
+                        "error": "The gateway tunnel is not up: start it in "
+                                 "Settings first, the bridge rides on it."}), 409
+    return jsonify({"ok": True,
+                    "text": _qwen_bootstrap_text(gw, url, payload),
+                    "url": url})
 
 
 @app.route("/api/components")

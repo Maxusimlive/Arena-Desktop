@@ -85,6 +85,29 @@
 </header>
 <main>
   <section>
+    <h2>0 · Qwen web session — native, no paste into the browser</h2>
+    <div class="row">
+      <input type="password" id="webPaste" size="46"
+        placeholder="Cookie header (or Bearer token) from a signed-in chat.qwen.ai tab">
+      <button id="webConnect" class="good">Connect</button>
+      <span class="muted" id="webWho">not connected</span>
+    </div>
+    <div class="row">
+      <input type="text" id="webText" size="60" placeholder="Ask the web brain…">
+      <button id="webSend">Send</button>
+      <button id="webBridge" class="good">Start bridge session (one click)</button>
+      <span class="muted" id="webNote"></span>
+    </div>
+    <pre id="webOut" style="white-space:pre-wrap;min-height:90px;margin:8px 0;
+      background:#0d110d;border:1px solid #263026;border-radius:8px;padding:10px;
+      color:#cfe0cf;font-size:12.5px;font-family:Consolas,monospace"></pre>
+    <p class="muted">Session tokens stay in this app's protected config. Chat
+      streams through chat.qwen.ai's own API on your free account; the bridge
+      button opens an agent-mode chat and sends the bootstrap message by
+      itself — the sandbox then queues jobs into section 2.</p>
+  </section>
+
+  <section>
     <h2>1 · Web bridge: session profile and bootstrap message</h2>
     <div class="row">
       <div class="dd">
@@ -444,6 +467,103 @@
     } catch (e) { $('apiNote').textContent = String(e.message || e); }
   };
 
+  /* ---- section 0: native web session ---- */
+  const web = { chatId: '' };
+  function webReset() {
+    const out = $('webOut'); out.replaceChildren();
+    const think = document.createElement('span');
+    think.id = 'webThink'; think.style.color = '#7d907d';
+    const ans = document.createElement('span'); ans.id = 'webAns';
+    out.appendChild(think); out.appendChild(ans);
+  }
+  async function webState() {
+    try {
+      const s = await api('/api/qwen/web/state');
+      $('webWho').textContent = s.connected
+        ? 'connected: ' + (s.email || 'session alive') : 'not connected';
+      return s.connected;
+    } catch { $('webWho').textContent = 'not connected'; return false; }
+  }
+  async function loadLiveModels() {
+    try {
+      const r = await api('/api/qwen/web/models');
+      if ((r.models || []).length) {
+        state.models = r.models.map((m) => ({ id: m.id, name: m.name,
+          note: m.description || '', where: 'web',
+          thinking: ['High', 'Medium', 'Low'] }));
+        if (!state.models.some((m) => m.id === state.pick.model))
+          state.pick.model = state.models[0].id;
+        syncLabels();
+      }
+    } catch { /* the offline catalog stays */ }
+  }
+  $('webConnect').onclick = async () => {
+    $('webNote').textContent = 'Connecting…';
+    try {
+      const r = await api('/api/qwen/web/connect',
+        { paste: $('webPaste').value });
+      $('webPaste').value = '';
+      $('webNote').textContent = 'Connected as ' + (r.email || '?') + '.';
+      webState(); loadLiveModels();
+    } catch (e) { $('webNote').textContent = String(e.message || e); }
+  };
+  $('webSend').onclick = async () => {
+    const text = $('webText').value.trim();
+    if (!text) return;
+    $('webText').value = ''; webReset();
+    $('webNote').textContent = 'Streaming…';
+    try {
+      const response = await fetch('/api/qwen/web/send', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'X-Arena-Token': TOKEN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, chat_id: web.chatId,
+          model: state.pick.model, style: state.pick.style,
+          intensity: state.pick.intensity,
+          agent: state.pick.modes.includes('agent') }) });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        throw new Error(payload.error || response.status);
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buf += decoder.decode(chunk.value, { stream: true });
+        let at;
+        while ((at = buf.indexOf('\n\n')) >= 0) {
+          const frame = buf.slice(0, at); buf = buf.slice(at + 2);
+          const line = frame.replace(/^data: /, '');
+          if (!line) continue;
+          let ev; try { ev = JSON.parse(line); } catch { continue; }
+          if (ev.kind === 'meta') { web.chatId = ev.chat_id; continue; }
+          if (ev.kind === 'delta') {
+            const node = ev.phase === 'think' ? $('webThink') : $('webAns');
+            if (node) node.textContent += ev.text || '';
+          }
+          if (ev.kind === 'error') $('webNote').textContent = ev.text;
+          if (ev.kind === 'done') $('webNote').textContent = 'Done.';
+        }
+      }
+    } catch (e) { $('webNote').textContent = String(e.message || e); }
+  };
+  $('webBridge').onclick = async () => {
+    $('webNote').textContent = 'Opening bridge session…';
+    try {
+      const r = await api('/api/qwen/web/bridge', {
+        model: state.pick.model, style: state.pick.style,
+        intensity: state.pick.intensity, modes: state.pick.modes });
+      web.chatId = r.chat_id;
+      webReset(); $('webAns').textContent = r.reply;
+      $('webNote').textContent = 'Bridge session ' +
+        r.chat_id.slice(0, 8) + '… is live: the sandbox knows the protocol.';
+      refresh();
+    } catch (e) { $('webNote').textContent = String(e.message || e); }
+  };
+
+  webReset();
+  webState().then((on) => { if (on) loadLiveModels(); });
   refresh();
   setInterval(refresh, 3000);
 })();

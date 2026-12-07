@@ -115,8 +115,22 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         path = self.path.split("?", 1)[0]
+        # v6.15.1: drain the request body BEFORE answering, including 401/404
+        # answers. cloudflared reuses one origin connection for many requests,
+        # so a body left unread made the next request line start mid-JSON -
+        # exactly the field garbage a remote probe saw on 07.12.2026 ("Bad
+        # request syntax ('{\"jsonrpc\"...')", 501 "Unsupported method").
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            length = 0
+        if length < 0 or length > MAX_BODY:
+            self.close_connection = True
+            self._json(413, {"ok": False, "error": "bad content length"})
+            return
+        raw = self.rfile.read(length) if length > 0 else b""
         if path == "/v1/inbox/jobs":
-            self._inbox_post()
+            self._inbox_post(raw)
             return
         if path != "/v1/jobs":
             self._json(404, {"ok": False, "error": "not found"})
@@ -125,14 +139,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(401, {"ok": False, "error": "unauthorized"})
             return
         try:
-            length = int(self.headers.get("Content-Length") or "0")
-        except ValueError:
-            length = 0
-        if length <= 0 or length > MAX_BODY:
-            self._json(413, {"ok": False, "error": "bad content length"})
-            return
-        try:
-            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            payload = json.loads(raw.decode("utf-8"))
         except Exception:
             self._json(400, {"ok": False, "error": "invalid JSON"})
             return
@@ -177,19 +184,12 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._json(200, {"ok": True, "jobs": self.mgr.inbox_public_list()})
 
-    def _inbox_post(self) -> None:
+    def _inbox_post(self, raw: bytes) -> None:
         if not self.mgr.inbox_ok(self._inbox_token_candidate()):
             self._json(401, {"ok": False, "error": "bad inbox token"})
             return
         try:
-            length = int(self.headers.get("Content-Length") or "0")
-        except ValueError:
-            length = 0
-        if length <= 0 or length > MAX_BODY:
-            self._json(413, {"ok": False, "error": "bad content length"})
-            return
-        try:
-            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            payload = json.loads(raw.decode("utf-8"))
         except Exception:
             self._json(400, {"ok": False, "error": "invalid JSON"})
             return

@@ -10,9 +10,9 @@
   header { padding: 14px 20px; border-bottom: 1px solid #263026;
            display: flex; gap: 12px; align-items: center; }
   header h1 { font-size: 17px; margin: 0; font-weight: 600; }
-  .chip { padding: 2px 10px; border: 1px solid #334033; border-radius: 999px;
+  .chip-state { padding: 2px 10px; border: 1px solid #334033; border-radius: 999px;
           font-size: 12px; color: #9fbf9f; }
-  .chip.on { color: #7ee2a8; border-color: #2c5c40; }
+  .chip-state.on { color: #7ee2a8; border-color: #2c5c40; }
   main { padding: 18px 20px 60px; max-width: 1080px; margin: 0 auto;
          display: grid; gap: 18px; }
   section { border: 1px solid #263026; border-radius: 10px; padding: 14px 16px;
@@ -22,7 +22,7 @@
   .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
          margin: 8px 0; }
   label { font-size: 12.5px; color: #b9ccb9; }
-  select, input[type=text], input[type=password], textarea {
+  input[type=text], input[type=password], textarea {
     background: #0d110d; color: #e8efe8; border: 1px solid #334033;
     border-radius: 6px; padding: 6px 8px; font: inherit; }
   textarea { width: 100%; min-height: 150px; font-family: Consolas, monospace;
@@ -43,12 +43,41 @@
   code { background: #0d110d; padding: 1px 5px; border-radius: 4px;
          font-size: 12px; }
   a { color: #9fc8e8; }
+  /* Arena-style chooser: a composer chip that opens a popover of option
+     cards (title + description), exactly the composer's own language. */
+  .dd { position: relative; display: inline-block; }
+  .chip { display: inline-flex; align-items: center; gap: 8px; max-width: 340px;
+          padding: 7px 12px; border: 1px solid #334033; border-radius: 999px;
+          background: #182018; color: #cfe8cf; font: inherit; cursor: pointer; }
+  .chip:hover { background: #202a20; }
+  .chip[aria-expanded="true"] { background: #263226; border-color: #455d45; }
+  .chip .chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chip .chev { color: #7d907d; font-size: 11px; flex: 0 0 auto; }
+  .chip:disabled { opacity: .5; cursor: default; }
+  .pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30;
+         width: min(360px, 92vw); max-height: 320px; overflow: auto;
+         display: flex; flex-direction: column; gap: 4px; padding: 6px;
+         background: #191f19; border: 1px solid #2c352c; border-radius: 12px;
+         box-shadow: 0 10px 30px rgba(0, 0, 0, .45); }
+  .pop[hidden] { display: none; }
+  .opt { display: flex; align-items: center; justify-content: space-between;
+         gap: 12px; text-align: left; padding: 10px 12px; border-radius: 10px;
+         background: rgba(255, 255, 255, .03); border: 1px solid transparent;
+         color: #e8efe8; font: inherit; cursor: pointer; }
+  .opt:hover:not(:disabled), .opt:focus-visible {
+    background: rgba(255, 255, 255, .085); border-color: rgba(255, 255, 255, .07); }
+  .opt:disabled { opacity: .45; cursor: default; }
+  .opt .copy { display: flex; flex-direction: column; gap: 2px; }
+  .opt .t { font-size: 13.5px; font-weight: 600; letter-spacing: -.01em; }
+  .opt .d { font-size: 11.5px; line-height: 1.35; color: #93a693; }
+  .opt .tick { color: #7ee2a8; flex: 0 0 auto; }
+  .opt.is-active { border-color: #3c5c44; background: #1d2a20; }
 </style>
 </head>
 <body>
 <header>
   <h1>Qwen mode</h1>
-  <span class="chip" id="gwState">gateway: …</span>
+  <span class="chip-state" id="gwState">gateway: …</span>
   <span class="muted">free web brain (chat.qwen.ai) + free API presets ·
     approval-gated bridge</span>
   <span style="flex:1"></span>
@@ -58,14 +87,31 @@
   <section>
     <h2>1 · Web bridge: session profile and bootstrap message</h2>
     <div class="row">
-      <label>Model in the browser picker
-        <select id="model"></select></label>
-      <label>Reply style
-        <select id="style"></select></label>
-      <label>Intensity
-        <select id="intensity"></select></label>
+      <div class="dd">
+        <button class="chip" id="modelChip" aria-haspopup="listbox"
+          aria-expanded="false"><span class="chip-label" id="modelLabel">Model</span>
+          <span class="chev">▾</span></button>
+        <div class="pop" id="modelPop" hidden></div>
+      </div>
+      <div class="dd">
+        <button class="chip" id="styleChip" aria-haspopup="listbox"
+          aria-expanded="false"><span class="chip-label" id="styleLabel">Reply style</span>
+          <span class="chev">▾</span></button>
+        <div class="pop" id="stylePop" hidden></div>
+      </div>
+      <div class="dd">
+        <button class="chip" id="intensityChip" aria-haspopup="listbox"
+          aria-expanded="false"><span class="chip-label" id="intensityLabel">Intensity</span>
+          <span class="chev">▾</span></button>
+        <div class="pop" id="intensityPop" hidden></div>
+      </div>
+      <div class="dd">
+        <button class="chip" id="modesChip" aria-haspopup="listbox"
+          aria-expanded="false"><span class="chip-label" id="modesLabel">Modes</span>
+          <span class="chev">▾</span></button>
+        <div class="pop" id="modesPop" hidden></div>
+      </div>
     </div>
-    <div class="row" id="modeChips"></div>
     <div class="row">
       <label><input type="checkbox" id="policyAuto" checked> permissions as in
         arena.ai (the broker decides every tool step)</label>
@@ -77,12 +123,13 @@
       <span class="muted" id="bootstrapNote"></span>
     </div>
     <textarea id="bootstrap" readonly
-      placeholder="The one message to paste into chat.qwen.ai (agent mode) appear here."></textarea>
-    <p class="muted">Open chat.qwen.ai, switch the picker to the chosen model,
+      placeholder="The one message to paste into chat.qwen.ai (agent mode) appears here."></textarea>
+    <p class="muted">Open chat.qwen.ai, set the picker to the same profile,
       enable «Режим агента», paste the message. The sandbox then talks to this
-      machine through the gateway tunnel: it queues jobs, YOU approve each one
-      below, results return through the outbox. The pairing token never leaves
-      this machine; the inbox token only allows queueing.</p>
+      machine through the gateway tunnel: it queues jobs, the permission rules
+      you chose above decide each one, results return through the outbox. The
+      pairing token never leaves this machine; the inbox token only allows
+      queueing.</p>
     <div class="row">
       <label>Gateway tunnel <code id="gwUrl">—</code></label>
       <button id="copyUrl">Copy URL</button>
@@ -96,7 +143,7 @@
   </section>
 
   <section>
-    <h2>2 · Incoming jobs — nothing runs without your click</h2>
+    <h2>2 · Incoming jobs — the bridge queue</h2>
     <table>
       <thead><tr><th>time</th><th>note</th><th>server / steps</th>
         <th>state</th><th></th></tr></thead>
@@ -132,7 +179,9 @@
 (function () {
   const TOKEN = document.querySelector('meta[name="api-token"]')?.content || '';
   const $ = (id) => document.getElementById(id);
-  const state = { models: [], providers: [] };
+  const state = { models: [], modes: [], styles: [], providers: [],
+    pick: { model: '', style: 'Thinking', intensity: 'High', modes: ['agent', 'tools'] },
+    dds: [] };
 
   async function api(path, body) {
     const response = await fetch(path, {
@@ -153,54 +202,92 @@
     setTimeout(() => { button.textContent = old; }, 1200);
   }
 
-  function fillModels(models) {
-    state.models = (models || []).filter((m) => m.where !== 'api');
-    const sel = $('model'); const keep = sel.value;
-    sel.replaceChildren();
-    for (const m of state.models) {
-      const opt = document.createElement('option');
-      opt.value = m.id; opt.textContent = `${m.name} — ${m.note}`;
-      sel.appendChild(opt);
+  /* Arena-style chooser: chip button + popover of option cards. */
+  function makeDropdown(chipId, popId, getItems, onPick, multi) {
+    const chip = $(chipId), pop = $(popId);
+    function close() { pop.hidden = true; chip.setAttribute('aria-expanded', 'false'); }
+    function render() {
+      pop.replaceChildren();
+      for (const item of getItems()) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'opt' + (item.active ? ' is-active' : '');
+        b.disabled = Boolean(item.disabled);
+        const wrap = document.createElement('span'); wrap.className = 'copy';
+        const t = document.createElement('span'); t.className = 't';
+        t.textContent = item.title;
+        const d = document.createElement('span'); d.className = 'd';
+        d.textContent = item.desc || '';
+        wrap.appendChild(t); wrap.appendChild(d); b.appendChild(wrap);
+        if (item.active) {
+          const tick = document.createElement('span');
+          tick.className = 'tick'; tick.textContent = '✓'; b.appendChild(tick);
+        }
+        b.onclick = (e) => {
+          e.stopPropagation();
+          onPick(item);
+          if (multi) render(); else close();
+          syncLabels();
+        };
+        pop.appendChild(b);
+      }
     }
-    if (keep) sel.value = keep;
-    fillIntensity();
+    chip.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (pop.hidden) { render(); pop.hidden = false;
+        chip.setAttribute('aria-expanded', 'true'); }
+      else close();
+    });
+    document.addEventListener('click', () => { if (!pop.hidden) close(); });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !pop.hidden) close(); });
+    const handle = { close, refresh: () => { if (!pop.hidden) render(); } };
+    state.dds.push(handle);
+    return handle;
   }
-  function fillStyles(styles) {
-    const sel = $('style');
-    if (sel.options.length) return;
-    for (const s of (styles || ['Thinking'])) {
-      const opt = document.createElement('option');
-      opt.value = s; opt.textContent = s; sel.appendChild(opt);
-    }
-    sel.value = 'Thinking';
-    fillIntensity();
+
+  function syncLabels() {
+    const m = state.models.find((x) => x.id === state.pick.model);
+    $('modelLabel').textContent = m ? m.name : 'Model';
+    $('styleLabel').textContent = 'Style: ' + state.pick.style;
+    $('intensityLabel').textContent = 'Intensity: ' +
+      (state.pick.style === 'Thinking' ? state.pick.intensity : '—');
+    $('intensityChip').disabled = state.pick.style !== 'Thinking';
+    $('modesLabel').textContent = 'Modes: ' +
+      (state.pick.modes.join(', ') || 'none');
   }
-  function fillIntensity() {
-    const m = state.models.find((x) => x.id === $('model').value) || {};
-    const sel = $('intensity'); const keep = sel.value;
-    sel.replaceChildren();
-    for (const level of (m.thinking || [])) {
-      const opt = document.createElement('option');
-      opt.value = level; opt.textContent = level; sel.appendChild(opt);
-    }
-    sel.value = (m.thinking || []).includes(keep) ? keep :
-      ((m.thinking || [])[0] || '');
-    sel.disabled = $('style').value !== 'Thinking';
-  }
-  function fillChips(modes) {
-    const wrap = $('modeChips');
-    if (wrap.childElementCount) return;
-    for (const mode of (modes || [])) {
-      const label = document.createElement('label');
-      const box = document.createElement('input');
-      box.type = 'checkbox'; box.dataset.mode = mode.id;
-      box.checked = (mode.id === 'agent' || mode.id === 'tools');
-      box.title = mode.note || '';
-      label.appendChild(box);
-      label.appendChild(document.createTextNode(' ' + mode.name));
-      wrap.appendChild(label);
-    }
-  }
+
+  makeDropdown('modelChip', 'modelPop',
+    () => state.models.map((m) => ({ title: m.name, desc: m.note,
+      id: m.id, active: m.id === state.pick.model })),
+    (item) => {
+      state.pick.model = item.id;
+      const th = (state.models.find((x) => x.id === item.id) || {}).thinking || [];
+      if (!th.includes(state.pick.intensity)) state.pick.intensity = th[0] || '';
+    }, false);
+  makeDropdown('styleChip', 'stylePop',
+    () => state.styles.map((s) => ({ title: s, id: s,
+      desc: s === 'Thinking' ? 'full reasoning trace, like «Завершено размышление»'
+        : s === 'Auto' ? 'the model chooses when to think'
+        : 'answer straight away, no trace',
+      active: s === state.pick.style })),
+    (item) => { state.pick.style = item.id; }, false);
+  makeDropdown('intensityChip', 'intensityPop',
+    () => {
+      const m = state.models.find((x) => x.id === state.pick.model) || {};
+      return (m.thinking || []).map((level) => ({ title: level, id: level,
+        desc: level === 'High' ? 'deepest trace, slowest'
+          : level === 'Low' ? 'short trace, fastest' : 'balanced',
+        active: level === state.pick.intensity }));
+    },
+    (item) => { state.pick.intensity = item.id; }, false);
+  makeDropdown('modesChip', 'modesPop',
+    () => state.modes.map((mode) => ({ title: mode.name, desc: mode.note,
+      id: mode.id, active: state.pick.modes.includes(mode.id) })),
+    (item) => {
+      const at = state.pick.modes.indexOf(item.id);
+      if (at >= 0) state.pick.modes.splice(at, 1); else state.pick.modes.push(item.id);
+    }, true);
 
   function renderInbox(rows) {
     const body = $('inboxRows'); body.replaceChildren();
@@ -257,8 +344,7 @@
       const results = (detail.results || [])
         .map((r) => `${r.tool}: ${r.ok ? 'ok' : r.error || 'fail'}`)
         .join(' | ');
-      const text = detail.error || detail.note || results ||
-        detail.status || '';
+      const text = detail.error || detail.note || results || detail.status || '';
       for (const cell of [stamp(item.ts), item.inbox_id, item.status]) {
         const td = document.createElement('td'); td.textContent = cell;
         if (cell === item.status) td.className = 'state-' +
@@ -281,14 +367,11 @@
       $('inboxToken').textContent = s.inbox_token
         ? s.inbox_token.slice(0, 6) + '…' + s.inbox_token.slice(-4) : '—';
       $('inboxToken').dataset.full = s.inbox_token || '';
-      fillStyles(s.thinking_styles);
-      fillChips(s.modes);
-      const webIds = (s.models || []).filter((m) => m.where !== 'api')
-        .map((m) => m.id).join();
-      if (webIds !== state.models.map((m) => m.id).join()) fillModels(s.models);
-      const policyBox = $('policyAuto');
-      if (s.policy && policyBox.checked !== Boolean(s.policy.auto))
-        policyBox.checked = Boolean(s.policy.auto);
+      state.models = (s.models || []).filter((m) => m.where !== 'api');
+      state.modes = s.modes || [];
+      state.styles = s.thinking_styles || ['Thinking'];
+      if (!state.pick.model && state.models.length)
+        state.pick.model = state.models[0].id;
       if ((s.providers || []).join() !== state.providers.join()) {
         state.providers = s.providers || [];
         const sel = $('provider'); sel.replaceChildren();
@@ -297,32 +380,33 @@
           opt.value = p; opt.textContent = p; sel.appendChild(opt);
         }
       }
+      const policyBox = $('policyAuto');
+      if (s.policy && policyBox.checked !== Boolean(s.policy.auto))
+        policyBox.checked = Boolean(s.policy.auto);
+      syncLabels();
+      state.dds.forEach((dd) => dd.refresh());
       renderInbox(s.inbox || []);
       renderOutbox(s.outbox || []);
     } catch (e) { $('gwState').textContent = 'gateway: unreachable'; }
   }
 
-  $('model').addEventListener('change', fillIntensity);
-  $('style').addEventListener('change', fillIntensity);
   $('policyAuto').addEventListener('change', async (e) => {
     try { await api('/api/qwen/policy', { auto: e.target.checked }); }
     catch (err) { $('bootstrapNote').textContent = String(err.message || err); }
   });
   $('buildBootstrap').onclick = async () => {
-    const modes = Array.from(document.querySelectorAll('#modeChips input'))
-      .filter((box) => box.checked).map((box) => box.dataset.mode);
     try {
       const r = await api('/api/qwen/bootstrap', {
-        model: $('model').value, style: $('style').value,
-        intensity: $('intensity').value, modes });
+        model: state.pick.model, style: state.pick.style,
+        intensity: state.pick.style === 'Thinking' ? state.pick.intensity : '',
+        modes: state.pick.modes });
       $('bootstrap').value = r.text;
       $('bootstrapNote').textContent = 'Ready: paste into chat.qwen.ai.';
     } catch (e) { $('bootstrapNote').textContent = String(e.message || e); }
   };
   $('copyBootstrap').onclick = (e) => copy($('bootstrap').value, e.target);
   $('copyUrl').onclick = (e) => copy($('gwUrl').textContent, e.target);
-  $('copyToken').onclick = (e) =>
-    copy($('inboxToken').dataset.full || '', e.target);
+  $('copyToken').onclick = (e) => copy($('inboxToken').dataset.full || '', e.target);
   $('rotateToken').onclick = async () => {
     if (!confirm('Rotate the inbox token? Live bridge sessions die.')) return;
     await api('/api/qwen/token/rotate', {}); refresh();

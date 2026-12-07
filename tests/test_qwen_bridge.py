@@ -138,6 +138,31 @@ def test_rotation_kills_old_pollers_and_inbox_token_is_not_pairing():
         stop(mgr)
 
 
+def test_unread_post_body_cannot_desync_a_reused_connection():
+    """The 07.12 field bug: a POST to an unknown path answered 404 without
+    draining the body, and cloudflared's reused origin connection then parsed
+    the leftover JSON as the next request line."""
+    import http.client
+    mgr = manager()
+    base = serve(mgr)
+    try:
+        host, port = base[len("http://"):].split(":")
+        conn = http.client.HTTPConnection(host, int(port), timeout=5)
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+        conn.request("POST", "/mcp", body=body,
+                     headers={"Content-Type": "application/json"})
+        first = conn.getresponse()
+        first.read()
+        assert first.status == 404
+        conn.request("GET", "/v1/health")   # same connection, next request
+        second = conn.getresponse()
+        assert second.status == 200
+        assert json.loads(second.read())["ok"] is True
+        conn.close()
+    finally:
+        stop(mgr)
+
+
 def test_arena_policy_runs_bridge_job_straight_through_the_broker():
     mgr = manager()
     base = serve(mgr)

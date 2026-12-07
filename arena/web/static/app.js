@@ -3545,6 +3545,13 @@ You can start with a more structured option: one script, short captions, and a c
             'Gemini, Groq or your own server. Your key, your chats, nothing through arena.ai.',
       note: 'API mode · open Config to set the provider, the key and the model',
       placeholder: 'Ask your model…'
+    },
+    qwen: {
+      title: 'Qwen <em>web</em>',
+      lede: 'The free chat.qwen.ai brain as a desktop track: chat, agent, web-dev, image, ' +
+            'video and web search — streamed straight into this window on your own account.',
+      note: 'Free web brain on chat.qwen.ai · pick a work type below and just start typing',
+      placeholder: 'Ask anything…'
     }
   };
 
@@ -3755,14 +3762,16 @@ You can start with a more structured option: one script, short captions, and a c
     }
   }
 
-  const TRACK_LABELS = { arena: 'Arena mode', google: 'Google AI mode', own: 'API mode' };
-  const TRACK_ICONS = { arena: 'chart', google: 'spark', own: 'plug' };
+  const TRACK_LABELS = { arena: 'Arena mode', google: 'Google AI mode', own: 'API mode', qwen: 'Qwen web' };
+  const TRACK_ICONS = { arena: 'chart', google: 'spark', own: 'plug', qwen: 'bridge' };
 
   function syncModeMenu() {
     const button = els.navModeMenu;
     const label = document.getElementById('navModeLabel');
     const icon = document.getElementById('navModeIcon');
-    const track = state.track === 'own' ? 'own' : state.track === 'google' ? 'google' : 'arena';
+    const track = state.track === 'own' ? 'own'
+      : state.track === 'google' ? 'google'
+      : state.track === 'qwen' ? 'qwen' : 'arena';
     if (label) label.textContent = TRACK_LABELS[track];
     if (icon) {
       // hydrateIcons skips a node it already filled, so a swapped icon has to be
@@ -3792,7 +3801,7 @@ You can start with a more structured option: one script, short captions, and a c
   }
 
   function setTrack(track, { silent = false } = {}) {
-    const next = (track === 'google' || track === 'own') ? track : 'arena';
+    const next = (track === 'google' || track === 'own' || track === 'qwen') ? track : 'arena';
     const changed = state.track !== next;
     state.track = next;
     try { window.localStorage.setItem('ap-track', next); } catch { /* optional */ }
@@ -3820,7 +3829,8 @@ You can start with a more structured option: one script, short captions, and a c
     const appNameNode = document.getElementById('topbarAppName');
     if (appNameNode) {
       appNameNode.textContent = next === 'google' ? 'Google AI mode'
-        : next === 'own' ? 'API mode' : 'Arena Desktop';
+        : next === 'own' ? 'API mode'
+        : next === 'qwen' ? 'Qwen web' : 'Arena Desktop';
     }
     document.body.dataset.track = next;
     document.body.dataset.mode = state.mode || 'battle';
@@ -3852,8 +3862,10 @@ You can start with a more structured option: one script, short captions, and a c
     renderChatHead();
     updateAccountUI();
     if (changed && !silent) {
-      announce(next === 'google' ? "Google AI mode." : next === 'own' ? "API mode." : "Arena mode.");
+      announce(next === 'google' ? "Google AI mode." : next === 'own' ? "API mode."
+        : next === 'qwen' ? "Qwen web." : "Arena mode.");
     }
+    if (next === 'qwen') void qwenSyncTrack();
   }
 
   function chatMatchesFilter(chat) {
@@ -4196,6 +4208,7 @@ You can start with a more structured option: one script, short captions, and a c
     clear(left);
     clear(right);
     if (state.sidebarCollapsed) return;
+    if (state.track === 'qwen') { renderQwenRail(); return; }
 
     const chats = state.chats.filter((chat) => chatTrack(chat) === state.track);
     if (!chats.length) return;
@@ -7410,27 +7423,30 @@ You can start with a more structured option: one script, short captions, and a c
     renderModelsNavCount();
 
     const text = els.prompt.value.trim();
-    const busy = state.generating;
+    const busy = state.generating
+      || (state.track === 'qwen' && Boolean(state.qwen && state.qwen.generating));
     const transitions = state.pendingChanges > 0;
     const noServer = Boolean(state.serverError) || state.networkOffline;
     const noAuth = state.status && state.authenticated === false;
+    const qwenGate = state.track === 'qwen' && !(state.qwen && state.qwen.connected);
     let disabledReason = '';
     const rateLimitLeft = Math.max(0, Math.ceil((state.rateLimitUntil - Date.now()) / 1000));
     if (busy) disabledReason = "Wait for the current generation to complete";
     else if (state.stopping) disabledReason = "Stopping generation";
     else if (transitions) disabledReason = "Applying settings";
     else if (noServer) disabledReason = "No connection to the local server";
+    else if (qwenGate) disabledReason = "Sign in to Qwen - the buttons are above the composer";
     else if (state.historyLoading) disabledReason = "Loading dialogue history";
     else if (state.historyError) disabledReason = "History not loaded — please try again";
-    else if (state.track !== 'google' && !isValidSelection(state.mode, state.modality)) disabledReason = selectionIssue(state.mode, state.modality);
+    else if (state.track !== 'google' && state.track !== 'qwen' && !isValidSelection(state.mode, state.modality)) disabledReason = selectionIssue(state.mode, state.modality);
     else if (attachmentsBusy()) disabledReason = "Uploading files…";
     else if (attachmentsFailed()) disabledReason = "Retry or remove the failed file to send";
     else if (attachmentCompatibilityIssue()) disabledReason = attachmentCompatibilityIssue();
-    else if (noAuth && state.track !== 'google') disabledReason = "First, log in in a separate window or using cookies";
+    else if (noAuth && state.track !== 'google' && state.track !== 'qwen') disabledReason = "First, log in in a separate window or using cookies";
     else if (!text && !readyAttachments().length) disabledReason = "Enter a message or attach a file";
     else if (!text && readyAttachments().length && state.track !== 'google') disabledReason = "Add a text to the file: Arena refuses an attachment without a word";
     else if (googleBlockedAttachments().length) disabledReason = "Google AI mode takes pictures, not documents: remove the file (×) or switch to Arena";
-    else if (state.track !== 'google' && !requiredModelsReady()) disabledReason = state.modelsLoading ? "Loading models"
+    else if (state.track !== 'google' && state.track !== 'qwen' && !requiredModelsReady()) disabledReason = state.modelsLoading ? "Loading models"
       : state.modelsError ? "Models unavailable"
         : "Select a model";
     else if (state.pendingPermissions.some((item) => !item.chatId || String(item.chatId) === String(state.activeChatId))) disabledReason = "First, resolve the permission request in this chat";
@@ -8096,6 +8112,15 @@ You can start with a more structured option: one script, short captions, and a c
     if (state.creatingChat) return null;
     if (state.serverError || state.networkOffline) {
       toast("Local server unavailable. New chat not created.", 'error', "No connection");
+      return null;
+    }
+    if (state.track === 'qwen') {
+      // A fresh Qwen thread: the chat id appears with the first send.
+      const q = qwenState();
+      q.chatId = ''; q.title = ''; q.messages = [];
+      setView('welcome');
+      renderQwenRail();
+      if (focus) focusComposer();
       return null;
     }
     state.creatingChat = true;
@@ -9493,6 +9518,12 @@ You can start with a more structured option: one script, short captions, and a c
       updateComposerState();
       return;
     }
+    // Qwen web track: its own transport, same composer - never arena's pipe.
+    if (state.track === 'qwen') {
+      if (!text) { focusComposer(); updateComposerState(); return; }
+      void qwenSend(text);
+      return;
+    }
     // Arena refuses an attachment with an empty text (ZodError "User message
     // is invalid" on userMessage — see the field log of 2026-11-30 and
     // arena.ai's own explanation of it). The file stays attached; only a few
@@ -9998,6 +10029,407 @@ You can start with a more structured option: one script, short captions, and a c
       placement: 'above',
       content: list
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Qwen web track: the free chat.qwen.ai brain inside THIS composer. Not a
+  // page, not a window - a track of the main window, same hero and chips.
+  // ---------------------------------------------------------------------------
+  const QWEN_TYPES = [
+    { id: 'chat', label: 'Chat', desc: 'Plain text answer on your Qwen account.', icon: 'spark' },
+    { id: 'agent', label: 'Agent mode', desc: 'lite agent: reasoning plus tool steps.', icon: 'plug' },
+    { id: 'webdev', label: 'Web dev', desc: 'artifacts / web_dev: builds a page.', icon: 'code' },
+    { id: 'image', label: 'Image', desc: 'qwen-image-3.0, 16:9 generation.', icon: 'image' },
+    { id: 'video', label: 'Video', desc: 'happyhorse 720P, 5 s - async task.', icon: 'video' },
+    { id: 'search', label: 'Web search', desc: 'Grounded answer with auto_search.', icon: 'globe' },
+    { id: 'research', label: 'Deep research', desc: 'research_mode deep (probe).', icon: 'search' }
+  ];
+
+  function qwenState() {
+    if (!state.qwen) {
+      state.qwen = { connected: false, email: '', source: '', models: [],
+        modelsTs: 0, chats: [], chatId: '', title: '', type: 'agent',
+        model: '', messages: [], generating: false };
+    }
+    return state.qwen;
+  }
+
+  async function qwenFetch(path, body) {
+    const res = await fetch(path, {
+      method: body === undefined ? 'GET' : 'POST',
+      credentials: 'same-origin', cache: 'no-store',
+      headers: body === undefined ? { 'X-Arena-Token': _apiToken }
+        : { 'X-Arena-Token': _apiToken, 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
+    return data;
+  }
+
+  function qwenEnsureUi() {
+    const q = qwenState();
+    if (!q._ui) {
+      const gate = el('div', { class: 'system-banner', id: 'qwenGate', role: 'status', hidden: true });
+      gate.appendChild(el('span', { class: 'banner-icon' }, iconEl('plug')));
+      const copy = el('div', { class: 'banner-copy' });
+      copy.appendChild(el('strong', { text: 'Qwen is not connected yet' }));
+      const sub = el('span', { id: 'qwenGateText',
+        text: 'Sign in once - the session is lifted by itself, nothing is pasted.' });
+      copy.appendChild(sub);
+      gate.appendChild(copy);
+      const actions = el('div', { class: 'banner-actions' });
+      const signIn = el('button', { class: 'button button-small', type: 'button',
+        text: 'Sign in to Qwen' });
+      signIn.addEventListener('click', () => {
+        sub.textContent = 'A Qwen window opened inside the app - sign in there, this line notices by itself.';
+        qwenFetch('/api/qwen/web/window', {}).catch((e) => { sub.textContent = errorMessage(e); });
+        qwenPollGate();
+      });
+      const attach = el('button', { class: 'button button-small button-quiet', type: 'button',
+        text: 'Attach from my browser' });
+      attach.addEventListener('click', () => {
+        sub.textContent = 'Reading the qwen.ai cookie from the browsers on this PC…';
+        qwenFetch('/api/qwen/web/attach', {}).then(() => { void qwenRefreshState(); })
+          .catch((e) => { sub.textContent = errorMessage(e); });
+      });
+      actions.appendChild(signIn); actions.appendChild(attach);
+      gate.appendChild(actions);
+      const shell = document.querySelector('.composer-shell');
+      if (shell) shell.insertBefore(gate, shell.firstChild);
+
+      const toolbar = document.querySelector('.composer-toolbar');
+      const typeChip = el('button', { class: 'composer-chip', type: 'button',
+        id: 'qwenTypeButton', hidden: true, 'aria-haspopup': 'listbox',
+        'aria-expanded': 'false', 'aria-label': 'Qwen work type' });
+      typeChip.appendChild(el('span', {}, iconEl('spark')));
+      const typeLabel = el('span', { class: 'chip-label', id: 'qwenTypeLabel', text: 'Agent mode' });
+      typeChip.appendChild(typeLabel);
+      typeChip.appendChild(el('span', { class: 'chip-chevron' }, iconEl('chevron-down')));
+      const modelChip = el('button', { class: 'composer-chip', type: 'button',
+        id: 'qwenModelButton', hidden: true, 'aria-haspopup': 'listbox',
+        'aria-expanded': 'false', 'aria-label': 'Qwen model' });
+      modelChip.appendChild(el('span', {}, iconEl('chart')));
+      const modelLabel = el('span', { class: 'chip-label', id: 'qwenModelLabel', text: 'Model' });
+      modelChip.appendChild(modelLabel);
+      modelChip.appendChild(el('span', { class: 'chip-chevron' }, iconEl('chevron-down')));
+      typeChip.addEventListener('click', () => openQwenTypePopover(typeChip));
+      modelChip.addEventListener('click', () => openQwenModelPopover(modelChip));
+      if (toolbar && els.attachButton) {
+        toolbar.insertBefore(modelChip, els.attachButton.nextSibling);
+        toolbar.insertBefore(typeChip, modelChip);
+      }
+      q._ui = { gate, sub, typeChip, modelChip, typeLabel, modelLabel };
+    }
+    return q._ui;
+  }
+
+  function openQwenTypePopover(trigger) {
+    const q = qwenState();
+    const list = el('div', { class: 'popover-list', role: 'listbox', 'aria-label': 'Qwen work type' });
+    QWEN_TYPES.forEach((t) => {
+      list.appendChild(popoverOption({
+        title: t.label, desc: t.desc, icon: t.icon, selected: q.type === t.id,
+        onClick: () => { closePopover(); q.type = t.id; qwenSyncTrack(); }
+      }));
+    });
+    openPopover(trigger, { title: 'Work type', menu: true, role: 'listbox',
+      placement: 'above', content: list });
+  }
+
+  function openQwenModelPopover(trigger) {
+    const q = qwenState();
+    const list = el('div', { class: 'popover-list', role: 'listbox', 'aria-label': 'Qwen model' });
+    const models = q.models.length ? q.models
+      : [{ id: 'qwen4-max', name: 'Qwen4-Max' }, { id: 'qwen3.7-plus', name: 'Qwen3.7-Plus' }];
+    models.forEach((m) => {
+      list.appendChild(popoverOption({
+        title: m.name || m.id, desc: m.description || '', icon: 'chart',
+        selected: (q.model || models[0].id) === m.id,
+        onClick: () => { closePopover(); q.model = m.id; qwenSyncTrack(); }
+      }));
+    });
+    openPopover(trigger, { title: 'Model', menu: true, role: 'listbox',
+      placement: 'above', content: list });
+  }
+
+  let qwenGateTimer = null;
+  function qwenPollGate() {
+    if (qwenGateTimer) return;
+    let tries = 0;
+    qwenGateTimer = window.setInterval(() => {
+      tries += 1;
+      qwenFetch('/api/qwen/web/state').then((s) => {
+        if (s && s.connected) {
+          window.clearInterval(qwenGateTimer); qwenGateTimer = null;
+          void qwenRefreshState();
+        } else if (tries > 240) { window.clearInterval(qwenGateTimer); qwenGateTimer = null; }
+      }).catch(() => {});
+    }, 2500);
+  }
+
+  async function qwenRefreshState() {
+    const q = qwenState();
+    try {
+      const s = await qwenFetch('/api/qwen/web/state');
+      q.connected = Boolean(s.connected);
+      q.email = s.email || '';
+      q.source = s.source || '';
+    } catch { q.connected = false; }
+    if (q.connected && Date.now() - q.modelsTs > 300000) {
+      try {
+        const m = await qwenFetch('/api/qwen/web/models');
+        if ((m.models || []).length) { q.models = m.models; q.modelsTs = Date.now(); }
+      } catch { /* offline catalog stays */ }
+    }
+    if (q.connected) { void qwenLoadChats(); }
+    qwenSyncTrack();
+  }
+
+  function qwenSyncTrack() {
+    const q = qwenState();
+    const ui = qwenEnsureUi();
+    const on = state.track === 'qwen';
+    ui.gate.hidden = !on || q.connected;
+    ui.typeChip.hidden = !on;
+    ui.modelChip.hidden = !on;
+    if (els.attachButton) els.attachButton.hidden = on;
+    if (els.modalityButton) els.modalityButton.hidden = on;
+    if (els.modeButton) els.modeButton.hidden = on;
+    if (els.modelChips) els.modelChips.hidden = on;
+    const t = QWEN_TYPES.find((x) => x.id === q.type) || QWEN_TYPES[1];
+    ui.typeLabel.textContent = t.label;
+    const models = q.models.length ? q.models
+      : [{ id: 'qwen4-max', name: 'Qwen4-Max' }];
+    if (!q.model) q.model = models[0].id;
+    const chosen = models.find((m) => m.id === q.model) || models[0];
+    ui.modelLabel.textContent = chosen.name || chosen.id;
+    if (on && !q.connected) qwenPollGate();
+  }
+
+  function qwenUserNode(text) {
+    return el('article', { class: 'message message-user' },
+      el('div', { class: 'message-bubble user-bubble' }, el('p', { text })));
+  }
+
+  function qwenAssistantNode() {
+    const think = el('div', { class: 'message-notice', hidden: true });
+    const answer = el('div', { class: 'message-body' });
+    const mediaBox = el('div', { class: 'message-body' });
+    const status = el('div', { class: 'message-notice', hidden: true });
+    const node = el('section', { class: 'message message-assistant' },
+      think, answer, mediaBox, status);
+    return { node, think, answer, mediaBox, status };
+  }
+
+  function qwenPaintAnswer(box, text) {
+    // Arena's own markdown pass, so a Qwen answer reads like an Arena one.
+    try { box.replaceChildren(renderMarkdown(text || '')); }
+    catch { box.textContent = text || ''; }
+  }
+
+  function qwenRenderThread() {
+    const list = els.messageList;
+    if (!list) return;
+    list.replaceChildren();
+    for (const msg of qwenState().messages) {
+      if (msg.role === 'user') list.appendChild(qwenUserNode(msg.text));
+      else {
+        const a = qwenAssistantNode();
+        if (msg.think) { a.think.hidden = false; a.think.textContent = msg.think; }
+        qwenPaintAnswer(a.answer, msg.answer || '');
+        for (const link of msg.media || []) {
+          a.mediaBox.appendChild(el('p', {}, el('a', { href: link.url,
+            target: '_blank', rel: 'noreferrer',
+            text: `[${link.media_type || 'media'}] ${link.url}` })));
+        }
+        list.appendChild(a.node);
+      }
+    }
+    const title = document.getElementById('chatTitle');
+    if (title) title.textContent = qwenState().title || 'Qwen chat';
+  }
+
+  async function qwenLoadChats() {
+    const q = qwenState();
+    try {
+      const r = await qwenFetch('/api/qwen/web/chats');
+      q.chats = (r.chats || []).slice(0, 12);
+    } catch { q.chats = []; }
+    if (state.track === 'qwen') renderQwenRail();
+  }
+
+  function renderQwenRail() {
+    const q = qwenState();
+    const left = els.railLeft; const right = els.railRight;
+    if (!left || !right) return;
+    clear(left); clear(right);
+    q.chats.forEach((chat, i) => {
+      const pill = el('button', {
+        class: `rail-chip${String(chat.id) === String(q.chatId) ? ' is-active' : ''}`,
+        type: 'button', title: chat.title || 'Qwen chat',
+        onclick: (event) => { event.preventDefault(); void qwenOpenChat(chat.id); }
+      }, el('span', { text: shortChatTitle(chat.title) }));
+      (i % 2 === 0 ? left : right).appendChild(pill);
+    });
+  }
+
+  async function qwenOpenChat(id) {
+    const q = qwenState();
+    q.chatId = String(id);
+    try {
+      const r = await qwenFetch(`/api/qwen/web/history?chat_id=${encodeURIComponent(id)}`);
+      q.messages = r.messages || [];
+      q.title = r.title || 'Qwen chat';
+    } catch (e) { toast(errorMessage(e), 'error', 'Qwen history'); return; }
+    setView('chat');
+    qwenRenderThread();
+  }
+
+  async function qwenEnterTrack() {
+    setView('welcome');
+    qwenSyncTrack();
+    void qwenRefreshState();
+    renderQwenRail();
+  }
+
+  async function qwenSend(text) {
+    const q = qwenState();
+    if (!q.connected) {
+      qwenSyncTrack();
+      toast('Sign in to Qwen first - the two buttons are right above the composer.',
+        'warning', 'Not signed in to Qwen');
+      return;
+    }
+    if (q.generating) return;
+    q.generating = true;
+    if (els.prompt) { els.prompt.value = ''; saveComposerDraft(); resizePrompt(); }
+    updateComposerState();
+    setView('chat');
+    q.messages.push({ role: 'user', text });
+    q.title = q.title || text.slice(0, 40);
+    qwenRenderThread();
+    const assistant = qwenAssistantNode();
+    els.messageList.appendChild(assistant.node);
+    const cur = { role: 'assistant', think: '', answer: '', media: [] };
+    q.messages.push(cur);
+    let thinkText = ''; let answerText = '';
+    try {
+      const response = await fetch('/api/qwen/web/send', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'X-Arena-Token': _apiToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, chat_id: q.chatId, model: q.model,
+          modality: q.type, style: 'Thinking', intensity: 'High' })
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        throw new Error(payload.error || `HTTP ${response.status}`);
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buf += decoder.decode(chunk.value, { stream: true });
+        let at;
+        while ((at = buf.indexOf('\n\n')) >= 0) {
+          const frame = buf.slice(0, at); buf = buf.slice(at + 2);
+          const line = frame.replace(/^data: /, '');
+          if (!line) continue;
+          let ev; try { ev = JSON.parse(line); } catch { continue; }
+          if (ev.kind === 'meta') { q.chatId = ev.chat_id; continue; }
+          if (ev.kind === 'delta') {
+            if (ev.phase === 'think') {
+              thinkText += ev.text || '';
+              assistant.think.hidden = false;
+              assistant.think.textContent = thinkText;
+            } else {
+              answerText += ev.text || '';
+              assistant.answer.textContent = answerText;
+            }
+          }
+          if (ev.kind === 'media') {
+            cur.media.push({ url: ev.url, media_type: ev.media_type });
+            assistant.mediaBox.appendChild(el('p', {}, el('a', { href: ev.url,
+              target: '_blank', rel: 'noreferrer',
+              text: `[${ev.media_type || 'media'}] ${ev.url}` })));
+          }
+          if (ev.kind === 'task') {
+            assistant.status.hidden = false;
+            assistant.status.textContent = ev.final
+              ? `Generation finished (${ev.status || 'done'}).`
+              : `Generation task ${String(ev.task_id).slice(0, 12)}… ${ev.status || ''}`;
+            if (ev.final && ev.content) {
+              cur.media.push({ url: ev.content, media_type: 'video' });
+              assistant.mediaBox.appendChild(el('p', {}, el('a', { href: ev.content,
+                target: '_blank', rel: 'noreferrer', text: `[video] ${ev.content}` })));
+            }
+          }
+          if (ev.kind === 'error') throw new Error(ev.text || 'stream error');
+        }
+      }
+    } catch (e) {
+      assistant.answer.appendChild(el('div', { class: 'message-error', role: 'alert' },
+        iconEl('alert'), el('span', { text: errorMessage(e) })));
+    } finally {
+      cur.think = thinkText; cur.answer = answerText;
+      if (answerText) qwenPaintAnswer(assistant.answer, answerText);
+      q.generating = false;
+      updateComposerState();
+      void qwenLoadChats();
+    }
+  }
+
+  async function openQwenBridgePopover(trigger) {
+    if (!trigger) return;
+    const q = qwenState();
+    let gw = { state: 'off', url: '' };
+    try { gw = (await qwenFetch('/api/qwen/state')).gateway || gw; } catch { /* keep off */ }
+    const list = el('div', { class: 'popover-list', role: 'menu', 'aria-label': 'Agent integration' });
+    list.appendChild(popoverNote(gw.state === 'on'
+      ? 'Agent integration is on: the Qwen agent can use Desktop Connectors, MCP, and workspace tools on this machine through the gateway - the same permissions as arena.ai.'
+      : 'Agent integration is off: answers without touching this computer. Start the gateway to let the Qwen agent work on this machine.'));
+    if (gw.state !== 'on') {
+      list.appendChild(popoverOption({
+        title: 'Start the gateway tunnel', desc: 'cloudflared tunnel + local servers',
+        icon: 'bridge',
+        onClick: () => {
+          closePopover();
+          qwenFetch('/api/gateway/start', {}).then(() => {
+            toast('Gateway is up. Open Agent integration again to connect the Qwen bridge.', 'success', 'Gateway started');
+          }).catch((e) => toast(errorMessage(e), 'error', 'Gateway'));
+        }
+      }));
+    } else {
+      list.appendChild(popoverOption({
+        title: q.chatId ? 'Re-connect the Qwen bridge' : 'Connect the Qwen bridge',
+        desc: 'Opens an agent chat and sends the gateway bootstrap by itself',
+        icon: 'plug',
+        onClick: () => {
+          closePopover();
+          qwenFetch('/api/qwen/web/bridge', { model: q.model || 'qwen4-max' })
+            .then((r) => {
+              q.chatId = r.chat_id || q.chatId;
+              q.messages = [{ role: 'user', text: '(bridge bootstrap sent)' },
+                { role: 'assistant', answer: r.reply || 'BRIDGE READY', media: [] }];
+              setView('chat'); qwenRenderThread();
+              toast('Agent integration live: the Qwen sandbox knows the protocol. A rotated gateway re-sends itself.', 'success', 'Bridge connected');
+            })
+            .catch((e) => toast(errorMessage(e), 'error', 'Bridge'));
+        }
+      }));
+    }
+    list.appendChild(popoverOption({
+      title: 'Stop the gateway', desc: 'Kills the tunnel and every live bridge session',
+      icon: 'stop', danger: gw.state === 'on', disabled: gw.state !== 'on',
+      onClick: () => {
+        closePopover();
+        qwenFetch('/api/gateway/stop', {}).catch(() => {});
+      }
+    }));
+    openPopover(trigger, { title: 'Agent integration', menu: true, role: 'menu',
+      placement: 'above', content: list });
   }
 
   function openPermissionModePopover(trigger = els.permissionButton) {
@@ -15575,20 +16007,11 @@ You can start with a more structured option: one script, short captions, and a c
             'info', 'Local model');
     });
     els.navQwenMode?.addEventListener('click', () => {
-      // Qwen mode is a bridge console, not a chat track: it opens its own
-      // page (same server, same local token) and leaves the current track
-      // and chat exactly as they are. It must open INSIDE the app — a
-      // window.open('_blank') from WebView2 escapes to the external browser,
-      // so we ask the desktop bridge for a real in-app window and only fall
-      // back to same-window navigation (never the external browser).
+      // Qwen is a first-class track of THIS window: same composer, same hero,
+      // same chips — never a separate page and never a separate window.
       setModeMenuOpen(false);
-      const bridge = window.pywebview && window.pywebview.api
-        && window.pywebview.api.open_app_page;
-      let opened = false;
-      if (typeof bridge === 'function') {
-        try { opened = Boolean(bridge('/qwen')); } catch (e) { opened = false; }
-      }
-      if (!opened) window.location.href = '/qwen';
+      if (state.track !== 'qwen') setTrack('qwen');
+      void qwenEnterTrack();
     });
     els.navSeeMore?.addEventListener('click', () => {
       const more = $('#navMore');
@@ -15728,6 +16151,12 @@ You can start with a more structured option: one script, short captions, and a c
       if (!els.modalityButton.disabled) openModalityPopover();
     });
     els.agentIntegrationButton?.addEventListener('click', () => {
+      // On the Qwen track the same chip drives the Qwen bridge instead of the
+      // Arena workspace panel - with the very same wording about what it gives.
+      if (state.track === 'qwen') {
+        openQwenBridgePopover(els.agentIntegrationButton);
+        return;
+      }
       openConfigPanel(els.agentIntegrationButton);
     });
     els.heavySendBadge?.addEventListener('click', () => openSettings('usage'));

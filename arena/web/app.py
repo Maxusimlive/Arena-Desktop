@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.15.3"
+APP_VERSION = "6.15.4"
 
 # How many Arena message ids a chat remembers for the stream replay guard.
 # It used to be 40, which a single backlog cycle (899 records in the field)
@@ -2123,17 +2123,6 @@ _QWEN_MODE_CATALOG = (
 _QWEN_THINKING_STYLES = ("Fast", "Auto", "Thinking")
 
 
-@app.route("/qwen")
-def qwen_panel():
-    """The Qwen mode panel. Its own page on purpose, like /boot: a bridge
-    console must stay usable even when the 16k-line chat UI cannot parse."""
-    page = (STATIC_DIR / "qwen.html").read_text(encoding="utf-8")
-    page = page.replace("</head>",
-                        f'<meta name="api-token" content="{_API_TOKEN}">\n</head>', 1)
-    return page, 200, {"Content-Type": "text/html; charset=utf-8",
-                       "Cache-Control": "no-store"}
-
-
 @app.route("/api/qwen/state")
 def api_qwen_state():
     from arena import own_api as _own
@@ -2286,6 +2275,20 @@ def api_qwen_web_models():
 def api_qwen_web_chats():
     try:
         return jsonify({"ok": True, "chats": _qwen_web_client().chats()})
+    except qwen_web.QwenWebError as exc:
+        return jsonify({"ok": False, "error": exc.message}), 400
+
+
+@app.route("/api/qwen/web/history")
+def api_qwen_web_history():
+    """Ordered messages of a saved Qwen chat: the rail pill reopens a thread
+    in the main composer exactly where it ended."""
+    chat_id = str(request.args.get("chat_id") or "")
+    if not chat_id:
+        return jsonify({"ok": False, "error": "No chat id."}), 400
+    try:
+        title, messages = _qwen_web_client().history(chat_id)
+        return jsonify({"ok": True, "title": title, "messages": messages})
     except qwen_web.QwenWebError as exc:
         return jsonify({"ok": False, "error": exc.message}), 400
 

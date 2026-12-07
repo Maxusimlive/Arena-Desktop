@@ -232,6 +232,50 @@ class QwenWebClient:
         self.ensure_access()
         return self._call(f"{BASE}/api/v2/chat/{chat_id}/workspace-files") or []
 
+    def history(self, chat_id: str) -> Tuple[str, List[Dict[str, Any]]]:
+        """(title, ordered messages) for reopening a saved Qwen chat: walk the
+        tree from the root, last child of each node = the live branch."""
+        self.ensure_access()
+        data = self._call(f"{BASE}/api/v2/chats/{chat_id}"
+                          "?direction=up&limit=400") or {}
+        messages = (((data.get("chat") or {}).get("history") or {})
+                    .get("messages") or {})
+        children: Dict[Any, List[str]] = {}
+        root = None
+        for mid, msg in messages.items():
+            pid = msg.get("parentId")
+            if pid in messages:
+                children.setdefault(pid, []).append(mid)
+            elif msg.get("role") == "user":
+                root = mid
+        if root is None and messages:
+            root = next(iter(messages))
+        out: List[Dict[str, Any]] = []
+        seen = set()
+        cur = root
+        while cur and cur in messages and cur not in seen:
+            seen.add(cur)
+            msg = messages[cur]
+            role = msg.get("role") or "user"
+            content = msg.get("content")
+            think = ""
+            if isinstance(content, list):
+                think = "".join(i.get("content") or "" for i in content
+                                if (i.get("phase") or "") == "think")
+                content = "".join(i.get("content") or "" for i in content
+                                  if (i.get("phase") or "answer") != "think")
+            if not isinstance(content, str):
+                content = str(content or "")
+            if role == "user":
+                out.append({"role": "user", "text": content})
+            else:
+                out.append({"role": "assistant", "answer": content,
+                            "think": str(msg.get("reasoning_content") or think),
+                            "media": []})
+            kids = children.get(cur) or []
+            cur = kids[-1] if kids else None
+        return str(data.get("title") or ""), out
+
     def credits_verify(self, chat_type: str, credits: int) -> Dict[str, Any]:
         self.ensure_access()
         return self._call(BASE + "/api/v2/entitlement/credits/verify",

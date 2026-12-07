@@ -2083,3 +2083,48 @@ wanx-задачи до success, chats/new + leaf + workspace + credits/verify. �
 test_client: qwen-строка в /api/bootstrap/checks, state/attach/window/signin
 отдают внятное, guard по токену держит, в /qwen нет paste-UI и есть
 composer+модальности+«Agent integration». APP_VERSION 6.14.1 → **6.15.3**.
+
+---
+
+## Дополнение 16 (07.12.2026, вечер) — Qwen как трек главного композера; консоль /qwen удалена (v6.15.4)
+
+Пользователь дважды указал: режим Qwen не должен быть ни вкладкой браузера, ни
+отдельным окном, ни своей страницей-консолью — он должен выглядеть как главный
+композер Arena Desktop (скрин image-123: hero с логотипом и слоганом, пилюли
+недавних чатов над композером, поле «Ask anything…», ряд чипов слева,
+Agent integration и отправка справа). Прежняя панель /qwen (image-124: секции
+0–4, таблицы bridge/inbox/outbox) — это именно тот интерфейс, который велено
+было заменить «нашим», а не добавить рядом.
+
+**Сделано:** Qwen стал четвёртым треком главного окна (`state.track === 'qwen'`):
+- `TRACK_COPY.qwen` (hero «Qwen web» + слоган + «Ask anything…»), TRACK_LABELS/
+  TRACK_ICONS qwen, `setTrack()` принимает 'qwen', nav «Qwen mode» теперь
+  переключает трек внутри окна (window.open/open_app_page удалены совсем);
+- композер тот же самый: для qwen прячутся arena-чипы (modality/mode/modelChips/
+  attach) и показываются два чипа qwen — «Work type» и «Model» — теми же
+  `composer-chip` + `openPopover/popoverOption` (визуально идентично поповерам
+  арены); список работ = все модальности HAR #2 (chat/agent/webdev/image/video/
+  search/research);
+- отправка идёт своим транспортом: ранняя ветка в `sendMessage()` →
+  `qwenSend()` → SSE `/api/qwen/web/send`; пользовательский пузырь
+  `.message.message-user`, ассистент — `.message.message-assistant`, think
+  строкой-notice, ответ оформляется тем же `renderMarkdown()`, что и ответы
+  арены; медиа/видео-ссылки и статус wanx-задачи — в том же сообщении;
+- недавние чаты Qwen — пилюлями в том же rail (`rail-chip`), клик открывает
+  тред через новый `GET /api/qwen/web/history?chat_id=` (новый метод
+  `QwenWebClient.history()` обходит дерево сообщений от корня по последнему
+  ребёнку); «New chat» сбрасывает qwen-тред на welcome-экран;
+- гейт авторизации — баннером над композером («Sign in to Qwen» → in-app
+  webview-окно, «Attach from my browser» → тихий подъём cookie), с авто-опросом
+  состояния; никаких вставок;
+- чип «Agent integration» на qwen-треке открывает поповер моста: статус
+  гейтвея, «Start the gateway tunnel», «Connect the Qwen bridge» (сам шлёт
+  bootstrap), «Stop the gateway» — с той же формулировкой про Desktop
+  Connectors/MCP/workspace tools и разрешения как в arena.ai;
+- **страница /qwen и qwen.html удалены** (роут отдаёт 404): консоли больше нет,
+  весь Qwen живёт в главном композере; транспортные маршруты /api/qwen/web/*
+  остались.
+
+**Тесты:** 632 passed, 30 skipped (набор тот же: qwen_web 4 + qwen_session 3 +
+qwen_bridge 7 + остальные); smoke: GET /qwen → 404, главная страница с
+композером отвечает 200, history без id → 400. APP_VERSION → 6.15.4.

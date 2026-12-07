@@ -173,7 +173,7 @@ def _find_preview_url(val):
     return None
 
 
-from arena import agent, components, connectors, contracts, crypto, desktop_connectors, history_sync, native_agent, permissions, workspace
+from arena import agent, components, connectors, contracts, crypto, desktop_connectors, history_sync, native_agent, own_api, permissions, workspace
 from arena.gateway import GatewayManager
 from arena.native_subagents import NativeSubagentPool
 from arena.api import generate_uuidv7
@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.12.20"
+APP_VERSION = "6.13.0"
 
 # How many Arena message ids a chat remembers for the stream replay guard.
 # It used to be 40, which a single backlog cycle (899 records in the field)
@@ -10641,6 +10641,162 @@ def _google_track_stream(chat_id, message, attachments=None):
     )
 
 
+# ---------------------------------------------------------------------------
+# Own-model track: any OpenAI-compatible API, driven by a key the user pastes.
+# A weak laptop cannot run a strong model; an API can. The transcript, the SSE
+# vocabulary and the chat store stay the ones the UI already speaks, so this is
+# a third track next to Arena and Google AI mode, not a second app.
+# ---------------------------------------------------------------------------
+
+@app.route("/api/own/config")
+def api_own_config():
+    return jsonify(own_api.public())
+
+
+@app.route("/api/own/config", methods=["POST"])
+def api_own_config_save():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"ok": False, "error": "No settings given", "code": "bad_request"}), 400
+    try:
+        saved = own_api.save(payload)
+    except own_api.OwnAPIError as exc:
+        return jsonify({"ok": False, "error": exc.message, "code": exc.code}), 400
+    # The key is never logged: only that one is set, and the provider/model.
+    LOG.info("own config: provider=%s base=%s model=%s key=%s", saved.get("provider") or "-",
+             saved.get("base_url") or "-", saved.get("model") or "-",
+             f"set(…{saved.get('key_tail')})" if saved.get("key_set") else "none")
+    return jsonify(saved)
+
+
+@app.route("/api/own/models")
+def api_own_models():
+    """The provider's model list, remembered so the picker works offline next time."""
+    try:
+        models = own_api.OwnAPIClient().list_models()
+    except own_api.OwnAPIError as exc:
+        LOG.info("own models failed: code=%s status=%s", exc.code, exc.status)
+        return jsonify({"ok": False, "error": exc.message, "code": exc.code,
+                        "models": own_api.public().get("models") or []}), 502 if exc.status >= 500 else 400
+    try:
+        own_api.save({"models": [item["id"] for item in models]})
+    except own_api.OwnAPIError:
+        pass                                            # a stale list is not a failure
+    LOG.info("own models: %d from %s", len(models), own_api.public().get("provider") or "-")
+    return jsonify({"ok": True, "models": models})
+
+
+@app.route("/api/own/test", methods=["POST"])
+def api_own_test():
+    """One tiny completion: proves the address, the key and the model id at once."""
+    try:
+        result = own_api.OwnAPIClient().test_connection()
+    except own_api.OwnAPIError as exc:
+        LOG.info("own test failed: code=%s status=%s", exc.code, exc.status)
+        return jsonify({"ok": False, "error": exc.message, "code": exc.code}), 400
+    LOG.info("own test ok: model=%s in %sms", result.get("model"), result.get("ms"))
+    return jsonify(result)
+
+
+def _own_track_stream(chat_id, message, attachments=None):
+    """One Own-model turn: stream an OpenAI-compatible answer into the chat."""
+    existing = _load_chat(chat_id) or {}
+    messages = list(existing.get("messages") or [])
+    files = [dict(item) for item in (attachments or []) if isinstance(item, dict)]
+    user_entry: dict = {"role": "user", "text": message}
+    if files:
+        # The chip the person sees belongs to the turn even though this build
+        # does not carry the file to the API (said out loud in the stream).
+        user_entry["attachments"] = [{k: item.get(k) for k in ("name", "contentType", "url")}
+                                     for item in files]
+    title = existing.get("title")
+    if not title or title == "New chat":
+        title = " ".join(str(message).split())[:52] or "Own model chat"
+    messages.append(user_entry)
+    _save_chat(chat_id, title=title, messages=messages, mode="direct",
+               modality="text", source="own")
+
+    def generate():
+        yield _sse({"type": "chat", "chat_id": chat_id})
+        if files:
+            names = ", ".join(str(item.get("name") or "file") for item in files[:3])
+            yield _sse({"type": "notice", "model": "a",
+                        "text": f"Own-model mode sends text only in this build: {names} "
+                                f"stayed in the chat and did not travel to the API."})
+        try:
+            config = own_api.effective()
+        except own_api.OwnAPIError as exc:
+            yield _sse(exc.as_event())
+            yield _sse({"type": "done", "text_a": "", "text_b": "", "dual": False,
+                        "chat_id": chat_id, "own": True, "error": exc.message})
+            return
+
+        model_name = str(config.get("model") or "Own model")
+        yield _sse({"type": "meta", "dual": False, "mode": "direct", "modality": "text",
+                    "names": {"a": model_name, "b": None}, "chat_id": chat_id})
+        answer = ""
+        failure = None
+        started = time.time()
+        usage: dict = {}
+        try:
+            history = own_api.build_messages(messages[:-1], config.get("system_prompt") or "")
+            history.append({"role": "user", "content": str(message or "")})
+            for event in own_api.OwnAPIClient(config).stream_chat(history):
+                if _stopped():
+                    failure = "stopped"
+                    break
+                kind = event.get("kind")
+                if kind == "delta":
+                    answer += event.get("text") or ""
+                    yield _sse({"type": "text", "model": "a", "text": event.get("text") or ""})
+                elif kind == "reasoning":
+                    yield _sse({"type": "reasoning", "model": "a", "text": event.get("text") or ""})
+                elif kind == "usage":
+                    usage = dict(event.get("usage") or {})
+                elif kind == "tool_calls":
+                    # The stream parses tool calls; nothing executes them yet -
+                    # no tools are offered to the model, so this is a guard.
+                    names = ", ".join(str(call.get("name") or "?")
+                                      for call in event.get("tool_calls") or [])[:120]
+                    yield _sse({"type": "notice", "model": "a",
+                                "text": f"The model asked to call a tool ({names}). Own mode "
+                                        f"does not run tools in this build, so the turn ends here."})
+        except own_api.OwnAPIError as exc:
+            failure = exc
+            yield _sse(exc.as_event())
+        except Exception as exc:
+            LOG.exception("own turn failed")
+            failure = exc
+            yield _sse({"type": "error", "code": "own", "message": own_api.redact(str(exc)),
+                        "retry": True})
+
+        if answer:
+            messages.append({"role": "assistant", "text": answer, "text_b": "",
+                             "names": {"a": model_name, "b": None}})
+            try:
+                _save_chat(chat_id, title=title, messages=messages, mode="direct",
+                           modality="text", source="own")
+            except Exception:
+                LOG.exception("own chat save failed")
+        LOG.info("own turn: chat=%s model=%s chars=%s ms=%s prompt_tokens=%s "
+                 "completion_tokens=%s error=%s",
+                 chat_id[:8], model_name, len(answer), int((time.time() - started) * 1000),
+                 usage.get("prompt_tokens"), usage.get("completion_tokens"),
+                 getattr(failure, "code", None) or (str(failure) if failure else "-"))
+        done = {"type": "done", "text_a": answer, "text_b": "", "dual": False,
+                "chat_id": chat_id, "own": True, "model_id": model_name}
+        if failure is not None and failure != "stopped":
+            done["error"] = (failure.message if isinstance(failure, own_api.OwnAPIError)
+                             else own_api.redact(str(failure)))
+        yield _sse(done)
+
+    return Response(
+        stream_with_context(_sse_wrap(generate(), chat_id=chat_id)),
+        mimetype="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 def _google_call_bounded(fn, fallback, limit: float = 2.5):
     """Run ``fn`` on a worker thread and give up after ``limit`` seconds.
 
@@ -11400,6 +11556,22 @@ def _api_chat_impl():
         if google_file_error:
             return jsonify({"error": google_file_error, "code": "unsupported_attachment"}), 400
         return _google_track_stream(google_id, message, attachments=google_files)
+    if data.get("track") == "own":
+        # Own-model mode needs no Arena session at all: the key is the credential.
+        own_id = data.get("chat_id") or str(uuid.uuid4())
+        if not _validate_chat_id(own_id):
+            return jsonify({"error": "Invalid chat ID", "code": "bad_request"}), 400
+        probe = _load_chat(own_id) or {}
+        if probe and probe.get("source") != "own":
+            return jsonify({"error": "This chat belongs to another mode. Start a new "
+                                     "Own-model chat.", "code": "wrong_track"}), 400
+        if _chat_generating(own_id):
+            return jsonify({"error": "This chat is still working on the previous message.",
+                            "code": "busy"}), 409
+        own_files, own_file_error = _request_attachments(data, native_agent_files=False)
+        if own_file_error:
+            return jsonify({"error": own_file_error, "code": "unsupported_attachment"}), 400
+        return _own_track_stream(own_id, message, attachments=own_files)
     if not _signed_in_somewhere(client):
         return jsonify({"error": "Not signed in. Press Sign in first.", "code": "auth"}), 401
     chat_id = data.get("chat_id") or str(uuid.uuid4())

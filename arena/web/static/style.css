@@ -6706,3 +6706,97 @@ body[data-track="google"] .assistant-lane.is-streaming { border-color: rgba(110,
 .preamble-card{margin:0 0 6px;border:1px dashed #3a3f4a;border-radius:8px;background:#171a20}
 .preamble-card summary{cursor:pointer;padding:4px 8px;color:#9aa0ad;font-size:11px}
 .preamble-text{margin:0;padding:6px 8px;max-height:220px;overflow:auto;white-space:pre-wrap;color:#8b8f9a;font-size:11px}
+
+/* ---------------- Mode dropdown ----------------
+   The modes used to be a row of buttons that grew with every release. One
+   disclosure keeps the sidebar honest about what a mode is: a choice, picked
+   in one place, with the disabled "coming soon" entry visible next to the ones
+   that work. */
+.chats-drawer-modes { display: grid; gap: 2px; }
+.mode-menu-button { position: relative; }
+.mode-menu-button .mode-menu-caret {
+  margin-left: auto;
+  opacity: .62;
+  transition: transform 240ms var(--ease);
+}
+.mode-menu-button.is-open .mode-menu-caret { transform: rotate(180deg); }
+.mode-menu-button.is-own { border-color: #3a4a40; background: #1e2422; color: var(--text); }
+.mode-menu {
+  display: grid;
+  gap: 1px;
+  margin: 2px 0 4px 9px;
+  padding-left: 9px;
+  border-left: 1px solid #2c3231;
+}
+.mode-menu[hidden] { display: none; }
+.mode-menu .nav-item { min-height: 34px; font-size: 12.75px; }
+.mode-menu .nav-item.is-active { background: #23282a; border-color: #343b3a; color: var(--text); }
+.mode-menu-tag {
+  margin-left: auto;
+  padding: 1px 6px;
+  color: #8d968f;
+  border: 1px solid #343a39;
+  border-radius: 999px;
+  font-size: 9.5px;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+.mode-menu-tag.is-ready { color: #d2e6d5; background: #1d2a20; border-color: #40604a; }
+.app.sidebar-collapsed .mode-menu { margin-left: 0; padding-left: 0; border-left: 0; }
+.app.sidebar-collapsed .mode-menu-button .mode-menu-caret,
+.app.sidebar-collapsed .mode-menu-tag { display: none; }
+
+/* ---------------- API mode ("own model") ----------------
+   Same shell as Arena, minus the choosers that belong to arena.ai: the model,
+   the work type and the connectors all live in Config here. */
+body[data-track="own"] #modalityButton,
+body[data-track="own"] #modeButton,
+body[data-track="own"] #modelChips,
+body[data-track="own"] .model-chips,
+body[data-track="own"] #modelStrip,
+body[data-track="own"] #composerContext {
+  display: none !important;
+}
+body[data-track="own"] .composer-toolbar { justify-content: flex-start; }
+
+.own-config { display: grid; gap: 12px; }
+.own-lede { margin: 0; font-size: 12.5px; line-height: 1.6; color: #c3cbc5; }
+.own-field { display: grid; gap: 5px; }
+.own-field-label { font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: #97a09a; }
+.own-field-hint { font-size: 11.5px; line-height: 1.5; color: #8b948e; }
+.own-note {
+  margin: -4px 0 0;
+  padding: 8px 10px;
+  font-size: 11.75px;
+  line-height: 1.55;
+  color: #b6bfb8;
+  background: #1b1f1f;
+  border: 1px solid #2f3635;
+  border-left: 2px solid #4a6b56;
+  border-radius: 7px;
+}
+.own-key-row { display: flex; gap: 6px; align-items: center; }
+.own-key-row .input { flex: 1; min-width: 0; }
+.own-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 560px) { .own-two { grid-template-columns: 1fr; } }
+.input-narrow { max-width: 150px; }
+.own-switch { display: flex; align-items: center; gap: 9px; font-size: 12.5px; color: #c3cbc5; }
+textarea.own-system { min-height: 62px; font-family: var(--font-mono); font-size: 11px; }
+.own-status {
+  min-height: 20px;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  border-radius: 7px;
+  border: 1px solid #2f3635;
+  background: #1b1f1f;
+  color: #b6bfb8;
+  word-break: break-word;
+}
+.own-status:empty { display: none; }
+.own-status-ok { border-color: #3f6b4c; background: #17241b; color: #cfe6d4; }
+.own-status-warn { border-color: #6d5f33; background: #241f14; color: #e8dcb8; }
+.own-status-error { border-color: #7c4a44; background: #251917; color: #f0cfca; }
+.own-status-busy { border-color: #3a4a5e; background: #161d25; color: #c9d8e8; }
+.own-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.own-fine { margin: 0; font-size: 11.25px; line-height: 1.55; color: #808a84; }

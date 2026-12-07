@@ -107,9 +107,39 @@ def build_checks(modules, entries):
     na = modules.get("arena.native_agent", b"")
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.12.20", b"6.12.20" in app))
+    checks.append(("app: APP_VERSION 6.13.0", b"6.13.0" in app))
+    index_html = entries.get("arena/web/static/index.html", b"")
     gw = modules.get("arena.gateway", b"")
     hs = modules.get("arena.history_sync", b"")
+    own = modules.get("arena.own_api", b"")
+    checks.append(("6.13.0: own_api ships in the build and speaks OpenAI-compatible SSE",
+                   b"chat/completions" in own and b"parse_sse_line" in own
+                   and b"classify_status" in own and b"build_messages" in own
+                   and b"PROVIDERS" in own and b"OwnAPIError" in own))
+    checks.append(("6.13.0: the stored key is never returned to the UI or written to a log",
+                   b"key_tail" in own and b"redact" in own and b"public" in own
+                   and b"key_set" in own and b"api_own_config" in app
+                   and b"own config: provider" in app))
+    checks.append(("6.13.0: provider errors arrive as codes the UI can act on",
+                   b"auth" in own and b"payment" in own and b"rate" in own
+                   and b"model_not_found" in own and b"coming_soon" in own
+                   and b"classify_status" in own and b"Retry-After" in own))
+    checks.append(("6.13.0: API mode is a third track with its own chat source",
+                   b"_own_track_stream" in app and b"own" in app
+                   and b"wrong_track" in app and b"own turn: chat=" in app))
+    checks.append(("6.13.0: the mode switcher is one dropdown of four modes",
+                   b"modeMenu" in app_js and b"navOwnMode" in app_js
+                   and b"navLocalMode" in app_js and b"modeMenu" in index_html
+                   and b"navLocalMode" in index_html))
+    checks.append(("6.13.0: Agent Integration is Config in API mode, with key and model fields",
+                   b"openOwnConfigModal" in app_js and b"OWN_PROVIDER_COPY" in app_js
+                   and b"openConfigPanel" in app_js and b"own-config" in style_css
+                   and b"ownProvider" in app_js and b"ownBaseUrl" in app_js
+                   and b"ownKey" in app_js and b"Load model list" in app_js))
+    checks.append(("6.13.0: local models are a coming-soon placeholder, not a half-wired path",
+                   b"coming soon" in app_js.lower() and b'"local"' in own
+                   and b"coming_soon" in own))
+
     checks.append(("6.12.20: merge rebuilds the covered window in Arena order (no tail alignment)",
                    b"_segment_turns" in hs and b"_match_turns" in hs and b"_merge_turn" in hs
                    and b"_collapse_duplicate_turns" in hs and b"_turn_detail" in hs

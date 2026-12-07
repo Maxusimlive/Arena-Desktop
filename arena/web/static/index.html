@@ -63,13 +63,32 @@
                   </button>
                 </div>
               </header>
+              <!-- One disclosure instead of a row of mode buttons: the modes
+                   are a choice, not four places to tap, and the list can grow. -->
               <nav class="chats-drawer-modes" aria-label="Modes">
-                <button class="nav-item" id="navArenaMode" type="button">
-                  <span data-icon="chart"></span><span>Arena mode</span>
+                <button class="nav-item mode-menu-button" id="navModeMenu" type="button"
+                        aria-expanded="false" aria-controls="modeMenu">
+                  <span data-icon="chart" id="navModeIcon"></span>
+                  <span id="navModeLabel">Arena mode</span>
+                  <span class="mode-menu-caret" data-icon="chevron-down" aria-hidden="true"></span>
                 </button>
-                <button class="nav-item" id="navGoogleMode" type="button">
-                  <span data-icon="spark"></span><span>Google AI mode</span>
-                </button>
+                <div class="mode-menu" id="modeMenu" hidden>
+                  <button class="nav-item" id="navArenaMode" type="button" data-track="arena">
+                    <span data-icon="chart"></span><span>Arena mode</span>
+                  </button>
+                  <button class="nav-item" id="navGoogleMode" type="button" data-track="google">
+                    <span data-icon="spark"></span><span>Google AI mode</span>
+                  </button>
+                  <button class="nav-item" id="navOwnMode" type="button" data-track="own">
+                    <span data-icon="plug"></span><span>API mode</span>
+                    <span class="mode-menu-tag" id="navOwnTag">key</span>
+                  </button>
+                  <button class="nav-item" id="navLocalMode" type="button" data-track="local" disabled
+                          title="Local models are not wired in this build yet">
+                    <span data-icon="code"></span><span>Local model</span>
+                    <span class="mode-menu-tag">soon</span>
+                  </button>
+                </div>
               </nav>
               <div class="chat-search" id="chatSearchWrap" hidden>
                 <label class="sr-only" for="chatSearch">Search loaded chats</label>

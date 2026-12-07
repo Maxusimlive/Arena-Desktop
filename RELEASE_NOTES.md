@@ -1,3 +1,16 @@
+## Arena Desktop v6.13.0
+
+### New in 6.13.0 (API mode: your own model, your own key)
+
+- **A third mode next to Arena and Google AI: API mode.** Chat with any model behind an OpenAI-compatible endpoint - OpenRouter, OpenAI, Gemini's compatibility layer, Groq, or a server you run yourself (vLLM, LM Studio, Ollama, llama.cpp, a company gateway). The request goes straight from this computer to that provider: arena.ai is not involved, no arena account is needed, and the chat is stored locally with `source: "own"`, so it never mixes with Arena or Google history and is never offered to the arena.ai refresh.
+- **The mode switcher is one dropdown instead of a growing row of buttons.** It lists Arena mode, Google AI mode, API mode, and Local model - the last one is visible but disabled and says *coming soon*: running models on this machine is not wired into this build yet. A self-hosted server already works today through the "Custom" provider.
+- **Agent Integration becomes Config in API mode**, and its content follows the mode: Arena keeps the gateway/agent panel, API mode shows provider, base URL, key, model, max tokens, temperature, streaming and an optional system prompt.
+- **The key is stored on this computer and is never handed back.** The settings endpoint answers with `key_set` and a four-character tail; logs print the tail only, and every provider error is scrubbed of key-shaped strings before it reaches the screen. "Forget key" removes it from the config file. A local address (localhost / 127.0.0.1) needs no key at all.
+- **Load model list** asks the provider for `/models`, normalises the answer (id, name, context length) and puts free models first, then remembers it so the picker works before the next request. **Test connection** sends one tiny completion and reports the model and the round-trip in milliseconds - it costs one request, which is why it is a button and not automatic.
+- **Provider errors arrive as sentences a person can act on**, not as a stack trace: a rejected key says which provider refused it and to check the address, a 402 says credits are needed (and that a negative balance blocks even free models), a 404 names the model id that was not found, a 429 quotes the provider's `Retry-After` and reminds that free tiers count every request - one agent step is one request. An error sent *inside* a 200 stream ("context length exceeded") stops the turn with the provider's own wording, and a chunk split across TCP reads or a single malformed line no longer ends the answer.
+- **Streaming, reasoning and token counts** all come through the SSE stream the app already speaks: `text` deltas, a separate `reasoning` lane (read from `reasoning`, `reasoning_content`, `reasoning_details` or `thinking`, however the provider spells it), and a usage line with prompt/completion tokens. Servers that reject `stream_options` are retried once without it, losing the token count instead of the answer.
+- Files are not sent in this build: an attachment stays in the transcript and the stream says so out loud, rather than silently dropping it.
+
 ## Arena Desktop v6.12.20
 
 ### Fixed in 6.12.20 (the transcript merge rewritten around Arena's own message ids)

@@ -796,6 +796,12 @@
     addGoogleCookies(body) { return this.request('/api/google/accounts/cookies', { method: 'POST', body }); },
     useGoogleAccount(id) { return this.request('/api/google/accounts/use', { method: 'POST', body: { id } }); },
     removeGoogleAccount(id) { return this.request('/api/google/accounts/remove', { method: 'POST', body: { id } }); },
+    // API mode (own model): an OpenAI-compatible endpoint and its key. The key
+    // is stored on this computer and is never returned by the config endpoint.
+    ownConfig() { return this.request('/api/own/config'); },
+    saveOwnConfig(body) { return this.request('/api/own/config', { method: 'POST', body }); },
+    ownModels() { return this.request('/api/own/models'); },
+    ownTest() { return this.request('/api/own/test', { method: 'POST', body: {} }); },
     switchAccount(id) { return this.request('/api/accounts/switch', { method: 'POST', body: { id } }); },
     addAccount() { return this.request('/api/accounts/add', { method: 'POST', body: {} }); },
     removeAccount(id) { return this.request('/api/accounts/remove', { method: 'POST', body: { id } }); },
@@ -2026,7 +2032,7 @@ You can start with a more structured option: one script, short captions, and a c
     mode: 'direct',
     // Two independent tracks: Arena (arena.ai account) and Google AI mode
     // (its own chats, its own theme). They never share a chat list.
-    track: (() => { try { return window.localStorage.getItem('ap-track') === 'google' ? 'google' : 'arena'; } catch { return 'arena'; } })(),
+    track: (() => { try { const saved = window.localStorage.getItem('ap-track'); return (saved === 'google' || saved === 'own') ? saved : 'arena'; } catch { return 'arena'; } })(),
     // Google AI mode state: its window, its account, its own settings.
     google: { loaded: false, desktop: false, window: null, account: null, accounts: [], prefs: null },
     // Settings scope while the settings window is open: 'arena' | 'google'.
@@ -2454,7 +2460,7 @@ You can start with a more structured option: one script, short captions, and a c
   }
 
   function requiredModelsReady() {
-    if (state.track !== 'google' && !isValidSelection(state.mode, state.modality)) return false;
+    if (state.track === 'arena' && !isValidSelection(state.mode, state.modality)) return false;
     if (state.mode === 'battle' || state.mode === 'agent') return true;
     if (state.modelsLoading || state.modelsError) return false;
     if (!state.models.length) return false;
@@ -3529,6 +3535,13 @@ You can start with a more structured option: one script, short captions, and a c
             'kept apart from your Arena dialogues.',
       note: 'Google AI mode track · connectors, modes and models are hidden here',
       placeholder: 'Ask Google AI mode…'
+    },
+    own: {
+      title: 'Your <em>own model</em>',
+      lede: 'Chat with any model behind an OpenAI-compatible API — OpenRouter, OpenAI, ' +
+            'Gemini, Groq or your own server. Your key, your chats, nothing through arena.ai.',
+      note: 'API mode · open Config to set the provider, the key and the model',
+      placeholder: 'Ask your model…'
     }
   };
 
@@ -3739,16 +3752,52 @@ You can start with a more structured option: one script, short captions, and a c
     }
   }
 
+  const TRACK_LABELS = { arena: 'Arena mode', google: 'Google AI mode', own: 'API mode' };
+  const TRACK_ICONS = { arena: 'chart', google: 'spark', own: 'plug' };
+
+  function syncModeMenu() {
+    const button = els.navModeMenu;
+    const label = document.getElementById('navModeLabel');
+    const icon = document.getElementById('navModeIcon');
+    const track = state.track === 'own' ? 'own' : state.track === 'google' ? 'google' : 'arena';
+    if (label) label.textContent = TRACK_LABELS[track];
+    if (icon) {
+      // hydrateIcons skips a node it already filled, so a swapped icon has to be
+      // emptied first or the button keeps showing the previous mode.
+      delete icon.dataset.iconReady;
+      icon.replaceChildren();
+      icon.setAttribute('data-icon', TRACK_ICONS[track]);
+    }
+    if (button) {
+      button.setAttribute('aria-label', `Mode: ${TRACK_LABELS[track]}. Change mode`);
+      button.classList.toggle('is-own', track === 'own');
+    }
+    $$('#modeMenu .nav-item').forEach((item) => {
+      item.classList.toggle('is-active', item.dataset.track === track);
+      item.setAttribute('aria-current', item.dataset.track === track ? 'true' : 'false');
+    });
+    hydrateIcons(document.getElementById('modeMenu') || document);
+  }
+
+  function setModeMenuOpen(open) {
+    const menu = els.modeMenu;
+    const button = els.navModeMenu;
+    if (!menu || !button) return;
+    menu.hidden = !open;
+    button.setAttribute('aria-expanded', String(Boolean(open)));
+    button.classList.toggle('is-open', Boolean(open));
+  }
+
   function setTrack(track, { silent = false } = {}) {
-    const next = track === 'google' ? 'google' : 'arena';
+    const next = (track === 'google' || track === 'own') ? track : 'arena';
     const changed = state.track !== next;
     state.track = next;
     try { window.localStorage.setItem('ap-track', next); } catch { /* optional */ }
     document.body?.setAttribute('data-track', next);
     els.app?.setAttribute('data-track', next);
-    // Google AI mode has no mode/model chooser: keep the internal selection on
-    // Direct/Text so returning to Arena is predictable.
-    if (next === 'google' && state.mode !== 'direct') {
+    // Google AI mode and API mode have no arena mode/model chooser: keep the
+    // internal selection on Direct/Text so returning to Arena is predictable.
+    if (next !== 'arena' && state.mode !== 'direct') {
       state.mode = 'direct';
       state.selectionTouched = true;
     }
@@ -3766,15 +3815,22 @@ You can start with a more structured option: one script, short captions, and a c
       }
     }
     const appNameNode = document.getElementById('topbarAppName');
-    if (appNameNode) appNameNode.textContent = next === 'google' ? 'Google AI mode' : 'Arena Desktop';
+    if (appNameNode) {
+      appNameNode.textContent = next === 'google' ? 'Google AI mode'
+        : next === 'own' ? 'API mode' : 'Arena Desktop';
+    }
     document.body.dataset.track = next;
     document.body.dataset.mode = state.mode || 'battle';
     const integrationChip = els.agentIntegrationButton;
     if (integrationChip) {
+      // The same chip opens the panel that belongs to the track: Agent
+      // integration for Arena, Config for API mode, nothing for Google.
       integrationChip.hidden = next === 'google';
       const label = integrationChip.querySelector('.chip-label');
-      if (label) label.textContent = 'Agent integration';
-      integrationChip.setAttribute('aria-label', 'Agent integration');
+      if (label) label.textContent = next === 'own' ? 'Config' : 'Agent integration';
+      integrationChip.setAttribute('aria-label', next === 'own' ? 'Config' : 'Agent integration');
+      integrationChip.setAttribute('title', next === 'own'
+        ? 'Provider, API key and model' : 'Agent integration');
     }
     const copy = TRACK_COPY[next];
     const titleNode = document.getElementById('welcomeTitle');
@@ -3785,12 +3841,15 @@ You can start with a more structured option: one script, short captions, and a c
     if (noteNode) noteNode.textContent = copy.note;
     if (els.prompt) els.prompt.placeholder = copy.placeholder;
     if (next === 'google') void loadGoogleStatus({ silent: true });
+    if (next === 'own') void loadOwnConfig({ silent: true, hint: changed });
+    syncModeMenu();
+    setModeMenuOpen(false);
     renderChats();
     updateComposerState();
     renderChatHead();
     updateAccountUI();
     if (changed && !silent) {
-      announce(next === 'google' ? "Google AI mode." : "Arena mode.");
+      announce(next === 'google' ? "Google AI mode." : next === 'own' ? "API mode." : "Arena mode.");
     }
   }
 
@@ -3800,7 +3859,10 @@ You can start with a more structured option: one script, short captions, and a c
   }
 
   function chatTrack(chat) {
-    return (chat && chat.source === 'google') ? 'google' : 'arena';
+    if (!chat) return 'arena';
+    if (chat.source === 'google') return 'google';
+    if (chat.source === 'own') return 'own';
+    return 'arena';
   }
 
   function filteredChats() {
@@ -3908,16 +3970,17 @@ You can start with a more structured option: one script, short captions, and a c
     const filtered = filteredChats();
     const cloudFiltered = filteredArenaChats();
     const trackChats = state.chats.filter((chat) => chatTrack(chat) === state.track);
-    const totalVisibleKinds = state.track === 'google'
-      ? trackChats.length
-      : trackChats.length + dedupedArenaChats().length;
+    const totalVisibleKinds = state.track === 'arena'
+      ? trackChats.length + dedupedArenaChats().length
+      : trackChats.length;
     if (els.chatCount) els.chatCount.textContent = totalVisibleKinds ? String(totalVisibleKinds) : '';
     renderRailChats();
     listNode.setAttribute('aria-busy', String(state.chatsLoading || state.cloudChatsLoading));
     clear(listNode);
 
     listNode.appendChild(chatGroupTitle('clock',
-      state.track === 'google' ? "Google AI mode chats" : "Recent"));
+      state.track === 'google' ? "Google AI mode chats"
+        : state.track === 'own' ? "API mode chats" : "Recent"));
     if (state.chatsLoading && !state.chats.length) {
       const skeleton = el('div', { class: 'sidebar-skeleton', 'aria-label': "Loading local chats" });
       for (let index = 0; index < 3; index += 1) skeleton.appendChild(el('span', { class: `skeleton-line${index === 1 ? ' short' : ''}` }));
@@ -3934,7 +3997,9 @@ You can start with a more structured option: one script, short captions, and a c
         ? "There is nothing in the local history for this request."
         : state.track === 'google'
           ? "No Google AI mode chats yet. Ask something — the chat stays in this mode."
-          : "No local chats yet. Create the first dialogue — it will appear here." }));
+          : state.track === 'own'
+            ? "No API mode chats yet. Set the provider and key in Config, then ask something."
+            : "No local chats yet. Create the first dialogue — it will appear here." }));
     } else {
       filtered.forEach((chat) => {
         listNode.appendChild(localChatRow(chat));
@@ -3985,6 +4050,15 @@ You can start with a more structured option: one script, short captions, and a c
       } else {
         googleCloudEntries().forEach((entry) => listNode.appendChild(googleThreadRow(entry)));
       }
+      return;
+    }
+    if (state.track === 'own') {
+      // Nothing to import from a cloud: an API-mode chat exists only here.
+      listNode.appendChild(chatGroupTitle('plug', "Where these chats live"));
+      listNode.appendChild(el('div', { class: 'chat-group-note',
+        text: ownConfigCache && ownConfigCache.key_set && ownConfigCache.model
+          ? `API mode talks to ${ownConfigCache.provider_label || ownConfigCache.provider} directly from this computer. Chats are stored locally and never go through arena.ai.`
+          : "API mode needs a provider, a key and a model: open Config (top right) to set them." }));
       return;
     }
     listNode.appendChild(chatGroupTitle('cloud', "Only on arena.ai"));
@@ -4208,7 +4282,8 @@ You can start with a more structured option: one script, short captions, and a c
   function updateTopbarTitle() {
     if (els.topbarTitle) els.topbarTitle.textContent = currentViewTitle();
     if (els.crumbTitle) els.crumbTitle.textContent = currentViewTitle();
-    const appName = state.track === 'google' ? "Google AI mode" : "Arena Desktop";
+    const appName = state.track === 'google' ? "Google AI mode"
+      : state.track === 'own' ? "API mode" : "Arena Desktop";
     document.title = `${state.demo ? "Demo · " : ''}${state.view === 'chat' ? `${truncate(state.activeChatTitle || "Conversation", 32)} — ` : ''}${appName}`;
   }
 
@@ -6451,7 +6526,7 @@ You can start with a more structured option: one script, short captions, and a c
       onClick: () => { closePopover(); els.fileInput?.click(); }
     }));
 
-    if (state.track !== 'google') {
+    if (state.track === 'arena') {
       list.appendChild(popoverOption({
         title: 'Connectors',
         desc: 'Desktop, Arena cloud & MCP integrations',
@@ -6965,12 +7040,13 @@ You can start with a more structured option: one script, short captions, and a c
   }
 
   function syncWorkspaceSyncToggle() {
-    // Workspace Sync / Agent Integration in every mode (hidden in Google AI track).
+    // Workspace Sync / Agent Integration belongs to the Arena track: Google AI
+    // mode and API mode talk to one model and have no workspace tools.
     const chip = els.workspaceSyncChip;
     const input = els.workspaceSyncToggle;
     if (!chip || !input) return;
-    chip.hidden = state.track === 'google';
-    const on = state.track === 'google' ? false : Boolean(state.directTools);
+    chip.hidden = state.track !== 'arena';
+    const on = state.track === 'arena' ? Boolean(state.directTools) : false;
     input.checked = on;
     input.disabled = state.generating;
     chip.classList.toggle('is-on', on);
@@ -7512,6 +7588,35 @@ You can start with a more structured option: one script, short captions, and a c
     let name;
     let sub;
     let avatarClass = '';
+    if (state.track === 'own') {
+      // API mode signs in to nobody: the credential is a key for a provider the
+      // person chose, so that is what the sidebar says.
+      const cfg = ownConfigCache || {};
+      const ready = Boolean(cfg.key_set && cfg.model && cfg.base_url);
+      name = ready ? (cfg.provider_label || 'API mode') : 'API mode not configured';
+      sub = ready ? cfg.model : 'Open Config to add a key and a model';
+      if (els.accountName) els.accountName.textContent = name;
+      if (els.accountState) els.accountState.textContent = sub;
+      if (els.accountAvatar) {
+        els.accountAvatar.classList.toggle('is-anonymous', !ready);
+        els.accountAvatar.classList.toggle('is-demo', false);
+        els.accountAvatar.classList.remove('is-google');
+        delete els.accountAvatar.dataset.avatarUrl;
+        els.accountAvatar.textContent = ready ? 'A' : '?';
+      }
+      if (els.accountDot) {
+        els.accountDot.classList.toggle('is-online', ready);
+        els.accountDot.classList.toggle('is-error', Boolean(ownConfigError));
+      }
+      if (els.accountButton) {
+        els.accountButton.setAttribute('aria-label', `API mode: ${name}. ${sub}. Open accounts`);
+        els.accountButton.classList.toggle('is-signed-in', ready);
+        els.accountButton.classList.toggle('is-expired', !ready);
+        els.accountButton.hidden = false;
+        if (els.accountCheck) els.accountCheck.hidden = true;
+      }
+      return;
+    }
     if (state.track === 'google') {
       // Google AI mode shows the Google identity, never the arena.ai account.
       const g = googleIdentity();
@@ -9428,7 +9533,7 @@ You can start with a more structured option: one script, short captions, and a c
       toast(state.serverError || "No connection to the local server. Request not sent.", 'error', "Server unavailable");
       return;
     }
-    if (state.status && !state.authenticated && state.track !== 'google') {
+    if (state.status && !state.authenticated && state.track === 'arena') {
       toast("Log in first in a separate window or using cookies.", 'warning', "Not signed in");
       openSettings('connection');
       return;
@@ -9456,7 +9561,7 @@ You can start with a more structured option: one script, short captions, and a c
         toast(state.serverError, 'error', "Server unavailable");
         return;
       }
-      if (state.track !== 'google' && !requiredModelsReady()) {
+      if (state.track === 'arena' && !requiredModelsReady()) {
         if (state.mode !== 'battle') {
           toast(state.modelsError || (state.modelsLoading ? "Wait for the models to load." : "Select a model to send."), 'warning', "Model is not ready");
           openModelPicker(state.mode === 'side-by-side' && state.modelAId ? 'b' : 'a');
@@ -9493,7 +9598,7 @@ You can start with a more structured option: one script, short captions, and a c
       // late status/chat response can never reroute this send to another mode.
       const body = { message: text, chat_id: chatId, mode: state.mode, modality: state.modality,
                      track: state.track };
-      if (state.track === 'google') { body.mode = 'direct'; body.modality = 'text'; }
+      if (state.track !== 'arena') { body.mode = 'direct'; body.modality = 'text'; }
       try { body.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { /* optional */ }
       if (state.mode === 'agent') {
         // 'arena' = native Arena Agent Mode streamed in-app; 'local' = the
@@ -9503,16 +9608,16 @@ You can start with a more structured option: one script, short captions, and a c
       // Workspace Sync: the composer switch decides whether models get the
       // automatic folder-tools loop on this computer. It applies to Direct,
       // Side by Side, Battle and the Local Agent alike.
-      body.tools = state.track === 'google' ? false : Boolean(state.directTools);
+      body.tools = state.track === 'arena' ? Boolean(state.directTools) : false;
       // Only Direct and Side by Side have user-chosen models.  Battle sends
       // no ids, Video is Battle-only, and Agent is always automatic.
       // Google AI mode has no model chooser of its own: the request is just
       // the message, so none of the Arena model plumbing applies.
-      if (state.track !== 'google' && allowsManualModels()) {
+      if (state.track === 'arena' && allowsManualModels()) {
         if (!state.modelAId) throw new ApiError("Model A not selected.");
         body.model_id = state.modelAId;
       }
-      if (state.track !== 'google' && state.mode === 'side-by-side') {
+      if (state.track === 'arena' && state.mode === 'side-by-side') {
         if (!state.modelBId) throw new ApiError("Model B not selected.");
         body.model_id_b = state.modelBId;
       }
@@ -9525,7 +9630,7 @@ You can start with a more structured option: one script, short captions, and a c
         'text/plain', 'text/markdown', 'text/csv', 'text/html', 'text/xml',
         'text/css', 'text/javascript', 'application/json', 'application/xml',
         'application/javascript', 'application/pdf'];
-      if (state.mode === 'agent' && state.track !== 'google' && sentAttachments.length) {
+      if (state.mode === 'agent' && state.track === 'arena' && sentAttachments.length) {
         const badType = sentAttachments.find((a) => !AGENT_MIME_OK.includes(String(a.mediaType || '').toLowerCase()));
         const badLink = sentAttachments.find((a) => {
           const u = String(a.url || '');
@@ -9540,7 +9645,7 @@ You can start with a more structured option: one script, short captions, and a c
           return;
         }
       }
-      if (state.track !== 'google' && state.mode === 'direct'
+      if (state.track === 'arena' && state.mode === 'direct'
         && Array.isArray(state.fanoutModels) && state.fanoutModels.length >= 2) {
         body.fanout_models = [...state.fanoutModels];
       }
@@ -9554,7 +9659,7 @@ You can start with a more structured option: one script, short captions, and a c
         const chat = state.chats.find((item) => item.id === String(chatId));
         if (chat) chat.title = state.activeChatTitle;
         else {
-          state.chats.unshift({ id: String(chatId), title: state.activeChatTitle, updated_at: new Date().toISOString(), mode: state.mode, modality: state.modality, source: state.track === 'google' ? 'google' : 'local' });
+          state.chats.unshift({ id: String(chatId), title: state.activeChatTitle, updated_at: new Date().toISOString(), mode: state.mode, modality: state.modality, source: state.track === 'google' ? 'google' : state.track === 'own' ? 'own' : 'local' });
         }
       }
       state.messages.push(turn);
@@ -9984,6 +10089,304 @@ You can start with a more structured option: one script, short captions, and a c
       role: 'listbox',
       content: list
     });
+  }
+
+  // ------------------------------------------------------------------
+  // API mode ("Own model"): the Config panel
+  //
+  // Everything about this track lives in one place: which provider, which
+  // key, which model. The key is stored on this computer, is sent to the
+  // provider only, and never comes back to the UI - the panel shows a tail.
+  // ------------------------------------------------------------------
+  let ownConfigCache = null;
+  let ownConfigLoaded = false;
+  let ownConfigError = null;
+  let ownModelList = [];
+
+  const OWN_PROVIDER_COPY = {
+    openrouter: "One key for hundreds of models. Free models end in ':free' and are capped at 20 requests/min and 50 requests/day; a one-time $10 top-up raises that to 1000 requests/day.",
+    openai: "Your own OpenAI key. Paid per token - there is no free quota on the API.",
+    gemini: "Gemini through its OpenAI-compatible layer. The free tier is generous but a single agent task makes several requests, so it runs out.",
+    groq: "Fast hosted inference. Free tier is measured in requests per minute and per day.",
+    custom: "Anything that speaks the OpenAI Chat Completions API: vLLM, LM Studio, Ollama, llama.cpp server, a company gateway. For a server on this computer leave the key empty.",
+    local: "Local models are not wired into this build yet - coming soon."
+  };
+
+  async function loadOwnConfig({ silent = false, hint = false } = {}) {
+    if (typeof API.ownConfig !== 'function') return null;   // demo build: no local API
+    try {
+      const data = await API.ownConfig();
+      ownConfigCache = data && typeof data === 'object' ? data : null;
+      ownConfigLoaded = true;
+      ownConfigError = null;
+      const models = Array.isArray(data?.models) ? data.models : [];
+      if (models.length) ownModelList = models;
+    } catch (error) {
+      ownConfigError = error?.message || "Could not read the API-mode settings.";
+      if (!silent) toast(ownConfigError, 'error', "API mode");
+    }
+    const tag = document.getElementById('navOwnTag');
+    if (tag) {
+      const ready = Boolean(ownConfigCache && ownConfigCache.key_set && ownConfigCache.model && ownConfigCache.base_url);
+      tag.textContent = ready ? 'ready' : 'key';
+      tag.classList.toggle('is-ready', ready);
+    }
+    if (hint) {
+      if (ownConfigError) toast(ownConfigError, 'error', "API mode");
+      else if (ownConfigCache && !ownConfigCache.key_set) {
+        toast("Set the provider, paste your API key and pick a model.", 'info', "API mode needs a key");
+      } else if (ownConfigCache && !ownConfigCache.model) {
+        toast("Provider and key are set - pick a model to start chatting.", 'info', "API mode");
+      }
+    }
+    if (state.track === 'own') renderChats();
+    return ownConfigCache;
+  }
+
+  function ownField(labelText, hint, node) {
+    return el('label', { class: 'own-field' },
+      el('span', { class: 'own-field-label', text: labelText }),
+      node,
+      hint ? el('span', { class: 'own-field-hint', text: hint }) : null);
+  }
+
+  function openOwnConfigModal(trigger = els.agentIntegrationButton) {
+    const data = ownConfigCache || {};
+    const providers = Array.isArray(data.providers) && data.providers.length
+      ? data.providers
+      : [{ id: 'openrouter', label: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1' },
+         { id: 'openai', label: 'OpenAI', base_url: 'https://api.openai.com/v1' },
+         { id: 'gemini', label: 'Google Gemini', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+         { id: 'groq', label: 'Groq', base_url: 'https://api.groq.com/openai/v1' },
+         { id: 'custom', label: 'Custom (vLLM, LM Studio, Ollama…)', base_url: '' },
+         { id: 'local', label: 'Local model - coming soon', base_url: '', coming_soon: true }];
+
+    const providerSel = el('select', { class: 'input', id: 'ownProvider', 'aria-label': 'Provider' },
+      ...providers.map((item) => el('option', {
+        value: item.id,
+        selected: item.id === (data.provider || 'openrouter'),
+        disabled: Boolean(item.coming_soon) && item.id !== data.provider
+      }, item.label)));
+
+    const baseIn = el('input', {
+      class: 'input', type: 'text', id: 'ownBaseUrl', spellcheck: 'false',
+      autocomplete: 'off', placeholder: 'https://openrouter.ai/api/v1',
+      value: data.base_url || '', 'aria-label': 'API base URL'
+    });
+
+    const keyIn = el('input', {
+      class: 'input', type: 'password', id: 'ownKey', spellcheck: 'false',
+      autocomplete: 'off', placeholder: data.key_set ? `Saved key ending in …${data.key_tail || ''}` : 'Paste your API key',
+      'aria-label': 'API key'
+    });
+    const keyRow = el('div', { class: 'own-key-row' }, keyIn,
+      el('button', {
+        class: 'button button-small button-quiet', type: 'button', id: 'ownKeyShow',
+        'aria-label': 'Show the key while typing'
+      }, iconEl('eye')),
+      data.key_set
+        ? el('button', { class: 'button button-small button-quiet', type: 'button', id: 'ownKeyClear' },
+            el('span', { text: 'Forget key' }))
+        : null);
+
+    const modelIn = el('input', {
+      class: 'input', type: 'text', id: 'ownModel', list: 'ownModelOptions',
+      spellcheck: 'false', autocomplete: 'off',
+      placeholder: data.model || 'e.g. anthropic/claude-3.5-sonnet',
+      value: data.model || '', 'aria-label': 'Model id'
+    });
+    const options = el('datalist', { id: 'ownModelOptions' },
+      ...ownModelList.map((id) => el('option', { value: String(id) })));
+    const loadModelsBtn = el('button', { class: 'button button-small', type: 'button', id: 'ownLoadModels' },
+      iconEl('refresh'), el('span', { text: 'Load model list' }));
+    const modelRow = el('div', { class: 'own-key-row' }, modelIn, loadModelsBtn);
+
+    const tokensIn = el('input', {
+      class: 'input input-narrow', type: 'number', id: 'ownMaxTokens',
+      min: '16', max: '128000', step: '1',
+      value: data.max_tokens ? String(data.max_tokens) : '', placeholder: 'auto',
+      'aria-label': 'Max output tokens'
+    });
+    const tempIn = el('input', {
+      class: 'input input-narrow', type: 'number', id: 'ownTemp',
+      min: '0', max: '2', step: '0.1',
+      value: typeof data.temperature === 'number' ? String(data.temperature) : '',
+      placeholder: 'auto', 'aria-label': 'Temperature'
+    });
+    const streamBox = el('input', {
+      type: 'checkbox', class: 'switch-input', id: 'ownStream',
+      checked: data.stream !== false, 'aria-label': 'Stream the answer as it is written'
+    });
+
+    const systemIn = el('textarea', {
+      class: 'input own-system', id: 'ownSystem', rows: '3', spellcheck: 'false',
+      placeholder: 'Optional: what the model should always keep in mind',
+      'aria-label': 'System prompt'
+    });
+    systemIn.value = data.system_prompt || '';
+
+    const noteEl = el('p', { class: 'own-note', text: OWN_PROVIDER_COPY[data.provider] || '' });
+    const statusEl = el('div', { class: 'own-status', id: 'ownStatus' });
+    const testBtn = el('button', { class: 'button button-small', type: 'button', id: 'ownTest' },
+      iconEl('plug'), el('span', { text: 'Test connection' }));
+    const saveBtn = el('button', { class: 'button button-small button-primary', type: 'button', id: 'ownSave' },
+      iconEl('check'), el('span', { text: 'Save' }));
+
+    function showStatus(kind, text) {
+      statusEl.className = `own-status${kind ? ` own-status-${kind}` : ''}`;
+      statusEl.textContent = text || '';
+    }
+
+    function describe(config) {
+      if (!config || !config.base_url) return "No endpoint yet.";
+      if (!config.key_set) return `${config.provider_label || config.provider}: key not set.`;
+      return `${config.provider_label || config.provider} · ${config.model || 'no model chosen'} · key …${config.key_tail || ''}`;
+    }
+
+    async function collect() {
+      const maxTokens = Number.parseInt(tokensIn.value, 10);
+      const temperature = Number.parseFloat(tempIn.value);
+      return {
+        provider: providerSel.value,
+        base_url: baseIn.value.trim(),
+        api_key: keyIn.value,
+        model: modelIn.value.trim(),
+        max_tokens: Number.isFinite(maxTokens) && maxTokens > 0 ? maxTokens : null,
+        temperature: Number.isFinite(temperature) ? temperature : null,
+        stream: streamBox.checked,
+        system_prompt: systemIn.value.trim()
+      };
+    }
+
+    async function doSave({ quiet = false } = {}) {
+      saveBtn.disabled = true;
+      showStatus('busy', 'Saving…');
+      try {
+        const saved = await API.saveOwnConfig(await collect());
+        ownConfigCache = saved;
+        ownConfigLoaded = true;
+        ownConfigError = null;
+        if (Array.isArray(saved.models) && saved.models.length) ownModelList = saved.models;
+        keyIn.value = '';
+        keyIn.placeholder = saved.key_set ? `Saved key ending in …${saved.key_tail || ''}` : 'Paste your API key';
+        showStatus('ok', `Saved. ${describe(saved)}`);
+        if (!quiet) toast('API-mode settings saved on this computer.', 'success', 'Config');
+        syncModeMenu();
+        void loadOwnConfig({ silent: true });
+        return saved;
+      } catch (error) {
+        showStatus('error', error?.message || 'Could not save the settings.');
+        if (!quiet) toast(error?.message || 'Could not save the settings.', 'error', 'Config');
+        return null;
+      } finally {
+        saveBtn.disabled = false;
+      }
+    }
+
+    async function doTest() {
+      testBtn.disabled = true;
+      showStatus('busy', 'Testing: saving first, then sending one small request…');
+      const saved = await doSave({ quiet: true });
+      if (!saved) { testBtn.disabled = false; return; }
+      try {
+        const result = await API.ownTest();
+        showStatus('ok', `Works: ${result.model} answered in ${result.ms} ms.`);
+        toast(`Connection works - ${result.model}.`, 'success', 'API mode');
+      } catch (error) {
+        const code = error?.details?.code || '';
+        showStatus('error', `${error?.message || 'Test failed'}${code ? ` (${code})` : ''}`);
+        toast(error?.message || 'Test failed.', 'error', 'API mode');
+      } finally {
+        testBtn.disabled = false;
+      }
+    }
+
+    async function doLoadModels() {
+      loadModelsBtn.disabled = true;
+      showStatus('busy', 'Asking the provider for its model list…');
+      try {
+        const result = await API.ownModels();
+        const list = Array.isArray(result?.models) ? result.models : [];
+        ownModelList = list.map((item) => (typeof item === 'string' ? item : String(item.id || ''))).filter(Boolean);
+        options.replaceChildren(...ownModelList.map((id) => el('option', { value: id })));
+        const free = list.filter((item) => item && item.free).length;
+        showStatus('ok', `${ownModelList.length} models${free ? `, ${free} free` : ''}. Pick one below.`);
+      } catch (error) {
+        showStatus('error', error?.message || 'Could not load the model list.');
+      } finally {
+        loadModelsBtn.disabled = false;
+      }
+    }
+
+    providerSel.addEventListener('change', () => {
+      const preset = providers.find((item) => item.id === providerSel.value);
+      noteEl.textContent = OWN_PROVIDER_COPY[providerSel.value] || '';
+      if (preset && preset.base_url && (!baseIn.value.trim() || baseIn.value.trim() === (data.base_url || ''))) {
+        baseIn.value = preset.base_url;
+      }
+      if (preset && preset.coming_soon) showStatus('warn', 'Local models are coming soon: this entry does nothing yet.');
+    });
+    keyIn.addEventListener('input', () => { if (statusEl.textContent === '') return; });
+    keyRow.querySelector('#ownKeyShow')?.addEventListener('click', () => {
+      const shown = keyIn.type === 'text';
+      keyIn.type = shown ? 'password' : 'text';
+      const btn = keyRow.querySelector('#ownKeyShow');
+      if (btn) btn.setAttribute('aria-label', shown ? 'Show the key while typing' : 'Hide the key');
+    });
+    keyRow.querySelector('#ownKeyClear')?.addEventListener('click', async () => {
+      showStatus('busy', 'Forgetting the stored key…');
+      try {
+        const saved = await API.saveOwnConfig({ api_key: '' });
+        ownConfigCache = saved;
+        keyIn.value = '';
+        keyIn.placeholder = 'Paste your API key';
+        showStatus('warn', 'Key removed from this computer.');
+        syncModeMenu();
+        void loadOwnConfig({ silent: true });
+      } catch (error) {
+        showStatus('error', error?.message || 'Could not remove the key.');
+      }
+    });
+    saveBtn.addEventListener('click', () => { void doSave(); });
+    testBtn.addEventListener('click', () => { void doTest(); });
+    loadModelsBtn.addEventListener('click', () => { void doLoadModels(); });
+
+    const content = el('div', { class: 'own-config' },
+      el('p', { class: 'own-lede', text: 'Chat with your own API key. The request goes straight from this computer to the provider - arena.ai is not involved, and the key never leaves this machine except in that request.' }),
+      ownField('Provider', null, providerSel),
+      noteEl,
+      ownField('API base URL', 'The OpenAI-compatible endpoint. Ends in /v1 for most providers.', baseIn),
+      ownField('API key', data.key_set
+        ? `A key is stored on this computer (…${data.key_tail || ''}). Paste a new one to replace it, or forget it.`
+        : 'Stored only in this app\'s config folder. Nothing is uploaded anywhere.', keyRow),
+      ownField('Model', 'Type the exact model id, or load the list and pick one.', modelRow),
+      options,
+      el('div', { class: 'own-two' },
+        ownField('Max output tokens', 'Empty lets the provider decide.', tokensIn),
+        ownField('Temperature', '0 = deterministic, 1+ = more varied.', tempIn)),
+      el('label', { class: 'own-switch' }, streamBox,
+        el('span', { text: 'Stream the answer word by word' })),
+      ownField('System prompt (optional)', null, systemIn),
+      statusEl,
+      el('div', { class: 'own-actions' }, testBtn, saveBtn),
+      el('p', { class: 'own-fine', text: 'Rate limits are the provider\'s, not this app\'s: one agent step is one request, so a free tier runs out fast. Files are not sent in this build - the turn stays text.' }));
+
+    mountModal({
+      title: 'Config',
+      subtitle: 'API mode: your provider, your key, your model',
+      className: 'modal-own-config',
+      content,
+      size: 'medium',
+      onMount: () => {
+        showStatus('', describe(data));
+        void loadOwnConfig({ silent: true });
+      }
+    });
+  }
+
+  function openConfigPanel(trigger = els.agentIntegrationButton) {
+    if (state.track === 'own') { void openOwnConfigModal(trigger); return; }
+    openAgentIntegrationPopover(trigger);
   }
 
   function openAgentIntegrationPopover(trigger = els.agentIntegrationButton) {
@@ -14909,6 +15312,10 @@ You can start with a more structured option: one script, short captions, and a c
     els.navNewChat = $('#navNewChat') || $('#railNewChat');
     els.navArenaMode = $('#navArenaMode');
     els.navGoogleMode = $('#navGoogleMode');
+    els.navOwnMode = $('#navOwnMode');
+    els.navLocalMode = $('#navLocalMode');
+    els.navModeMenu = $('#navModeMenu');
+    els.modeMenu = $('#modeMenu');
     els.navSeeMore = $('#navSeeMore');
     els.modelsNavBtn = $('#modelsNavBtn');
     els.modelsNavCount = $('#modelsNavCount');
@@ -15093,7 +15500,21 @@ You can start with a more structured option: one script, short captions, and a c
 
     els.newChatBtn?.addEventListener('click', () => { void createNewChat(); });
     els.navNewChat?.addEventListener('click', () => { void createNewChat(); });
+    els.navModeMenu?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      setModeMenuOpen(els.modeMenu?.hidden !== false ? true : false);
+    });
+    document.addEventListener('click', (event) => {
+      const menu = els.modeMenu;
+      if (!menu || menu.hidden) return;
+      if (menu.contains(event.target) || els.navModeMenu?.contains(event.target)) return;
+      setModeMenuOpen(false);
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && els.modeMenu && !els.modeMenu.hidden) setModeMenuOpen(false);
+    });
     els.navArenaMode?.addEventListener('click', () => {
+      setModeMenuOpen(false);
       if (state.track !== 'arena') setTrack('arena');
       if (state.mode !== 'direct') {
         state.mode = 'direct';
@@ -15105,9 +15526,25 @@ You can start with a more structured option: one script, short captions, and a c
     });
     els.navGoogleMode?.addEventListener('click', () => {
       // In-app Google AI mode: its own theme, its own chats, no connectors.
+      setModeMenuOpen(false);
       if (state.track !== 'google') setTrack('google');
       void createNewChat();
       window.setTimeout(() => { void loadGoogleThreads({ silent: true }); }, 900);
+    });
+    els.navOwnMode?.addEventListener('click', () => {
+      // API mode: a key the user pastes, an endpoint of their choice.
+      setModeMenuOpen(false);
+      if (state.track !== 'own') setTrack('own');
+      void createNewChat();
+      if (!ownConfigLoaded || !(ownConfigCache && ownConfigCache.key_set)) {
+        window.setTimeout(() => openOwnConfigModal(els.navOwnMode), 220);
+      }
+    });
+    els.navLocalMode?.addEventListener('click', () => {
+      setModeMenuOpen(false);
+      toast('Local models are not wired into this build yet - coming soon. ' +
+            'For now API mode covers self-hosted servers (vLLM, LM Studio, Ollama) too.',
+            'info', 'Local model');
     });
     els.navSeeMore?.addEventListener('click', () => {
       const more = $('#navMore');
@@ -15247,7 +15684,7 @@ You can start with a more structured option: one script, short captions, and a c
       if (!els.modalityButton.disabled) openModalityPopover();
     });
     els.agentIntegrationButton?.addEventListener('click', () => {
-      openAgentIntegrationPopover(els.agentIntegrationButton);
+      openConfigPanel(els.agentIntegrationButton);
     });
     els.heavySendBadge?.addEventListener('click', () => openSettings('usage'));
     els.sendButton?.setAttribute('type', 'submit');

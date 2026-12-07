@@ -62,6 +62,7 @@
     package: '<path d="m12 3 8 4.3v9.4L12 21l-8-4.3V7.3L12 3Z"/><path d="m4.3 7.5 7.7 4 7.7-4M12 11.5V21"/>',
     sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
     download: '<path d="M12 3.5v11M7.5 10.5 12 15l4.5-4.5M4 19.5h16"/>',
+    bridge: '<path d="M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM18 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM8.6 16.4 15.4 7.6"/>',
     external: '<path d="M13 4h7v7M20 4l-8 8"/><path d="M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5"/>',
     terminal: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="m7.2 9 2.8 2.7L7.2 14.5M12.4 15h4.2"/>',
     plug: '<path d="M9 3v5M15 3v5M6.8 8h10.4v3.4a5.2 5.2 0 0 1-10.4 0V8Z"/><path d="M12 16.6V21"/>',
@@ -15340,6 +15341,7 @@ You can start with a more structured option: one script, short captions, and a c
     els.navGoogleMode = $('#navGoogleMode');
     els.navOwnMode = $('#navOwnMode');
     els.navLocalMode = $('#navLocalMode');
+    els.navQwenMode = $('#navQwenMode');
     els.navModeMenu = $('#navModeMenu');
     els.modeMenu = $('#modeMenu');
     els.navSeeMore = $('#navSeeMore');
@@ -15571,6 +15573,13 @@ You can start with a more structured option: one script, short captions, and a c
       toast('Local models are not wired into this build yet - coming soon. ' +
             'For now API mode covers self-hosted servers (vLLM, LM Studio, Ollama) too.',
             'info', 'Local model');
+    });
+    els.navQwenMode?.addEventListener('click', () => {
+      // Qwen mode is a bridge console, not a chat track: it opens its own
+      // page (same server, same local token) and leaves the current track
+      // and chat exactly as they are.
+      setModeMenuOpen(false);
+      window.open('/qwen', '_blank');
     });
     els.navSeeMore?.addEventListener('click', () => {
       const more = $('#navMore');

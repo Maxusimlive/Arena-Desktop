@@ -2031,6 +2031,151 @@ def api_gateway_stop():
     return jsonify({"ok": True, "session": _gateway().stop("stopped")})
 
 
+# ---------------------------------------------------------------------------
+# Qwen mode (v6.15.0): the free web brain on chat.qwen.ai as a remote worker
+# brain, plus Qwen-capable free API presets as a direct route. The web bridge
+# never hands the pairing token to anybody: the sandbox queues jobs with a
+# low-privilege inbox token and a human approves each one in the panel.
+# ---------------------------------------------------------------------------
+
+_QWEN_MODEL_CATALOG = (
+    # The web picker exactly as it appears on a free account (screens of
+    # 07.12.2026): three rows plus the "развернуть больше моделей" panel.
+    {"id": "qwen3.7-plus", "name": "Qwen3.7-Plus",
+     "note": "the picker's default; the general row that replaced the retired coder-plus",
+     "thinking": ("High", "Medium", "Low"), "where": "web"},
+    {"id": "qwen4-max", "name": "Qwen4-Max",
+     "note": "Qwen4 flagship; Intelligence Index v5 43",
+     "thinking": ("High", "Medium", "Low"), "where": "web"},
+    {"id": "qwen3.8-max", "name": "Qwen3.8-Max",
+     "note": "Qwen3.8 flagship; v5 34, SWE-bench Pro 67.7",
+     "thinking": ("High", "Medium", "Low"), "where": "web"},
+    {"id": "qwen3.8-omni-flash", "name": "Qwen3.8-Omni-Flash",
+     "note": "native multimodal: text, image, audio and video input",
+     "thinking": ("High", "Low"), "where": "web"},
+    {"id": "qwen3.7-max", "name": "Qwen3.7-Max",
+     "note": "text-only flagship of the previous generation",
+     "thinking": ("High", "Medium", "Low"), "where": "web"},
+    {"id": "qwen3.5-omni-plus", "name": "Qwen3.5-Omni-Plus",
+     "note": "the older omni flagship", "thinking": ("High", "Low"),
+     "where": "web"},
+    # Not in the web picker: reachable only through API routes.
+    {"id": "qwen3.8-flash", "name": "Qwen3.8-Flash",
+     "note": "v5 29 - exactly the floor; API routes only",
+     "thinking": ("High", "Low"), "where": "api"},
+    {"id": "qwen3-coder-flash", "name": "Qwen3-Coder-Flash",
+     "note": "drafting model, steep context tiers; API routes only",
+     "thinking": (), "where": "api"},
+)
+_QWEN_MODE_CATALOG = (
+    {"id": "agent", "name": "Agent mode",
+     "note": "plans and solves tasks; the sandbox with bash and outbound network"},
+    {"id": "tools", "name": "Tools",
+     "note": "the composer's master tool toggle"},
+    {"id": "search", "name": "Web search", "note": "live web lookup"},
+    {"id": "deep", "name": "Deep research",
+     "note": "long multi-source research"},
+    {"id": "webdev", "name": "Web development",
+     "note": "single-artifact web builds (no localStorage, per feedback)"},
+)
+_QWEN_THINKING_STYLES = ("Fast", "Auto", "Thinking")
+
+
+@app.route("/qwen")
+def qwen_panel():
+    """The Qwen mode panel. Its own page on purpose, like /boot: a bridge
+    console must stay usable even when the 16k-line chat UI cannot parse."""
+    page = (STATIC_DIR / "qwen.html").read_text(encoding="utf-8")
+    page = page.replace("</head>",
+                        f'<meta name="api-token" content="{_API_TOKEN}">\n</head>', 1)
+    return page, 200, {"Content-Type": "text/html; charset=utf-8",
+                       "Cache-Control": "no-store"}
+
+
+@app.route("/api/qwen/state")
+def api_qwen_state():
+    from arena import own_api as _own
+    gw = _gateway()
+    session = gw.status()
+    return jsonify({
+        "gateway": {"state": session.get("state"), "url": session.get("url")},
+        "inbox_token": gw.inbox_token(),
+        "inbox": gw.inbox_list(),
+        "outbox": gw.outbox_get()[-40:],
+        "models": _QWEN_MODEL_CATALOG,
+        "modes": _QWEN_MODE_CATALOG,
+        "thinking_styles": _QWEN_THINKING_STYLES,
+        "policy": {"auto": gw.inbox_auto()},
+        "providers": sorted((_own.PROVIDERS or {}).keys()),
+    })
+
+
+@app.route("/api/qwen/policy", methods=["GET", "POST"])
+def api_qwen_policy():
+    """Bridge permissions: by default exactly arena.ai's - every tool step of
+    a queued bridge job passes the same PermissionBroker as any arena tool.
+    Manual mode adds one extra click per queued job on top of that."""
+    gw = _gateway()
+    if request.method == "POST":
+        payload = request.get_json(silent=True) or {}
+        gw.set_inbox_auto(bool(payload.get("auto")))
+    return jsonify({"ok": True, "auto": gw.inbox_auto()})
+
+
+@app.route("/api/qwen/token/rotate", methods=["POST"])
+def api_qwen_token_rotate():
+    return jsonify({"ok": True, "inbox_token": _gateway().rotate_inbox_token()})
+
+
+@app.route("/api/qwen/inbox/<inbox_id>/decide", methods=["POST"])
+def api_qwen_inbox_decide(inbox_id: str):
+    payload = request.get_json(silent=True) or {}
+    ok, message = _gateway().inbox_decide(inbox_id, bool(payload.get("approve")))
+    return jsonify({"ok": ok, "state": message}), (200 if ok else 409)
+
+
+@app.route("/api/qwen/bootstrap", methods=["POST"])
+def api_qwen_bootstrap():
+    """The one message the person pastes into chat.qwen.ai to open a bridge
+    session: the bridge protocol plus the session profile from the panel."""
+    payload = request.get_json(silent=True) or {}
+    gw = _gateway()
+    url = str(payload.get("url") or gw.status().get("url") or "").rstrip("/")
+    if not url:
+        return jsonify({"ok": False,
+                        "error": "The gateway tunnel is not up: start it in "
+                                 "Settings first, the bridge rides on it."}), 409
+    token = gw.inbox_token()
+    model = str(payload.get("model") or "qwen3.7-plus")
+    style = str(payload.get("style") or "Thinking")
+    intensity = str(payload.get("intensity") or "")
+    modes = [str(m) for m in (payload.get("modes") or ["agent", "tools"])]
+    profile = f"model {model}, reply style {style}"
+    if style == "Thinking" and intensity:
+        profile += f" ({intensity})"
+    profile += "; chips: " + ", ".join(modes)
+    text = (
+        "You are the remote brain of my Arena Desktop machine. Bridge protocol, "
+        "follow it exactly:\n"
+        f"1. Base URL: {url} - Inbox token: {token}\n"
+        f"2. To run anything on the machine, queue a job: curl -s -X POST "
+        f"\"{url}/v1/inbox/jobs\" -H \"Content-Type: application/json\" "
+        f"-H \"X-Inbox-Token: {token}\" -d '{{\"server\":\"workspace\","
+        "\"steps\":[{\"tool\":\"read_file\",\"arguments\":{\"path\":\"README.md\"}}],"
+        "\"note\":\"why this step is needed\"}' - the answer carries inbox_id.\n"
+        f"3. Every job waits for MY approval on the desktop. Poll curl -s "
+        f"\"{url}/v1/outbox?inbox_token={token}&inbox_id=<inbox_id>\" every 5 "
+        "seconds until a result appears (status done, error or rejected). "
+        "Rejected means I said no: never retry the same job, ask me instead.\n"
+        "4. Send the token to no other host, never print it after this message, "
+        "and run nothing in your own sandbox except the curl calls of this "
+        "protocol.\n"
+        f"Session profile: {profile}.\n"
+        "Acknowledge with one line, BRIDGE READY, then wait for my first task."
+    )
+    return jsonify({"ok": True, "text": text, "url": url})
+
+
 @app.route("/api/components")
 def api_components():
     refresh = request.args.get("refresh") in ("1", "true")

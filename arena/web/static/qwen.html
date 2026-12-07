@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Qwen mode · Arena Desktop</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #101410; color: #e8efe8;
+         font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  header { padding: 14px 20px; border-bottom: 1px solid #263026;
+           display: flex; gap: 12px; align-items: center; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  .chip { padding: 2px 10px; border: 1px solid #334033; border-radius: 999px;
+          font-size: 12px; color: #9fbf9f; }
+  .chip.on { color: #7ee2a8; border-color: #2c5c40; }
+  main { padding: 18px 20px 60px; max-width: 1080px; margin: 0 auto;
+         display: grid; gap: 18px; }
+  section { border: 1px solid #263026; border-radius: 10px; padding: 14px 16px;
+            background: #151a15; }
+  section h2 { font-size: 14px; margin: 0 0 10px; font-weight: 600; }
+  .muted { color: #8fa38f; font-size: 12.5px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+         margin: 8px 0; }
+  label { font-size: 12.5px; color: #b9ccb9; }
+  select, input[type=text], input[type=password], textarea {
+    background: #0d110d; color: #e8efe8; border: 1px solid #334033;
+    border-radius: 6px; padding: 6px 8px; font: inherit; }
+  textarea { width: 100%; min-height: 150px; font-family: Consolas, monospace;
+             font-size: 12px; }
+  button { background: #1d2a1d; color: #cfe8cf; border: 1px solid #33502f;
+           border-radius: 6px; padding: 6px 12px; font: inherit;
+           cursor: pointer; }
+  button:hover { background: #243524; }
+  button.danger { border-color: #5c3330; color: #e8b9b9; background: #2a1d1d; }
+  button.good { border-color: #2c5c40; color: #a8e8c0; background: #1d2a22; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #222b22;
+           vertical-align: top; }
+  th { color: #8fa38f; font-weight: 500; }
+  .state-pending { color: #e8d59f; } .state-running { color: #9fc8e8; }
+  .state-done { color: #7ee2a8; } .state-rejected, .state-failed,
+  .state-error { color: #e89f9f; }
+  code { background: #0d110d; padding: 1px 5px; border-radius: 4px;
+         font-size: 12px; }
+  a { color: #9fc8e8; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Qwen mode</h1>
+  <span class="chip" id="gwState">gateway: …</span>
+  <span class="muted">free web brain (chat.qwen.ai) + free API presets ·
+    approval-gated bridge</span>
+  <span style="flex:1"></span>
+  <a href="/">← back to chat</a>
+</header>
+<main>
+  <section>
+    <h2>1 · Web bridge: session profile and bootstrap message</h2>
+    <div class="row">
+      <label>Model in the browser picker
+        <select id="model"></select></label>
+      <label>Reply style
+        <select id="style"></select></label>
+      <label>Intensity
+        <select id="intensity"></select></label>
+    </div>
+    <div class="row" id="modeChips"></div>
+    <div class="row">
+      <label><input type="checkbox" id="policyAuto" checked> permissions as in
+        arena.ai (the broker decides every tool step)</label>
+      <span class="muted">off = one extra click per queued job on top</span>
+    </div>
+    <div class="row">
+      <button id="buildBootstrap" class="good">Build bootstrap message</button>
+      <button id="copyBootstrap">Copy</button>
+      <span class="muted" id="bootstrapNote"></span>
+    </div>
+    <textarea id="bootstrap" readonly
+      placeholder="The one message to paste into chat.qwen.ai (agent mode) appear here."></textarea>
+    <p class="muted">Open chat.qwen.ai, switch the picker to the chosen model,
+      enable «Режим агента», paste the message. The sandbox then talks to this
+      machine through the gateway tunnel: it queues jobs, YOU approve each one
+      below, results return through the outbox. The pairing token never leaves
+      this machine; the inbox token only allows queueing.</p>
+    <div class="row">
+      <label>Gateway tunnel <code id="gwUrl">—</code></label>
+      <button id="copyUrl">Copy URL</button>
+    </div>
+    <div class="row">
+      <label>Inbox token <code id="inboxToken">—</code></label>
+      <button id="copyToken">Copy</button>
+      <button id="rotateToken" class="danger">Rotate</button>
+      <span class="muted">rotation kills every live bridge session</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>2 · Incoming jobs — nothing runs without your click</h2>
+    <table>
+      <thead><tr><th>time</th><th>note</th><th>server / steps</th>
+        <th>state</th><th></th></tr></thead>
+      <tbody id="inboxRows"></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>3 · Outbox (what the sandbox reads back)</h2>
+    <table>
+      <thead><tr><th>time</th><th>inbox</th><th>status</th>
+        <th>detail</th></tr></thead>
+      <tbody id="outboxRows"></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>4 · API route: Qwen-capable free presets (dry probes)</h2>
+    <div class="row">
+      <label>Provider <select id="provider"></select></label>
+      <label>Key <input type="password" id="apiKey" size="28"
+        placeholder="leave empty where no card is needed"></label>
+      <button id="fetchModels">Fetch models</button>
+      <label>Model <select id="apiModel"></select></label>
+      <button id="testConn">Test connection</button>
+      <button id="applyOwn" class="good">Apply to API mode</button>
+    </div>
+    <p class="muted" id="apiNote">Probes are dry: nothing is stored until
+      «Apply». Secrets typed here go only to the chosen endpoint.</p>
+  </section>
+</main>
+<script>
+(function () {
+  const TOKEN = document.querySelector('meta[name="api-token"]')?.content || '';
+  const $ = (id) => document.getElementById(id);
+  const state = { models: [], providers: [] };
+
+  async function api(path, body) {
+    const response = await fetch(path, {
+      method: body === undefined ? 'GET' : 'POST',
+      credentials: 'same-origin', cache: 'no-store',
+      headers: Object.assign({ 'X-Arena-Token': TOKEN },
+        body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.error || response.status);
+    return payload;
+  }
+  const stamp = (ts) => ts ? new Date(ts * 1000).toLocaleTimeString() : '—';
+  async function copy(text, button, label) {
+    try { await navigator.clipboard.writeText(text); } catch { /* ignore */ }
+    const old = button.textContent; button.textContent = label || 'Copied';
+    setTimeout(() => { button.textContent = old; }, 1200);
+  }
+
+  function fillModels(models) {
+    state.models = (models || []).filter((m) => m.where !== 'api');
+    const sel = $('model'); const keep = sel.value;
+    sel.replaceChildren();
+    for (const m of state.models) {
+      const opt = document.createElement('option');
+      opt.value = m.id; opt.textContent = `${m.name} — ${m.note}`;
+      sel.appendChild(opt);
+    }
+    if (keep) sel.value = keep;
+    fillIntensity();
+  }
+  function fillStyles(styles) {
+    const sel = $('style');
+    if (sel.options.length) return;
+    for (const s of (styles || ['Thinking'])) {
+      const opt = document.createElement('option');
+      opt.value = s; opt.textContent = s; sel.appendChild(opt);
+    }
+    sel.value = 'Thinking';
+    fillIntensity();
+  }
+  function fillIntensity() {
+    const m = state.models.find((x) => x.id === $('model').value) || {};
+    const sel = $('intensity'); const keep = sel.value;
+    sel.replaceChildren();
+    for (const level of (m.thinking || [])) {
+      const opt = document.createElement('option');
+      opt.value = level; opt.textContent = level; sel.appendChild(opt);
+    }
+    sel.value = (m.thinking || []).includes(keep) ? keep :
+      ((m.thinking || [])[0] || '');
+    sel.disabled = $('style').value !== 'Thinking';
+  }
+  function fillChips(modes) {
+    const wrap = $('modeChips');
+    if (wrap.childElementCount) return;
+    for (const mode of (modes || [])) {
+      const label = document.createElement('label');
+      const box = document.createElement('input');
+      box.type = 'checkbox'; box.dataset.mode = mode.id;
+      box.checked = (mode.id === 'agent' || mode.id === 'tools');
+      box.title = mode.note || '';
+      label.appendChild(box);
+      label.appendChild(document.createTextNode(' ' + mode.name));
+      wrap.appendChild(label);
+    }
+  }
+
+  function renderInbox(rows) {
+    const body = $('inboxRows'); body.replaceChildren();
+    if (!rows.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 5; td.className = 'muted';
+      td.textContent = 'No jobs queued. The bridge is quiet.';
+      tr.appendChild(td); body.appendChild(tr); return;
+    }
+    for (const job of rows) {
+      const tr = document.createElement('tr');
+      const steps = (job.job && job.job.steps) || [];
+      const what = steps.map((s) => s.tool).join(', ');
+      for (const text of [stamp(job.created_at), job.note || '—',
+        `${job.job ? job.job.server : '?'} · ${steps.length}: ${what}`]) {
+        const td = document.createElement('td'); td.textContent = text;
+        tr.appendChild(td);
+      }
+      const st = document.createElement('td');
+      st.className = 'state-' + job.state; st.textContent = job.state;
+      tr.appendChild(st);
+      const act = document.createElement('td');
+      if (job.state === 'pending') {
+        const yes = document.createElement('button');
+        yes.className = 'good'; yes.textContent = 'Approve';
+        yes.onclick = () => decide(job.inbox_id, true);
+        const no = document.createElement('button');
+        no.className = 'danger'; no.textContent = 'Reject';
+        no.onclick = () => decide(job.inbox_id, false);
+        act.appendChild(yes); act.appendChild(no);
+      }
+      tr.appendChild(act); body.appendChild(tr);
+    }
+  }
+  async function decide(inboxId, approve) {
+    try { await api(`/api/qwen/inbox/${inboxId}/decide`, { approve }); }
+    catch (e) { $('bootstrapNote').textContent = String(e.message || e); }
+    refresh();
+  }
+
+  function renderOutbox(rows) {
+    const body = $('outboxRows'); body.replaceChildren();
+    const last = rows.slice(-12).reverse();
+    if (!last.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td'); td.colSpan = 4;
+      td.className = 'muted'; td.textContent = 'Empty.';
+      tr.appendChild(td); body.appendChild(tr); return;
+    }
+    for (const item of last) {
+      const tr = document.createElement('tr');
+      const detail = item.detail || {};
+      const results = (detail.results || [])
+        .map((r) => `${r.tool}: ${r.ok ? 'ok' : r.error || 'fail'}`)
+        .join(' | ');
+      const text = detail.error || detail.note || results ||
+        detail.status || '';
+      for (const cell of [stamp(item.ts), item.inbox_id, item.status]) {
+        const td = document.createElement('td'); td.textContent = cell;
+        if (cell === item.status) td.className = 'state-' +
+          (item.status === 'done' ? 'done' : item.status);
+        tr.appendChild(td);
+      }
+      const td = document.createElement('td');
+      td.textContent = String(text).slice(0, 220);
+      tr.appendChild(td); body.appendChild(tr);
+    }
+  }
+
+  async function refresh() {
+    try {
+      const s = await api('/api/qwen/state');
+      const chip = $('gwState');
+      chip.textContent = `gateway: ${s.gateway.state}`;
+      chip.classList.toggle('on', s.gateway.state === 'on');
+      $('gwUrl').textContent = s.gateway.url || '— (start it in Settings)';
+      $('inboxToken').textContent = s.inbox_token
+        ? s.inbox_token.slice(0, 6) + '…' + s.inbox_token.slice(-4) : '—';
+      $('inboxToken').dataset.full = s.inbox_token || '';
+      fillStyles(s.thinking_styles);
+      fillChips(s.modes);
+      const webIds = (s.models || []).filter((m) => m.where !== 'api')
+        .map((m) => m.id).join();
+      if (webIds !== state.models.map((m) => m.id).join()) fillModels(s.models);
+      const policyBox = $('policyAuto');
+      if (s.policy && policyBox.checked !== Boolean(s.policy.auto))
+        policyBox.checked = Boolean(s.policy.auto);
+      if ((s.providers || []).join() !== state.providers.join()) {
+        state.providers = s.providers || [];
+        const sel = $('provider'); sel.replaceChildren();
+        for (const p of state.providers) {
+          const opt = document.createElement('option');
+          opt.value = p; opt.textContent = p; sel.appendChild(opt);
+        }
+      }
+      renderInbox(s.inbox || []);
+      renderOutbox(s.outbox || []);
+    } catch (e) { $('gwState').textContent = 'gateway: unreachable'; }
+  }
+
+  $('model').addEventListener('change', fillIntensity);
+  $('style').addEventListener('change', fillIntensity);
+  $('policyAuto').addEventListener('change', async (e) => {
+    try { await api('/api/qwen/policy', { auto: e.target.checked }); }
+    catch (err) { $('bootstrapNote').textContent = String(err.message || err); }
+  });
+  $('buildBootstrap').onclick = async () => {
+    const modes = Array.from(document.querySelectorAll('#modeChips input'))
+      .filter((box) => box.checked).map((box) => box.dataset.mode);
+    try {
+      const r = await api('/api/qwen/bootstrap', {
+        model: $('model').value, style: $('style').value,
+        intensity: $('intensity').value, modes });
+      $('bootstrap').value = r.text;
+      $('bootstrapNote').textContent = 'Ready: paste into chat.qwen.ai.';
+    } catch (e) { $('bootstrapNote').textContent = String(e.message || e); }
+  };
+  $('copyBootstrap').onclick = (e) => copy($('bootstrap').value, e.target);
+  $('copyUrl').onclick = (e) => copy($('gwUrl').textContent, e.target);
+  $('copyToken').onclick = (e) =>
+    copy($('inboxToken').dataset.full || '', e.target);
+  $('rotateToken').onclick = async () => {
+    if (!confirm('Rotate the inbox token? Live bridge sessions die.')) return;
+    await api('/api/qwen/token/rotate', {}); refresh();
+  };
+
+  $('fetchModels').onclick = async () => {
+    $('apiNote').textContent = 'Fetching…';
+    try {
+      const body = { provider: $('provider').value };
+      if ($('apiKey').value) body.api_key = $('apiKey').value;
+      const r = await api('/api/own/models', body);
+      const sel = $('apiModel'); sel.replaceChildren();
+      for (const m of (r.models || [])) {
+        const opt = document.createElement('option');
+        opt.value = m.id; opt.textContent = m.id; sel.appendChild(opt);
+      }
+      $('apiNote').textContent = `${(r.models || []).length} models listed.`;
+    } catch (e) { $('apiNote').textContent = String(e.message || e); }
+  };
+  $('testConn').onclick = async () => {
+    $('apiNote').textContent = 'Testing…';
+    try {
+      const body = { provider: $('provider').value, model: $('apiModel').value };
+      if ($('apiKey').value) body.api_key = $('apiKey').value;
+      const r = await api('/api/own/test', body);
+      $('apiNote').textContent = `OK: ${r.model} in ${r.ms} ms (dry).`;
+    } catch (e) { $('apiNote').textContent = String(e.message || e); }
+  };
+  $('applyOwn').onclick = async () => {
+    try {
+      const body = { provider: $('provider').value, model: $('apiModel').value };
+      if ($('apiKey').value) body.api_key = $('apiKey').value;
+      await api('/api/own/config', body);
+      $('apiNote').textContent = 'Saved: API mode now uses this route.';
+    } catch (e) { $('apiNote').textContent = String(e.message || e); }
+  };
+
+  refresh();
+  setInterval(refresh, 3000);
+})();
+</script>
+</body>
+</html>

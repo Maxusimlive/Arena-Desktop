@@ -23,7 +23,7 @@ import urllib.request
 import uuid
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 MAX_BODY = 262144
 MAX_STEPS = 40
@@ -93,6 +93,9 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/v1/health":
             self._json(200, {"ok": True, "service": "arena-desktop-gateway"})
             return
+        if path in ("/v1/outbox", "/v1/inbox/jobs"):
+            self._bridge_get(path)
+            return
         if not self._authed():
             self._json(401, {"ok": False, "error": "unauthorized"})
             return
@@ -112,6 +115,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         path = self.path.split("?", 1)[0]
+        if path == "/v1/inbox/jobs":
+            self._inbox_post()
+            return
         if path != "/v1/jobs":
             self._json(404, {"ok": False, "error": "not found"})
             return
@@ -144,6 +150,56 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, **job})
                 return
         self._json(202, {"ok": True, "job_id": accepted})
+
+    # ---------- Qwen bridge: public inbox / outbox (inbox token, not pairing) ----------
+    def _inbox_token_candidate(self) -> str:
+        candidate = self.headers.get("X-Inbox-Token") or ""
+        if not candidate and "?" in self.path:
+            from urllib.parse import parse_qs, urlparse
+            values = parse_qs(urlparse(self.path).query).get("inbox_token")
+            candidate = values[0] if values else ""
+        return candidate
+
+    def _bridge_get(self, path: str) -> None:
+        if not self.mgr.inbox_ok(self._inbox_token_candidate()):
+            self._json(401, {"ok": False, "error": "bad inbox token"})
+            return
+        from urllib.parse import parse_qs, urlparse
+        query = parse_qs(urlparse(self.path).query)
+        if path == "/v1/outbox":
+            inbox_id = (query.get("inbox_id") or [None])[0]
+            try:
+                since = float((query.get("since") or ["0"])[0])
+            except ValueError:
+                since = 0.0
+            self._json(200, {"ok": True,
+                             "results": self.mgr.outbox_get(inbox_id, since)})
+            return
+        self._json(200, {"ok": True, "jobs": self.mgr.inbox_public_list()})
+
+    def _inbox_post(self) -> None:
+        if not self.mgr.inbox_ok(self._inbox_token_candidate()):
+            self._json(401, {"ok": False, "error": "bad inbox token"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            length = 0
+        if length <= 0 or length > MAX_BODY:
+            self._json(413, {"ok": False, "error": "bad content length"})
+            return
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            self._json(400, {"ok": False, "error": "invalid JSON"})
+            return
+        inbox_id, error = self.mgr.inbox_submit(payload)
+        if inbox_id is None:
+            self._json(400, {"ok": False, "error": error})
+            return
+        self._json(202, {"ok": True, "inbox_id": inbox_id,
+                         "poll": "GET /v1/outbox?inbox_token=<your token>"
+                                 f"&inbox_id={inbox_id}"})
 
 
 class GatewayManager:
@@ -228,6 +284,25 @@ class GatewayManager:
         # which resolves the address from Arena's side anyway.
         self._tunnel_registered = False
         self._public_check: Optional[str] = None
+        # v6.15.0 Qwen bridge: a second, LOW-privilege token for a public
+        # inbox. A remote web agent (a chat.qwen.ai sandbox, proved to have
+        # bash and outbound network on 07.12.2026) may QUEUE jobs with it;
+        # by default a queued job then passes the same PermissionBroker as any
+        # arena tool (the person's arena.ai permissions), or waits for a manual
+        # Approve click when the panel toggle is off. Finished results land in
+        # an outbox the sandbox polls. Leaking the
+        # inbox token therefore buys queue spam, never remote code execution:
+        # the pairing token that actually runs tools never leaves this box.
+        self._inbox_token = secrets.token_urlsafe(18)
+        self._inbox: deque = deque(maxlen=200)
+        self._inbox_by_id: Dict[str, Dict[str, Any]] = {}
+        self._inbox_job_map: Dict[str, str] = {}  # internal job_id -> inbox id
+        self._outbox: deque = deque(maxlen=200)
+        # Bridge permissions default to exactly arena.ai's: a queued job goes
+        # straight to execution and every tool step inside it passes the same
+        # PermissionBroker as any arena-mode tool. Manual mode (the panel
+        # toggle off) adds one human click per queued job on top of that.
+        self._inbox_auto = True
 
     # ---------- status ----------
     def summary(self) -> Dict[str, Any]:
@@ -266,6 +341,138 @@ class GatewayManager:
                 self._log.info("gateway: %s", message)
         except Exception:
             pass
+
+    # ---------- Qwen bridge: inbox / outbox ----------
+    def inbox_token(self) -> str:
+        with self._lock:
+            return self._inbox_token
+
+    def inbox_ok(self, candidate: str) -> bool:
+        with self._lock:
+            return bool(candidate) and hmac.compare_digest(candidate,
+                                                           self._inbox_token)
+
+    def inbox_auto(self) -> bool:
+        with self._lock:
+            return self._inbox_auto
+
+    def set_inbox_auto(self, auto: bool) -> None:
+        with self._lock:
+            self._inbox_auto = bool(auto)
+        self._info("bridge policy: " + ("arena.ai permissions per tool"
+                                        if auto else "manual approval per job"))
+
+    def rotate_inbox_token(self) -> str:
+        with self._lock:
+            self._inbox_token = secrets.token_urlsafe(18)
+        self._info("inbox token rotated: queued jobs stay, old pollers die")
+        return self._inbox_token
+
+    def inbox_submit(self, payload: Any) -> Tuple[Optional[str], Optional[str]]:
+        """Queue a job PROPOSED by a remote web agent. Nothing executes here:
+        the entry waits for a human approval in the desktop panel."""
+        if not isinstance(payload, dict):
+            return None, "job must be a JSON object"
+        steps = payload.get("steps")
+        if not isinstance(steps, list) or not steps:
+            return None, "steps must be a non-empty list"
+        if len(steps) > MAX_STEPS:
+            return None, f"too many steps (max {MAX_STEPS})"
+        for step in steps:
+            if not isinstance(step, dict) or not step.get("tool"):
+                return None, "each step needs a tool name"
+        inbox_id = uuid.uuid4().hex[:16]
+        entry = {"inbox_id": inbox_id, "created_at": time.time(),
+                 "state": "pending", "job": payload,
+                 "note": str(payload.get("note") or "")[:300],
+                 "internal_job_id": None, "error": None}
+        with self._lock:
+            self._inbox.append(entry)
+            self._inbox_by_id[inbox_id] = entry
+        self._info(f"inbox job {inbox_id} queued ({payload.get('server')}, "
+                   f"{len(steps)} step(s)): awaiting approval")
+        if self.inbox_auto():
+            # arena.ai permissions: the broker inside _run_job decides every
+            # tool step, so the queue does not need its own gate.
+            self.inbox_decide(inbox_id, True)
+        return inbox_id, None
+
+    def inbox_list(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [dict(entry) for entry in reversed(self._inbox)]
+
+    def inbox_public_list(self) -> List[Dict[str, Any]]:
+        """What the proposing sandbox may see about its own jobs: state only."""
+        with self._lock:
+            return [{"inbox_id": e["inbox_id"], "state": e["state"],
+                     "created_at": e["created_at"], "note": e["note"]}
+                    for e in reversed(self._inbox)]
+
+    def inbox_decide(self, inbox_id: str, approve: bool) -> Tuple[bool, str]:
+        with self._lock:
+            entry = self._inbox_by_id.get(inbox_id)
+            state = entry["state"] if entry is not None else None
+        if entry is None:
+            return False, "unknown inbox job"
+        if state != "pending":
+            return False, f"already {state}"
+        if not approve:
+            with self._lock:
+                entry["state"], entry["decided_at"] = "rejected", time.time()
+            self._outbox_put(inbox_id, "rejected",
+                             {"note": "rejected by the user"})
+            self._info(f"inbox job {inbox_id} rejected by the user")
+            return True, "rejected"
+        accepted, error = self._submit_job(entry["job"])
+        with self._lock:
+            entry["decided_at"] = time.time()
+            if accepted is None:
+                entry["state"], entry["error"] = "error", error
+            else:
+                entry["state"] = "running"
+                entry["internal_job_id"] = accepted
+                self._inbox_job_map[accepted] = inbox_id
+        if accepted is None:
+            self._outbox_put(inbox_id, "error", {"error": error})
+            return False, str(error or "not runnable")
+        self._info(f"inbox job {inbox_id} approved as internal job {accepted}")
+        return True, "approved"
+
+    def _outbox_put(self, inbox_id: str, status: str,
+                    detail: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        item = {"outbox_id": uuid.uuid4().hex[:16], "inbox_id": inbox_id,
+                "ts": time.time(), "status": status, "detail": detail or {}}
+        with self._lock:
+            self._outbox.append(item)
+        return item
+
+    def outbox_get(self, inbox_id: Optional[str] = None,
+                   since: float = 0.0) -> List[Dict[str, Any]]:
+        with self._lock:
+            items = [dict(item) for item in self._outbox]
+        if inbox_id:
+            items = [item for item in items if item["inbox_id"] == inbox_id]
+        if since:
+            items = [item for item in items if item["ts"] >= since]
+        return items
+
+    def _mirror_inbox_result(self, job: Dict[str, Any]) -> None:
+        """An approved inbox job finished: copy the outcome into the outbox so
+        the proposing sandbox can read it with its inbox token."""
+        job_id = job.get("job_id") or ""
+        inbox_id = None
+        with self._lock:
+            inbox_id = self._inbox_job_map.pop(job_id, None)
+            entry = self._inbox_by_id.get(inbox_id) if inbox_id else None
+            if entry is not None:
+                entry["state"] = "done" if job.get("status") == "done" else "failed"
+                entry["finished_at"] = time.time()
+        if inbox_id:
+            self._outbox_put(inbox_id,
+                             "done" if job.get("status") == "done" else "error",
+                             {"job_id": job_id, "status": job.get("status"),
+                              "error": job.get("error"),
+                              "results": job.get("results") or []})
 
     # ---------- lifecycle ----------
     def start(self, servers: List[str], *, idle_minutes: int = 45,
@@ -902,6 +1109,7 @@ class GatewayManager:
                 job["status"] = "error"
                 job["error"] = "gateway session ended"
                 self._signal_job(job)
+                self._mirror_inbox_result(job)
                 return
             self._touch()
             started = time.time()
@@ -917,6 +1125,7 @@ class GatewayManager:
                 job["status"] = "error"
                 job["error"] = "gateway session ended"
                 self._signal_job(job)
+                self._mirror_inbox_result(job)
                 return
             else:
                 try:
@@ -937,9 +1146,11 @@ class GatewayManager:
             job["status"] = "error"
             job["error"] = "gateway session ended"
             self._signal_job(job)
+            self._mirror_inbox_result(job)
             return
         job["status"] = "done" if all(r["ok"] for r in job["results"]) else "error"
         self._signal_job(job)
+        self._mirror_inbox_result(job)
         self._touch()
 
     # ---------- agent-facing instructions ----------

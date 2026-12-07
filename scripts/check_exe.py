@@ -107,10 +107,24 @@ def build_checks(modules, entries):
     na = modules.get("arena.native_agent", b"")
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.13.0", b"6.13.0" in app))
+    checks.append(("app: APP_VERSION 6.14.0", b"6.14.0" in app))
     index_html = entries.get("arena/web/static/index.html", b"")
     gw = modules.get("arena.gateway", b"")
     hs = modules.get("arena.history_sync", b"")
+    eco = modules.get("arena.economy", b"")
+    ag = modules.get("arena.agent", b"")
+    checks.append(("6.14.0: one round is one request, and the budget lives in one module",
+                   b"DEFAULT_MAX_ROUNDS" in eco and b"TurnBudget" in eco
+                   and b"used_outcomes" in eco and b"count_outcomes" in eco
+                   and b"DEFAULT_MAX_ROUNDS" in ag))
+    checks.append(("6.14.0: the model is told the budget and how to spend less",
+                   b"Script instead of stepping" in eco and b"Plan first, then batch" in eco
+                   and b"ONE run_cmd" in eco and b"Tool budget spent" in eco
+                   and b"{economy}" in ag and b"max_rounds" in ag))
+    checks.append(("6.14.0: Direct mode counts requests and reports what the turn cost",
+                   b"used_outcomes" in app and b"TurnBudget" in app
+                   and b"Requests spent:" in app and b"agent economy: chat=" in app
+                   and b"[Arena Desktop] Budget: " in eco))
     own = modules.get("arena.own_api", b"")
     checks.append(("6.13.0: own_api ships in the build and speaks OpenAI-compatible SSE",
                    b"chat/completions" in own and b"parse_sse_line" in own

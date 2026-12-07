@@ -19,7 +19,11 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
-MAX_ROUNDS = 8
+from . import economy
+
+# One round is one request, and a request is the scarce resource in every mode
+# this app has, so the budget lives in one place and both tracks read it.
+MAX_ROUNDS = economy.DEFAULT_MAX_ROUNDS
 OUTPUT_LIMIT = 6000
 # Outputs longer than this are saved to a file in the workspace and only a
 # preview travels back to the model (it can read_file the rest on demand),
@@ -67,6 +71,7 @@ src/util.py
 README.md</paths></tool>
 {extra_tools}{delegate}
 Rules: paths are relative to the folder. Read a file before editing it. write_file takes the whole file. When the task is done, reply with a short summary and no tool tags. If the message does not need files, just answer it. Use ask_user only for choices that are genuinely the user's (preferences, ambiguous requirements): one clear question with 2-4 short options \u2014 the user can also type their own answer, and it comes back to you as the tool result. Never ask what you can find out from the files, and do not ask twice in a row. For work with several steps, keep a checklist with set_todos: set it before you start and update it as steps finish ([x] done, [~] in progress, [ ] pending), so the user sees live progress. Before substantial or risky changes, present the intended steps with propose_plan and wait for the user's decision; if they ask for revisions, present the updated plan.
+{economy}
 Keep the context lean: batch independent tool calls in one reply instead of one call per round. Every extra round re-sends the whole context to the model and burns the user's daily Arena balance, so fewer, fuller rounds finish the same work for less. To read several files at once, use read_files with one path per line inside <paths>; re-reading a file that has not changed returns a short note instead of repeating the content. read_file accepts <start_line> and <end_line> — read only the part you need, and do not re-read files you just wrote. Very long tool outputs are saved under .arena-artifacts/ and you only see a preview; read_file that path if you need the full text.
 
 Persistent memory: MEMORY.md in the workspace root is shared across chats about this project, and its content may be included above as established context. When you learn durable facts worth keeping beyond this chat \u2014 project conventions, decisions, user preferences, the current state of the work \u2014 update MEMORY.md briefly with write_file/edit_file (short bullet points; point to files instead of copying code). Do not store secrets, one-off details, or anything obvious from the code itself. If the user says \u201cremember this\u201d, that goes to MEMORY.md. If the project root has AGENTS.md, those are the maintainer's standing instructions; they may be included above as context - follow them, and do not copy them into MEMORY.md.
@@ -121,11 +126,11 @@ def delegate_guide(models) -> str:
 
 
 def guide(root, mode_label: str, mode_note: str, dual: bool = False, extra_tools: str = "",
-          delegate: str = "") -> str:
+          delegate: str = "", max_rounds: int = MAX_ROUNDS) -> str:
     """The tool guide that goes in front of the first message of a conversation."""
     return GUIDE.format(root=root, mode_label=mode_label, mode_note=mode_note,
                         lane_note=LANE_NOTE if dual else "", extra_tools=extra_tools or "",
-                        delegate=delegate or "")
+                        delegate=delegate or "", economy=economy.rules(max_rounds))
 
 
 def parse_tool_calls(text: str) -> List[Dict[str, Any]]:

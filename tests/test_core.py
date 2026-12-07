@@ -711,6 +711,57 @@ def test_agent_writes_file_in_accept_edits(web):
     assert sent[1][1]["userMessage"]["content"].startswith("Tool results:") and "mode" not in sent[1][1]
 
 
+def test_agent_loop_shows_its_request_budget_and_reports_what_it_spent(web):
+    """One reply with two calls must cost ONE request - and both sides must see it."""
+    appmod, c, cfg, use, sent = web
+    cfg["permission_mode"] = "acceptEdits"
+    appmod._ui_mode = "agent"
+    use(FakeResp([_tool_line('Reading both.<tool name="read_file"><path>a.txt</path></tool>'
+                             '<tool name="read_file"><path>b.txt</path></tool>')]),
+        FakeResp(['a0:"Both read."']))
+    ev = events(c.post("/api/chat", json={"message": "read a and b"}))
+
+    # The guide the model got at the start carries the economy rules.
+    first = _sent_content(sent, 0)
+    assert "Script instead of stepping" in first and "8 tool rounds" in first
+
+    # The results message carries the budget line the model can act on.
+    back = _sent_content(sent, 1)
+    assert back.startswith("Tool results:")
+    assert "Budget: 1 of 8 tool rounds used, 7 left" in back
+    assert "2 tool calls so far, 1 of them riding along in batches" in back
+    assert "ONE reply" in back and "run_cmd script" in back
+
+    # And the user sees what the turn cost: 2 calls, 1 request, 1 batched.
+    eco = [e for e in ev if e.get("type") == "agent"
+           and str(e.get("stage", "")).startswith("Requests spent")][0]
+    assert eco["stage"] == f"Requests spent: 1 of {agent.MAX_ROUNDS}"
+    assert (eco["requests"], eco["calls"], eco["batched"], eco["biggest_batch"]) == (1, 2, 1, 2)
+    assert "2 tool calls in 1 request" in eco["message"]
+
+
+def test_agent_budget_note_turns_into_a_wrap_up_before_the_limit(web):
+    """The model learns the budget is running out while it can still finish."""
+    appmod, c, cfg, use, sent = web
+    cfg["permission_mode"] = "acceptEdits"
+    appmod._ui_mode = "agent"
+    rounds = agent.MAX_ROUNDS - 1
+    use(*[FakeResp([_tool_line(f'<tool name="ls"><path>dir{index}</path></tool>')])
+          for index in range(rounds)],
+        FakeResp(['a0:"Finished."']))
+    ev = events(c.post("/api/chat", json={"message": "walk the tree"}))
+
+    early = _sent_content(sent, 1)
+    assert "7 left" in early and "Finish the step you are on" not in early
+    late = _sent_content(sent, agent.MAX_ROUNDS - 2)
+    assert "2 left" in late and "Finish the step you are on" in late
+    assert "do not start new tool work" in late
+
+    eco = [e for e in ev if e.get("type") == "agent"
+           and str(e.get("stage", "")).startswith("Requests spent")][0]
+    assert eco["requests"] == rounds and eco["left"] == 1
+
+
 def test_agent_plan_mode_blocks_writes(web):
     appmod, c, cfg, use, _ = web
     cfg["permission_mode"] = "plan"

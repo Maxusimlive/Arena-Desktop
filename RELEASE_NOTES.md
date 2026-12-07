@@ -1,3 +1,14 @@
+## Arena Desktop v6.14.0
+
+### New in 6.14.0 (fewer requests for the same work: the tool loop now has a budget)
+
+- **The model can see what a turn costs.** One round of the tool loop is one request, and a request is the scarce thing in every mode: an Arena round spends the daily balance, an API-mode round spends a provider quota that on a free tier is 20 requests/min and 50/day - and failed attempts count too. The round limit used to be announced only on the second-to-last round, by which point the work was already cut into one-call-per-round pieces. Now every results message carries the budget: `Budget: 3 of 8 tool rounds used, 5 left (11 tool calls so far, 8 of them riding along in batches)`, and on the last two rounds it turns into "finish the step you are on and answer - do not start new tool work".
+- **Two new rules in the tool guide, both about spending less.** *Script instead of stepping*: when the next steps are commands, send ONE `run_cmd` whose script runs them all (`set -e; cmd1; cmd2; cmd3`, or a short `python -c`) - ten commands in one script cost one request, ten calls cost ten. *Plan first, then batch*: a multi-step task starts with the plan in the same reply as the first batch of independent calls, so the shape of the work is paid for once.
+- **What a turn really cost is now measured, not guessed.** The loop counts requests, tool calls, how many calls rode along in batches, the biggest batch, repeated calls blocked, cache hits and denials, and reports them where both sides can see: an agent line in the chat ("Requests spent: 2 of 8" with the sentence "7 tool calls in 2 requests; 5 of them batched, so they cost no request of their own; biggest batch 6") and a `agent economy:` line in the log. Counting happens from the rounds' own outcomes, so a tool branch added later is counted by its status like any other.
+- **The limit notice says what was spent.** "Stopped after 8 tool rounds" now carries the summary of the turn, so it is clear whether eight rounds did eight things or eighty.
+- **One module, both tracks.** `arena/economy.py` holds the rules and the counting, and Arena's Direct/Battle/Side-by-Side tool loop reads the same budget constant as the guide (`MAX_ROUNDS` is now `economy.DEFAULT_MAX_ROUNDS`), so the number the model is promised and the number the loop enforces cannot drift apart. API mode will use the same module when its tool loop lands.
+- What did NOT change: no request is skipped, hidden or retried around a provider's counter. A quota lives on the provider's side, keyed to the account, so the only honest lever is how much work one request carries - that is what this release pulls.
+
 ## Arena Desktop v6.13.0
 
 ### New in 6.13.0 (API mode: your own model, your own key)

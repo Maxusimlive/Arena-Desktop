@@ -173,7 +173,7 @@ def _find_preview_url(val):
     return None
 
 
-from arena import agent, components, connectors, contracts, crypto, desktop_connectors, history_sync, native_agent, own_api, permissions, workspace
+from arena import agent, components, connectors, contracts, crypto, desktop_connectors, economy, history_sync, native_agent, own_api, permissions, workspace
 from arena.gateway import GatewayManager
 from arena.native_subagents import NativeSubagentPool
 from arena.api import generate_uuidv7
@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.13.0"
+APP_VERSION = "6.14.0"
 
 # How many Arena message ids a chat remembers for the stream replay guard.
 # It used to be 40, which a single backlog cycle (899 records in the field)
@@ -8621,6 +8621,10 @@ def _agent_run(client: ArenaClient, message: str, conv: dict):
     sig_counts: dict = {}
     key_counts: dict = {}
     loop_notes: list = []
+    # One round is one request, and a request is what the user's daily balance
+    # is made of. The model is told the budget every round instead of finding
+    # the limit on the last one, and what the turn really cost is measured.
+    budget = economy.TurnBudget(agent.MAX_ROUNDS)
     for rnd in range(1, agent.MAX_ROUNDS + 1):
         out = yield from _turn_auto(client, content, conv)
         if out is None:
@@ -9201,10 +9205,13 @@ def _agent_run(client: ArenaClient, message: str, conv: dict):
                                                      "diff": info.get("diff"), "ok": ok, "status": status})
                 yield _sse({"type": "tool_result", "model": l, "tool": call["name"], "rel": info.get("rel"), "ok": ok,
                             "status": status, "output": (output or "")[:4000]})
+        budget.used_outcomes([item for l in lanes for item in results[l]])
         if _stopped():
             break
         if rnd == agent.MAX_ROUNDS:
-            yield _sse({"type": "notice", "text": f"Stopped after {agent.MAX_ROUNDS} tool rounds. Send 'continue' to keep going."})
+            yield _sse({"type": "notice",
+                        "text": f"Stopped after {agent.MAX_ROUNDS} tool rounds. "
+                                f"{budget.summary()} Send 'continue' to keep going."})
             break
         if dual:
             lane_dirs = {l: (tools[l].out or root) / agent.ARTIFACTS_DIR for l in lanes}
@@ -9214,13 +9221,19 @@ def _agent_run(client: ArenaClient, message: str, conv: dict):
         if loop_notes:
             content += "\n" + "\n".join(loop_notes)
             loop_notes = []
-        if rnd == agent.MAX_ROUNDS - 1:
-            content += ("\n[Arena Desktop] You are near the tool-round limit for this "
-                        "reply. Finish the current step now and answer with your final "
-                        "summary; do not start new tool work.")
+        # The same line in every round: how much budget is left, and the two
+        # rules that make one request do the work of several. It turns into a
+        # "finish now" note by itself on the last rounds.
+        content += "\n" + budget.note()
         for l in lanes:
             total[l] += "\n\n"
         yield _sse({"type": "round", "n": rnd + 1})
+    if budget.rounds:
+        # What the turn cost, where the user can see it and where a log can be
+        # read later: requests spent, calls carried, how many rode in batches.
+        yield _sse({"type": "agent", "stage": f"Requests spent: {budget.rounds} of {budget.max_rounds}",
+                    "message": budget.summary() or "", **budget.stats()})
+        LOG.info("agent economy: chat=%s %s", str(conv.get("chat_id") or "")[:8], budget.summary())
     # A model that only ever replied with tool tags (or whose final round
     # came back empty) must not leave a blank answer behind: say what was
     # done and how to continue, in the answer text itself.

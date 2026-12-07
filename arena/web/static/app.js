@@ -801,7 +801,9 @@
     ownConfig() { return this.request('/api/own/config'); },
     saveOwnConfig(body) { return this.request('/api/own/config', { method: 'POST', body }); },
     ownModels() { return this.request('/api/own/models'); },
-    ownTest() { return this.request('/api/own/test', { method: 'POST', body: {} }); },
+    // Dry runs: try the values that are in the panel right now, store nothing.
+    ownModelsDry(body) { return this.request('/api/own/models', { method: 'POST', body }); },
+    ownTest(body = {}) { return this.request('/api/own/test', { method: 'POST', body }); },
     switchAccount(id) { return this.request('/api/accounts/switch', { method: 'POST', body: { id } }); },
     addAccount() { return this.request('/api/accounts/add', { method: 'POST', body: {} }); },
     removeAccount(id) { return this.request('/api/accounts/remove', { method: 'POST', body: { id } }); },
@@ -10258,11 +10260,37 @@ You can start with a more structured option: one script, short captions, and a c
       };
     }
 
+    // What the buttons send: the form as it is, minus an EMPTY key. The server
+    // reads an absent key as "keep the stored one", so pressing Test or Save
+    // with an empty field can never wipe the key that is already stored; only
+    // Forget key removes it.
+    async function dryBody() {
+      const body = await collect();
+      if (!body.api_key) delete body.api_key;
+      return body;
+    }
+
+    // The server's sentence is written for someone who is not looking at this
+    // panel; here it must point at the field instead of saying "open Config".
+    function showOwnError(error, fallbackTitle) {
+      const code = error?.details?.code || '';
+      if (code === 'no_key') {
+        showStatus('warn', 'The API key field above is empty and no key is stored for this '
+          + 'provider yet. Paste the key into the field - the buttons try the form as it is.');
+        return;
+      }
+      if (code === 'no_model') {
+        showStatus('warn', 'No model id yet: type one above or press Load model list and pick one.');
+        return;
+      }
+      showStatus('error', `${error?.message || fallbackTitle}${code ? ` (${code})` : ''}`);
+    }
+
     async function doSave({ quiet = false } = {}) {
       saveBtn.disabled = true;
       showStatus('busy', 'Saving…');
       try {
-        const saved = await API.saveOwnConfig(await collect());
+        const saved = await API.saveOwnConfig(await dryBody());
         ownConfigCache = saved;
         ownConfigLoaded = true;
         ownConfigError = null;
@@ -10285,16 +10313,14 @@ You can start with a more structured option: one script, short captions, and a c
 
     async function doTest() {
       testBtn.disabled = true;
-      showStatus('busy', 'Testing: saving first, then sending one small request…');
-      const saved = await doSave({ quiet: true });
-      if (!saved) { testBtn.disabled = false; return; }
+      showStatus('busy', 'Sending one small request with the values from this form…');
       try {
-        const result = await API.ownTest();
-        showStatus('ok', `Works: ${result.model} answered in ${result.ms} ms.`);
+        const result = await API.ownTest(await dryBody());
+        showStatus('ok', `Works: ${result.model} answered in ${result.ms} ms.`
+          + (result.dry ? ' Nothing is stored yet - press Save to keep these settings.' : ''));
         toast(`Connection works - ${result.model}.`, 'success', 'API mode');
       } catch (error) {
-        const code = error?.details?.code || '';
-        showStatus('error', `${error?.message || 'Test failed'}${code ? ` (${code})` : ''}`);
+        showOwnError(error, 'Test failed.');
         toast(error?.message || 'Test failed.', 'error', 'API mode');
       } finally {
         testBtn.disabled = false;
@@ -10305,14 +10331,14 @@ You can start with a more structured option: one script, short captions, and a c
       loadModelsBtn.disabled = true;
       showStatus('busy', 'Asking the provider for its model list…');
       try {
-        const result = await API.ownModels();
+        const result = await API.ownModelsDry(await dryBody());
         const list = Array.isArray(result?.models) ? result.models : [];
         ownModelList = list.map((item) => (typeof item === 'string' ? item : String(item.id || ''))).filter(Boolean);
         options.replaceChildren(...ownModelList.map((id) => el('option', { value: id })));
         const free = list.filter((item) => item && item.free).length;
         showStatus('ok', `${ownModelList.length} models${free ? `, ${free} free` : ''}. Pick one below.`);
       } catch (error) {
-        showStatus('error', error?.message || 'Could not load the model list.');
+        showOwnError(error, 'Could not load the model list.');
       } finally {
         loadModelsBtn.disabled = false;
       }
@@ -10357,8 +10383,8 @@ You can start with a more structured option: one script, short captions, and a c
       noteEl,
       ownField('API base URL', 'The OpenAI-compatible endpoint. Ends in /v1 for most providers.', baseIn),
       ownField('API key', data.key_set
-        ? `A key is stored on this computer (…${data.key_tail || ''}). Paste a new one to replace it, or forget it.`
-        : 'Stored only in this app\'s config folder. Nothing is uploaded anywhere.', keyRow),
+        ? `A key is stored on this computer (…${data.key_tail || ''}). Paste a new one to replace it; leaving the field empty keeps the stored one, and Forget key removes it.`
+        : 'Paste the key here: Test connection and Load model list try what is in this form without saving anything.', keyRow),
       ownField('Model', 'Type the exact model id, or load the list and pick one.', modelRow),
       options,
       el('div', { class: 'own-two' },

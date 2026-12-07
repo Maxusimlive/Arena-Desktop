@@ -740,6 +740,95 @@ def test_agent_loop_shows_its_request_budget_and_reports_what_it_spent(web):
     assert "2 tool calls in 1 request" in eco["message"]
 
 
+def test_own_dry_run_buttons_try_the_form_and_store_nothing(web, monkeypatch):
+    """Test connection / Load model list must try what is IN the panel, and install nothing."""
+    from arena import own_api as own
+    appmod, c, *_ = web
+    store = {"own_api": {}}
+    monkeypatch.setattr(own, "load_config", lambda: json.loads(json.dumps(store)))
+    monkeypatch.setattr(own, "save_config", lambda payload: store.update(payload))
+    seen = {}
+
+    class FakeClient:
+        def __init__(self, cfg=None, session=None):
+            self.cfg = seen.setdefault("cfg", own.effective(cfg))
+
+        def test_connection(self):
+            # the real signature, not a convenient one: a fake that accepts
+            # arguments the real client dropped is how a 500 hides behind green tests
+            return {"ok": True, "model": self.cfg["model"], "ms": 3, "reply": "ok",
+                    "base_url": self.cfg["base_url"], "at": 0}
+
+        def list_models(self):
+            # through the real normaliser, so free-first ordering is exercised too
+            return own.normalize_models({"data": [
+                {"id": "paid/m1", "name": "m1"}, {"id": "free/m0:free", "name": "m0"}]})
+
+    monkeypatch.setattr(own, "OwnAPIClient", FakeClient)
+
+    form = {"provider": "custom", "base_url": "http://127.0.0.1:9/v1",
+            "api_key": "k-123456", "model": "free/m0:free"}
+    import inspect
+    assert list(inspect.signature(own.OwnAPIClient.test_connection).parameters) == ["self"]
+    result = c.post("/api/own/test", json=form).get_json()
+    assert result["ok"] is True and result["dry"] is True
+    assert seen["cfg"]["api_key"] == "k-123456"
+    assert seen["cfg"]["base_url"] == "http://127.0.0.1:9/v1"
+    assert own.public()["key_set"] is False, "testing a key must not install it"
+    assert store["own_api"].get("last_test") is None
+
+    listed = c.post("/api/own/models", json=form).get_json()
+    assert [m["id"] for m in listed["models"]][0] == "free/m0:free"
+    assert own.public()["models"] == [], "a dry run must not cache the model list"
+
+    # A wrong key in the form is reported and still leaves the store untouched.
+    class Refusing(FakeClient):
+        def test_connection(self, record=True):
+            raise own.OwnAPIError("auth", "provider rejected the key (401).", status=401)
+    monkeypatch.setattr(own, "OwnAPIClient", Refusing)
+    r = c.post("/api/own/test", json=form)
+    assert r.status_code == 400 and r.get_json()["code"] == "auth"
+    assert own.public()["key_set"] is False
+
+
+def test_own_test_without_a_body_uses_the_stored_config_and_records_it(web, monkeypatch):
+    from arena import own_api as own
+    appmod, c, *_ = web
+    store = {"own_api": {}}
+    monkeypatch.setattr(own, "load_config", lambda: json.loads(json.dumps(store)))
+    monkeypatch.setattr(own, "save_config", lambda payload: store.update(payload))
+
+    class FakeClient:
+        def __init__(self, cfg=None, session=None):
+            self.cfg = own.effective(cfg)
+
+        def test_connection(self, record=True):
+            assert record is True
+            return {"ok": True, "model": self.cfg["model"], "ms": 5, "reply": "ok",
+                    "base_url": self.cfg["base_url"], "at": 0}
+
+        def list_models(self):
+            return [{"id": "m1", "name": "m1", "free": False}]
+
+    monkeypatch.setattr(own, "OwnAPIClient", FakeClient)
+    saved = c.post("/api/own/config", json={
+        "provider": "custom", "base_url": "http://127.0.0.1:9/v1",
+        "api_key": "k-123456", "model": "m1"}).get_json()
+    assert saved["key_set"] is True and saved["key_tail"] == "3456"
+
+    result = c.post("/api/own/test", json={}).get_json()
+    assert result["ok"] is True and "dry" not in result
+    assert store["own_api"]["last_test"]["model"] == "m1"
+
+    listed = c.get("/api/own/models").get_json()
+    assert [m["id"] for m in listed["models"]] == ["m1"]
+    assert own.public()["models"] == ["m1"], "a stored-config refresh feeds the offline picker"
+
+    # Saving with the key field absent keeps the stored key; empty removes it.
+    assert c.post("/api/own/config", json={"model": "m2"}).get_json()["key_set"] is True
+    assert c.post("/api/own/config", json={"api_key": ""}).get_json()["key_set"] is False
+
+
 def test_agent_budget_note_turns_into_a_wrap_up_before_the_limit(web):
     """The model learns the budget is running out while it can still finish."""
     appmod, c, cfg, use, sent = web

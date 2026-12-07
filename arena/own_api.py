@@ -230,16 +230,23 @@ def looks_local(base_url: str) -> bool:
     return host in LOCAL_HOSTS
 
 
-def save(patch: dict[str, Any]) -> dict[str, Any]:
-    """Apply a partial update and return the public view of the result.
+def apply_patch(cfg: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    """Validate a partial update against a config, without touching the disk.
 
     An absent ``api_key`` keeps the stored one; an empty string removes it, so
     "forget my key" is expressible. Switching provider fills in its base URL
     unless the person typed one, because that is nearly always what they meant.
+    This is what a dry run (Test connection, Load model list) uses: the values
+    sitting in the panel, checked exactly like a save would check them.
     """
     if not isinstance(patch, dict):
         raise OwnAPIError("bad_config", "Settings must be an object.")
-    cfg = load()
+    # A dry run can hand us an empty store, and every key read below must
+    # exist, so fill in the defaults first. effective() would validate here,
+    # which is not this function's job: a half-filled panel has to produce a
+    # precise complaint ("no model chosen"), not a crash.
+    cfg = dict(DEFAULT_CONFIG, **(cfg or {}))
+    cfg["base_url"] = str(cfg.get("base_url") or "").strip().rstrip("/")
 
     provider = str(patch.get("provider") or "").strip().lower()
     if provider:
@@ -292,7 +299,12 @@ def save(patch: dict[str, Any]) -> dict[str, Any]:
     cfg["base_url"] = cfg["base_url"].rstrip("/")
     if cfg["base_url"] and not re.match(r"^[a-z][a-z0-9+.-]*://", cfg["base_url"], re.I):
         raise OwnAPIError("bad_url", "The API address must start with http:// or https://.")
+    return cfg
 
+
+def save(patch: dict[str, Any]) -> dict[str, Any]:
+    """Apply a partial update, write it, and return the public view of it."""
+    cfg = apply_patch(load(), patch)
     _persist(cfg)
     LOG.info("own_api: saved provider=%s base=%s model=%s key=%s", cfg["provider"],
              cfg["base_url"] or "-", cfg["model"] or "-",
@@ -780,13 +792,10 @@ class OwnAPIClient:
                 reply = str(message.get("content") or "")[:80]
         except Exception:
             pass
-        result = {"ok": True, "model": self.cfg["model"], "ms": ms, "reply": reply.strip(),
-                  "base_url": self.cfg["base_url"], "at": int(time.time())}
-        try:
-            save({"last_test": result})
-        except Exception:
-            LOG.exception("own_api: could not record the test result")
-        return result
+        # Recording the outcome is the route's job: a dry run from the Config
+        # panel proves a key without pretending the stored config changed.
+        return {"ok": True, "model": self.cfg["model"], "ms": ms, "reply": reply.strip(),
+                "base_url": self.cfg["base_url"], "at": int(time.time())}
 
     def stream_chat(self, messages: list[dict[str, Any]],
                     tools: Optional[list[dict[str, Any]]] = None) -> Iterator[dict[str, Any]]:

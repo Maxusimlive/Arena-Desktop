@@ -107,7 +107,7 @@ def build_checks(modules, entries):
     na = modules.get("arena.native_agent", b"")
     app_js = entries.get("arena/web/static/app.js", b"")
     style_css = entries.get("arena/web/static/style.css", b"")
-    checks.append(("app: APP_VERSION 6.14.0", b"6.14.0" in app))
+    checks.append(("app: APP_VERSION 6.14.1", b"6.14.1" in app))
     index_html = entries.get("arena/web/static/index.html", b"")
     gw = modules.get("arena.gateway", b"")
     hs = modules.get("arena.history_sync", b"")
@@ -126,6 +126,13 @@ def build_checks(modules, entries):
                    and b"Requests spent:" in app and b"agent economy: chat=" in app
                    and b"[Arena Desktop] Budget: " in eco))
     own = modules.get("arena.own_api", b"")
+    checks.append(("6.14.1: Test and Load model list try the form without storing it",
+                   b"_own_request_config" in app and b"apply_patch" in own
+                   and b"ownModelsDry" in app_js and b"dryBody" in app_js
+                   and b"Nothing is stored yet" in app_js))
+    checks.append(("6.14.1: an empty key field never wipes the stored key",
+                   b"if (!body.api_key) delete body.api_key;" in app_js
+                   and b"Forget key removes it" in app_js))
     checks.append(("6.13.0: own_api ships in the build and speaks OpenAI-compatible SSE",
                    b"chat/completions" in own and b"parse_sse_line" in own
                    and b"classify_status" in own and b"build_messages" in own

@@ -540,13 +540,14 @@ def test_stream_options_is_dropped_when_a_server_rejects_it():
 # Test connection + the convenience wrapper
 # --------------------------------------------------------------------------
 
-def test_test_connection_reports_latency_and_records_itself(stored):
+def test_test_connection_reports_latency_and_leaves_the_store_alone(stored):
     response = FakeResponse(json_data={"choices": [{"message": {"content": "ok"}}]})
     result = client([response]).test_connection()
     assert result["ok"] is True and result["reply"] == "ok"
     assert result["model"] == CONFIG["model"] and isinstance(result["ms"], int)
-    assert stored["own_api"]["last_test"]["ok"] is True
-    assert CONFIG["api_key"] not in json.dumps(stored["own_api"]["last_test"])
+    # The route decides whether the outcome is remembered: a client that writes
+    # to the config by itself would also write for a dry run from the panel.
+    assert stored["own_api"].get("last_test") is None
 
 
 def test_test_connection_surfaces_a_bad_key(stored):
@@ -572,3 +573,14 @@ def test_stream_turn_without_a_config_says_what_to_fill_in(stored):
     with pytest.raises(OwnAPIError) as info:
         list(own_api.stream_turn([], "привет"))
     assert info.value.code == "no_key" and "Config" in info.value.message
+
+
+def test_apply_patch_works_on_an_empty_store():
+    cfg = own_api.apply_patch({}, {"provider": "custom", "base_url": "http://127.0.0.1:11434/v1"})
+    assert cfg["provider"] == "custom" and cfg["base_url"] == "http://127.0.0.1:11434/v1"
+    assert cfg["api_key"] == ""
+    assert cfg["models"] == []
+    assert cfg["last_test"] is None
+    # the provider's own base_url is applied when the patch omits one
+    assert (own_api.apply_patch({}, {"provider": "groq"})["base_url"]
+            == own_api.PROVIDERS["groq"]["base_url"])

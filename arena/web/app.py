@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.14.0"
+APP_VERSION = "6.14.1"
 
 # How many Arena message ids a chat remembers for the stream replay guard.
 # It used to be 40, which a single backlog cycle (899 records in the field)
@@ -10682,32 +10682,77 @@ def api_own_config_save():
     return jsonify(saved)
 
 
-@app.route("/api/own/models")
+def _own_request_config(payload):
+    """The config a dry run should use, and whether it came from the form.
+
+    Test connection and Load model list must try what is sitting in the panel
+    RIGHT NOW - a person pastes a key and presses the button, and being told
+    "no key is stored, open Config" while looking at Config is a dead end. The
+    form values are validated exactly like a save would validate them, but
+    nothing is written: a test proves a key, it does not install it.
+    """
+    cfg = own_api.load()
+    if not isinstance(payload, dict) or not payload:
+        return cfg, False
+    patch: dict = {}
+    for key in ("provider", "base_url", "model", "max_tokens", "temperature", "system_prompt"):
+        if key in payload:
+            patch[key] = payload[key]
+    if payload.get("api_key"):
+        patch["api_key"] = payload["api_key"]
+    if not patch:
+        return cfg, False
+    return own_api.apply_patch(cfg, patch), True
+
+
+@app.route("/api/own/models", methods=["GET", "POST"])
 def api_own_models():
-    """The provider's model list, remembered so the picker works offline next time."""
+    """The provider's model list, remembered so the picker works offline next time.
+
+    POST carries the panel's values for a dry run (nothing is stored); GET reads
+    the stored config and refreshes the remembered list for the picker.
+    """
+    payload = request.get_json(silent=True) if request.method == "POST" else None
     try:
-        models = own_api.OwnAPIClient().list_models()
+        cfg, dry = _own_request_config(payload)
+        models = own_api.OwnAPIClient(cfg).list_models()
     except own_api.OwnAPIError as exc:
-        LOG.info("own models failed: code=%s status=%s", exc.code, exc.status)
+        LOG.info("own models failed: code=%s status=%s dry=%s", exc.code, exc.status,
+                 isinstance(payload, dict) and bool(payload))
         return jsonify({"ok": False, "error": exc.message, "code": exc.code,
                         "models": own_api.public().get("models") or []}), 502 if exc.status >= 500 else 400
-    try:
-        own_api.save({"models": [item["id"] for item in models]})
-    except own_api.OwnAPIError:
-        pass                                            # a stale list is not a failure
-    LOG.info("own models: %d from %s", len(models), own_api.public().get("provider") or "-")
+    if not dry:
+        try:
+            own_api.save({"models": [item["id"] for item in models]})
+        except own_api.OwnAPIError:
+            pass                                        # a stale list is not a failure
+    LOG.info("own models: %d from %s dry=%s", len(models), cfg.get("provider") or "-", dry)
     return jsonify({"ok": True, "models": models})
 
 
 @app.route("/api/own/test", methods=["POST"])
 def api_own_test():
-    """One tiny completion: proves the address, the key and the model id at once."""
+    """One tiny completion: proves the address, the key and the model id at once.
+
+    A body with the panel's values makes it a dry run: the key is tried but not
+    stored, so testing a key cannot wipe or install anything.
+    """
+    payload = request.get_json(silent=True)
     try:
-        result = own_api.OwnAPIClient().test_connection()
+        cfg, dry = _own_request_config(payload)
+        result = own_api.OwnAPIClient(cfg).test_connection()
     except own_api.OwnAPIError as exc:
-        LOG.info("own test failed: code=%s status=%s", exc.code, exc.status)
+        LOG.info("own test failed: code=%s status=%s dry=%s", exc.code, exc.status,
+                 isinstance(payload, dict) and bool(payload))
         return jsonify({"ok": False, "error": exc.message, "code": exc.code}), 400
-    LOG.info("own test ok: model=%s in %sms", result.get("model"), result.get("ms"))
+    if dry:
+        result["dry"] = True
+    else:
+        try:
+            own_api.save({"last_test": result})
+        except own_api.OwnAPIError:
+            pass
+    LOG.info("own test ok: model=%s in %sms dry=%s", result.get("model"), result.get("ms"), dry)
     return jsonify(result)
 
 

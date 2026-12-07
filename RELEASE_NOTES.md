@@ -1,3 +1,14 @@
+## Arena Desktop v6.14.1
+
+### Fixed in 6.14.1 (Config could not test a key it was looking at)
+
+- **Test connection and Load model list tried the STORED settings instead of the form.** A person pasted a key into the panel, pressed a button, and got "No API key is stored for this mode. Open Config and paste one" - while sitting inside Config. Both buttons now send what is in the panel right now (provider, address, key, model) as a dry run: validated exactly like a save, executed against the provider, and stored not at all. A test proves a key; it does not install it. Save remains the only thing that writes.
+- **Testing with an empty key field can no longer wipe a stored key.** The form used to send `api_key: ""` on every save, and an empty string means "forget the key", so pressing Test on a chat that had a key quietly removed it and then failed. The field is now omitted when empty (the server reads an absent key as "keep the stored one"); Forget key is the only way to remove a key, and the hint under the field says so.
+- **The error now points at the field, not at the panel the person is already in.** `no_key` reads "The API key field above is empty and no key is stored for this provider yet - paste the key into the field, the buttons try the form as it is", and `no_model` points at the model box. The server keeps its original sentence for the same error raised mid-chat, where "open Config" is the right advice.
+- **A dry run does not rewrite history.** `last_test` and the remembered model list are only updated when the test or the list refresh used the stored config, so the Config panel's "works / 12 ms" line and the offline model picker always describe what is actually saved.
+
+3 new tests (a dry run installs nothing and caches nothing; a stored-config test still records itself; validation of a partial patch against a completely empty store) and the existing own-mode tests updated where the recording moved to the route. The test double for the client now has to carry the real signature: a fake that accepted an argument the real client had dropped was what let this bug ship green.
+
 ## Arena Desktop v6.14.0
 
 ### New in 6.14.0 (fewer requests for the same work: the tool loop now has a budget)

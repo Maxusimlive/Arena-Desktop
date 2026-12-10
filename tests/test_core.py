@@ -6152,3 +6152,29 @@ def test_google_refresh_cookie_writes_the_fresh_jar_back(tmp_path, monkeypatch):
         assert appmod._google_refresh_cookie(NoRead()) == "NEW=2; NID=3"
     finally:
         appmod._GOOGLE_FRESH_COOKIE.clear()
+
+
+def test_google_track_has_no_supervisor_and_no_context_wrapper():
+    """v6.2.6: verbatim questions, Direct-style loop, supervisor machinery gone."""
+    from pathlib import Path as _Path
+    from arena.web import app as appmod
+    assert not hasattr(appmod, "_google_compose_query")
+    assert not hasattr(appmod, "_supervisor_run")
+    assert not hasattr(appmod, "_supervisor_brief")
+    assert "supervisor" not in appmod._google_prefs()
+    src = _Path(appmod.__file__).read_text(encoding="utf-8")
+    block = src[src.index("def _google_track_stream"):]
+    assert "effective = message" in block
+    assert "_agent_run(" in block and "Google AI mode plan to carry out" in block
+    assert "Continuing a conversation" not in src
+
+
+def test_google_integration_panel_is_direct_style_without_gateway():
+    """v6.2.6: the google popover is Direct's minus the gateway block."""
+    from pathlib import Path as _Path
+    js = (_Path(__file__).resolve().parents[1]
+          / "arena/web/static/app.js").read_text(encoding="utf-8")
+    assert "googlePrefs.supervisor" not in js
+    assert "saveGooglePrefs({ supervisor: next })" not in js
+    assert "const needsGateway = !supervisorTrack && activeMode === 'agent';" in js
+    assert "Google AI Mode · Direct-style Loop" in js

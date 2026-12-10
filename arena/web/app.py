@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.2.5"
+APP_VERSION = "6.2.6"
 
 # How many Arena message ids a chat remembers for the stream replay guard.
 # It used to be 40, which a single backlog cycle (899 records in the field)
@@ -9826,201 +9826,6 @@ def _google_http_account(cookie: str = "") -> dict:
     return info
 
 
-# --- Supervisor mode -------------------------------------------------------
-# Google AI mode has no tool protocol, and Google refuses prompts that try to
-# install one. So the protocol lives on the *executor* side:
-# an Arena Agent chat receives Google's answer as a brief and reports back with
-# "ASK:" lines when it needs material only the planner can supply.
-_ASK_RE = re.compile(r"^[ \t]*ASK(?:-PLANNER)?[ \t]*:[ \t]*(.+?)[ \t]*$", re.M | re.I)
-
-
-def _supervisor_questions(text: str) -> list:
-    """The questions an executor asked its planner, in order."""
-    return [m.group(1).strip() for m in _ASK_RE.finditer(text or "") if m.group(1).strip()]
-
-
-def _supervisor_strip_asks(text: str) -> str:
-    cleaned = _ASK_RE.sub("", text or "")
-    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
-
-
-def _supervisor_brief(user_message: str, brief: str, workspace: str, step: int,
-                      steps: int, ru: bool = True) -> str:
-    """The executor's standing orders: do exactly this, invent nothing."""
-    if ru:
-        head = (
-            "[Arena Desktop · режим руководителя]\n"
-            "Ты — исполнитель. Руководитель (Google AI mode) уже составил план, "
-            "твоя работа — выполнить его на этом компьютере и вернуть результат. "
-            "Не придумывай новых задач и не меняй план по своему желанию.\n\n"
-            f"Запрос человека: {user_message}\n\n"
-            f"Указание руководителя:\n{brief[:6000]}\n\n"
-        )
-        rules = (
-            f"Рабочая папка: {workspace or 'не выбрана'}.\n"
-            "Правила:\n"
-            "1. Делай ровно то, что просит руководитель, и ничего сверх этого.\n"
-            "2. Если для работы не хватает материала, который может дать только "
-            "руководитель (текст, данные, решение), не выдумывай его: последней "
-            "строкой ответа напиши «ASK: <вопрос>» и останови работу.\n"
-            "3. Если всё сделано, верни короткий отчёт: что сделано, где лежит "
-            "результат, что осталось спорным. Без «ASK» в этом случае.\n"
-        )
-    else:
-        head = (
-            "[Arena Desktop · supervisor mode]\n"
-            "You are the executor. The planner (Google AI mode) has already written "
-            "the plan; your job is to carry it out on this computer and report back. "
-            "Do not invent extra work and do not change the plan on your own.\n\n"
-            f"The person's request: {user_message}\n\n"
-            f"The planner's instruction:\n{brief[:6000]}\n\n"
-        )
-        rules = (
-            f"Working folder: {workspace or 'not chosen'}.\n"
-            "Rules:\n"
-            "1. Do exactly what the planner asks, nothing beyond it.\n"
-            "2. If you lack material only the planner can supply (text, data, a "
-            "decision), do not make it up: end your reply with a line "
-            "«ASK: <question>» and stop.\n"
-            "3. When the work is done, return a short report: what was done, where "
-            "the result is, what is still uncertain. No «ASK» in that case.\n"
-        )
-    if step > 0:
-        head += (f"(Итерация {step + 1} из {steps}.)\n" if ru else
-                 f"(Iteration {step + 1} of {steps}.)\n")
-    return head + rules
-
-
-def _supervisor_followup(questions: list, answers: str, ru: bool = True) -> str:
-    q = "; ".join(questions)[:600]
-    if ru:
-        return ("[Руководитель] Ответ на твой вопрос: " + q + "\n\n" + answers[:4000] +
-                "\n\nПродолжай работу. Если снова чего-то не хватает — снова напиши "
-                "«ASK: <вопрос>» последней строкой.")
-    return ("[Planner] Answer to your question: " + q + "\n\n" + answers[:4000] +
-            "\n\nContinue the work. If something is still missing, end with "
-            "«ASK: <question>» again.")
-
-
-def _supervisor_conv(chat_id: str, title: str) -> dict:
-    """The agent conversation an executor chat runs in (same shape as Agent mode)."""
-    return {
-        "eval_id": None, "new": True, "mode": contracts.api_mode("agent"),
-        "modality": contracts.api_modality("text"), "model_a": None, "model_b": None,
-        "chat_id": chat_id, "title": title, "auto_model": True,
-        "reasoning": {"a": "", "b": ""}, "lane_errors": {"a": [], "b": []},
-        "attachments": None, "guide_sent": False, "mcp_guide_hash": None,
-        "memory_hash": None, "delegate_sent": False, "previews": set(),
-        "mirror_ok": True, "tools": [], "permission_mode": _perm_mode(),
-    }
-
-
-def _supervisor_run(client, google_chat_id: str, title: str, user_message: str,
-                    brief: str, steps: int, planner, ru: bool = True):
-    """Drive one Arena Agent chat as the executor; returns (report, chat_id)."""
-    steps = max(1, min(int(steps or 4), 12))
-    executor_id = str(uuid.uuid4())
-    exec_title = ("Supervisor · " + (title or "Google AI mode task"))[:80]
-    _save_chat(executor_id, title=exec_title, messages=[], mode="agent",
-               modality="text", source="arena", supervisor_of=google_chat_id)
-    conv = _supervisor_conv(executor_id, exec_title)
-    workspace = str(_chosen_ws() or "")
-    yield _sse({"type": "supervisor", "state": "started", "chat_id": executor_id,
-                "title": exec_title, "steps": steps})
-    instruction = _supervisor_brief(user_message, brief, workspace, 0, steps, ru)
-    history = []
-    report = ""
-    raw = ""
-    for step in range(steps):
-        out = yield from _agent_run(client, instruction, conv)
-        raw = (out or {}).get("a") or ""
-        questions = _supervisor_questions(raw)
-        clean = _supervisor_strip_asks(raw)
-        history.append({"role": "assistant", "text": clean})
-        if questions and step + 1 < steps and planner is not None:
-            yield _sse({"type": "supervisor", "state": "asking",
-                        "question": "; ".join(questions)[:400], "step": step + 1})
-            answer_text = ""
-            try:
-                answer_text = (planner.ask("; ".join(questions)) or {}).get("text") or ""
-            except Exception as exc:  # the planner being down must not lose the work
-                LOG.info("supervisor: planner did not answer: %s", exc)
-            if not answer_text:
-                yield _sse({"type": "notice", "level": "warn",
-                            "text": "Google AI mode did not answer the executor's question; "
-                                    "finishing with what is already done."})
-                report = clean
-                break
-            yield _sse({"type": "supervisor", "state": "answer",
-                        "text": answer_text[:1500]})
-            instruction = _supervisor_followup(questions, answer_text, ru)
-            history.append({"role": "assistant", "text": "ASK: " + "; ".join(questions)})
-            history.append({"role": "user", "text": answer_text})
-            conv["guide_sent"] = True  # the executor already knows the tool protocol
-            try:
-                _save_chat(executor_id, title=exec_title, messages=history, mode="agent",
-                           modality="text", source="arena", supervisor_of=google_chat_id)
-            except Exception:
-                LOG.exception("supervisor: saving the executor chat failed")
-            continue
-        report = clean or raw
-        break
-    if not report:
-        report = _supervisor_strip_asks(raw)
-    history.append({"role": "assistant", "text": report})
-    try:
-        _save_chat(executor_id, title=exec_title, messages=history, mode="agent",
-                   modality="text", source="arena", supervisor_of=google_chat_id)
-    except Exception:
-        LOG.exception("supervisor: saving the executor chat failed")
-    yield _sse({"type": "supervisor", "state": "done", "chat_id": executor_id,
-                "title": exec_title, "report": report[:4000]})
-    return report, executor_id
-
-
-_GOOGLE_CONTEXT_CHARS = 1400  # how much of the previous answer rides along
-
-
-def _google_plain(text: str) -> str:
-    """Markdown → one line, so a follow-up can quote the previous answer."""
-    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text or "")
-    text = re.sub(r"[*_`#>]+", "", text)
-    return " ".join(text.split())
-
-
-def _google_compose_query(message: str, history: list, hl: str = "ru") -> str:
-    """Carry the thread Google will not remember itself.
-
-    AI mode keeps conversations on Google's side, but continuing one needs
-    one-shot tokens that cannot be replayed. So a follow-up is
-    sent as a single query that quotes the previous exchange — otherwise
-    "а подробнее?" has nothing to attach to.
-    """
-    pairs = [m for m in (history or [])
-             if isinstance(m, dict) and m.get("role") in ("user", "assistant")
-             and str(m.get("text") or "").strip()]
-    if not pairs:
-        return message
-    ru = str(hl or "").lower().startswith("ru")
-    head = "Продолжение диалога в режиме ИИ." if ru else "Continuing a conversation."
-    ask = "Новый вопрос" if ru else "New question"
-    q_label = "Вопрос" if ru else "Question"
-    a_label = "Ответ" if ru else "Answer"
-    parts = []
-    budget = _GOOGLE_CONTEXT_CHARS
-    for item in pairs[-2:]:
-        text = _google_plain(item.get("text"))
-        if len(text) > budget:
-            text = text[:budget].rsplit(" ", 1)[0] + "…"
-        parts.append(f"{q_label if item.get('role') == 'user' else a_label}: {text}")
-        budget -= len(text)
-        if budget < 200:
-            break
-    if not parts:
-        return message
-    return head + "\n" + "\n".join(parts) + f"\n\n{ask}: " + message
-
-
 def _google_forget_account_cache():
     _GOOGLE_HTTP_ACCOUNT.update({"key": None, "at": 0.0, "info": None})
 
@@ -10029,11 +9834,10 @@ def _google_prefs() -> dict:
     """Settings that belong to Google AI mode alone."""
     cfg = load_config()
     prefs = cfg.get("google_prefs")
-    base = {"hl": "en", "show_window": False, "keep_citations": True,
-            "supervisor": False, "supervisor_steps": 6}
+    base = {"hl": "en", "show_window": False, "keep_citations": True}
     if isinstance(prefs, dict):
         base.update({k: prefs[k] for k in base if k in prefs})
-        for key in ("hl", "show_window", "keep_citations", "supervisor", "supervisor_steps"):
+        for key in ("hl", "show_window", "keep_citations"):
             if key in prefs:
                 base[key] = prefs[key]
     return base
@@ -10041,17 +9845,9 @@ def _google_prefs() -> dict:
 
 def _google_save_prefs(patch: dict) -> dict:
     prefs = _google_prefs()
-    for key in ("hl", "show_window", "keep_citations", "supervisor", "supervisor_steps"):
+    for key in ("hl", "show_window", "keep_citations"):
         if key in patch:
-            if key == "supervisor_steps":
-                try:
-                    prefs[key] = max(1, min(int(patch[key]), 12))
-                except (TypeError, ValueError):
-                    continue
-            elif key == "supervisor":
-                prefs[key] = bool(patch[key])
-            else:
-                prefs[key] = patch[key]
+            prefs[key] = patch[key]
     cfg = load_config()
     cfg["google_prefs"] = prefs
     save_config(cfg)
@@ -10630,7 +10426,7 @@ def _google_save_canvas(chat_id: str, canvas: dict) -> Optional[dict]:
             "chars": canvas.get("chars") or 0}
 
 
-def _google_track_stream(chat_id, message, attachments=None):
+def _google_track_stream(chat_id, message, attachments=None, tools: bool = False):
     """One Google AI mode turn: drive the window, save what Google rendered."""
     existing = _load_chat(chat_id) or {}
     messages = list(existing.get("messages") or [])
@@ -10706,7 +10502,11 @@ def _google_track_stream(chat_id, message, attachments=None):
                 "No Google session is saved yet. Add one with 'Use cookies' or by "
                 "signing in to the Google window.")
         else:
-            effective = _google_compose_query(message, messages[:-1], hl)
+            # v6.2.6: the question rides verbatim. The thread itself carries
+            # the context now (mstk resume pairs / the window composer), so
+            # a "Continuing a conversation…" wrapper only polluted the
+            # Google thread with text Google never needed.
+            effective = message
             if pictures:
                 # Upload first: /async/folif needs the vsrid and the session id
                 # that the upload returns, so the picture has to be in Google's
@@ -10961,13 +10761,57 @@ def _google_track_stream(chat_id, message, attachments=None):
                                     f"({canvas.get('chars')} chars of HTML). Choose a workspace "
                                     "folder and the next one will be saved there as a .html file."})
 
-        # Supervisor mode: the answer above is the plan, and an Arena Agent chat
-        # carries it out. Google stays the planner; the executor only follows
+        # Agent integration (v6.2.6): the same local tools loop the Arena
+        # Direct track runs (_agent_run), inline in this very chat - no second
+        # executor chat, no ASK: protocol, no gateway. Google's answer rides
+        # along as the plan; the loop's own text and tool steps stream here.
+        exec_text = ""
+        exec_tools: list = []
+        if answer and tools:
+            try:
+                loop_client = get_client()
+            except Exception:
+                loop_client = None
+                LOG.info("google agent loop: no Arena client", exc_info=True)
+            if loop_client is None:
+                yield _sse({"type": "notice", "model": "a",
+                            "text": "Agent integration is on, but there is no Arena session to "
+                                    "run the tools loop. Sign in to Arena and send again to "
+                                    "carry Google's plan out with local tools."})
+            else:
+                conv = {"eval_id": None, "new": True,
+                        "mode": contracts.api_mode("direct"),
+                        "modality": contracts.api_modality("text"),
+                        "model_a": None, "model_b": None,
+                        "chat_id": chat_id, "title": title, "auto_model": True,
+                        "reasoning": {"a": "", "b": ""}, "lane_errors": {"a": [], "b": []},
+                        "attachments": None, "guide_sent": False, "mcp_guide_hash": None,
+                        "memory_hash": None, "delegate_sent": False, "previews": set(),
+                        "mirror_ok": True, "tools": [], "permission_mode": _perm_mode()}
+                yield _sse({"type": "notice", "model": "a",
+                            "text": "Agent integration: the Direct-style tools loop carries "
+                                    "Google's plan out in this chat…"})
+                try:
+                    out = yield from _agent_run(
+                        loop_client,
+                        message + "\n\n[Google AI mode plan to carry out]\n" + answer,
+                        conv)
+                    exec_text = agent.strip_tool_calls((out or {}).get("a") or "")
+                    exec_tools = list(conv.get("tools") or [])
+                except Exception as exc:
+                    LOG.exception("google agent loop crashed")
+                    yield _sse({"type": "notice", "model": "a",
+                                "text": f"The tools loop could not run: {type(exc).__name__}: {exc}"})
         if answer:
             assistant = {"role": "assistant", "text": answer}
             if sources:
                 assistant["sources"] = sources
             messages.append(assistant)
+            if exec_text:
+                entry = {"role": "assistant", "text": exec_text}
+                if exec_tools:
+                    entry["tools"] = exec_tools
+                messages.append(entry)
             try:
                 _save_chat(chat_id, title=title, messages=messages, mode="direct",
                            modality="text", source="google")
@@ -11942,7 +11786,8 @@ def _api_chat_impl():
         google_files, google_file_error = _request_attachments(data, native_agent_files=False)
         if google_file_error:
             return jsonify({"error": google_file_error, "code": "unsupported_attachment"}), 400
-        return _google_track_stream(google_id, message, attachments=google_files)
+        return _google_track_stream(google_id, message, attachments=google_files,
+                                    tools=bool(data.get("tools")))
     if data.get("track") == "own":
         # Own-model mode needs no Arena session at all: the key is the credential.
         own_id = data.get("chat_id") or str(uuid.uuid4())

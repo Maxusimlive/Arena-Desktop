@@ -2414,3 +2414,28 @@ image-131: тост throttled над окном с готовым ответом
 (v6.2.4) → человек только если всё отказало.
 Тесты: cache-share, lifecycle bind/continue/fork, refresh+writeback+TTL.
 Тесты: 630 passed / 30 skipped.
+
+---
+
+## Дополнение 25 (v6.2.6): google-трек без обёрток, без supervisor, без gateway
+
+**Жалоба (скрин 26-12-10 17:13):** в тред Google уезжал текст
+«Continuing a conversation. Question: … Answer: … New question: …» — наследие
+`_google_compose_query`, нужное только пока тред не продолжался сам. Теперь
+вопрос едет **дословно** (`effective = message`): контекст несёт сам тред
+(mstk/resume v6.2.3, композер окна v6.2.4).
+
+**Агентный цикл как в директе:** supervisor-машина удалена целиком
+(`_supervisor_*`, `_ASK_RE`, prefs `supervisor`/`supervisor_steps`, панель
+настроек). Вместо неё: при включённой Agent integration google-ход после
+ответа Google прогоняет **тот же `_agent_run`**, что и Direct (LocalTools +
+permission mode + коннекторы), прямо в этом чате: инструкция = вопрос + план
+Google; события loop'а стримятся в тот же SSE; текст исполнения сохраняется
+вторым assistant-сообщением со steps. Нет Arena-сессии — честный notice.
+
+**Gateway из google-интеграции удалён:** popover трека google = popover Direct
+(`needsGateway = !supervisorTrack && activeMode === 'agent'`), мастер-тумблер
+пишет общий `directTools` (localStorage), карточка Gateway не рендерится;
+панель настроек Google показывает тот же тумблер Workspace Sync и пояснение,
+что gateway не стартует. body.tools для google уже = directTools.
+Тесты: 632 passed / 30 skipped.

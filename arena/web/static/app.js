@@ -10495,8 +10495,11 @@ You can start with a more structured option: one script, short captions, and a c
   function openAgentIntegrationPopover(trigger = els.agentIntegrationButton) {
     if (!trigger) return;
     const supervisorTrack = state.track === 'google';
-    const activeMode = supervisorTrack ? 'google-supervisor' : (state.mode || 'agent');
-    const needsGateway = supervisorTrack || activeMode === 'agent';
+    // v6.2.6: the Google track runs the same Direct-style local tools loop, so
+    // its integration panel is the Direct one: no supervisor chat, and no
+    // Agent Gateway either - the loop lives in this very chat, tunnel-free.
+    const activeMode = supervisorTrack ? 'direct' : (state.mode || 'agent');
+    const needsGateway = !supervisorTrack && activeMode === 'agent';
 
     const content = el('div', { class: 'agent-hub-root' });
     const host = el('div', { class: 'agent-hub-host' });
@@ -10517,10 +10520,10 @@ You can start with a more structured option: one script, short captions, and a c
     const modeHeaderMeta = () => {
       if (supervisorTrack) {
         return {
-          badge: 'Google Planner → Arena Executor',
+          badge: 'Google AI Mode · Direct-style Loop',
           tone: 'is-google',
-          heroTitle: 'Supervisor Execution',
-          onDesc: 'Google AI Mode writes the architecture plan; Arena Agent executes it in your workspace.',
+          heroTitle: 'Direct Local Agent',
+          onDesc: 'Google answers first; then the same local tools loop as Direct carries the plan out inside this chat - files, bash, Desktop/MCP connectors, no tunnel.',
           offDesc: 'Text-only mode — Google AI Mode answers without running local tools.'
         };
       }
@@ -10565,9 +10568,7 @@ You can start with a more structured option: one script, short captions, and a c
       const isOn = session.state === 'on';
       const cfg = state.appSettings || {};
       const googlePrefs = (state.google && state.google.prefs) || {};
-      let integrationOn = supervisorTrack
-        ? Boolean(googlePrefs.supervisor)
-        : Boolean(state.directTools);
+      let integrationOn = Boolean(state.directTools);
 
       const meta = modeHeaderMeta();
       const dimmableNodes = [];
@@ -10602,14 +10603,9 @@ You can start with a more structured option: one script, short captions, and a c
           ctrl.disabled = !next;
         });
 
-        if (supervisorTrack) {
-          state.google = { ...(state.google || {}), prefs: { ...googlePrefs, supervisor: next } };
-          try { await API.saveGooglePrefs({ supervisor: next }); } catch (err) { toast(errorMessage(err), 'error', 'Agent integration'); }
-        } else {
-          state.directTools = next;
-          try { window.localStorage.setItem('ap-direct-tools', state.directTools ? '1' : '0'); } catch {}
-          syncWorkspaceSyncToggle();
-        }
+        state.directTools = next;
+        try { window.localStorage.setItem('ap-direct-tools', state.directTools ? '1' : '0'); } catch {}
+        syncWorkspaceSyncToggle();
       });
       heroCard.append(
         el('div', { class: 'agent-hub-hero-copy' },
@@ -13179,40 +13175,31 @@ You can start with a more structured option: one script, short captions, and a c
 
     function renderGoogleSuperviserPanel() {
       const wrap = el('div', { class: 'google-settings' });
-      const prefs = state.google?.prefs || {};
-      const on = Boolean(prefs.supervisor);
-      const savePref = async (patch) => {
-        try {
-          const res = await API.saveGooglePrefs(patch);
-          state.google = { ...state.google, prefs: res?.prefs || state.google.prefs };
-        } catch (error) { toast(errorMessage(error), 'error', 'Superviser'); }
-      };
+      // v6.2.6: the Google track keeps no integration setting of its own - the
+      // switch is the composer's Workspace Sync value, exactly as in Direct.
+      const on = Boolean(state.directTools);
       wrap.appendChild(el('h3', { class: 'settings-h', text: 'Agent integration' }));
       wrap.appendChild(el('p', { class: 'setting-desc', text:
-        'Google AI mode writes the plan. An Arena Agent chat carries it out in your folder, '
-        + 'without improvising, and asks back with ASK: when only the planner can supply '
-        + 'material. The finished report is appended to the Google answer.' }));
+        'Google answers first. With integration on, the same local tools loop as Direct '
+        + 'then carries Google\'s plan out inside this very chat - files, bash and '
+        + 'Desktop/MCP connectors, without a tunnel and without a second chat.' }));
 
       const input = el('input', { type: 'checkbox', class: 'switch-input', checked: on });
-      input.addEventListener('change', async () => {
-        await savePref({ supervisor: input.checked });
+      input.addEventListener('change', () => {
+        state.directTools = input.checked;
+        try { window.localStorage.setItem('ap-direct-tools', state.directTools ? '1' : '0'); } catch {}
+        syncWorkspaceSyncToggle();
         refreshPanel();
       });
       wrap.appendChild(el('label', { class: 'agent-integration-row' },
         el('span', { class: 'agent-integration-text' },
           el('span', { class: 'agent-integration-label', text: on ? 'On' : 'Off' }),
           el('span', { class: 'agent-integration-desc', text: on
-            ? 'Google plans, an Arena Agent chat executes in your folder'
+            ? 'Google answers, then the Direct-style tools loop executes in this chat'
             : 'Google answers with text only; nothing runs on this computer' })),
         el('span', { class: 'switch' }, input, el('span', { class: 'switch-track', 'aria-hidden': 'true' }))));
-
-      wrap.appendChild(el('div', { class: 'settings-row' },
-        el('span', { class: 'settings-row-label', text: 'Steps the executor may take' }),
-        el('select', { class: 'settings-input', onchange: (e) => { void savePref({ supervisor_steps: Number(e.target.value) }); } },
-          ...[2, 4, 6, 8, 12].map((n) => el('option', { value: String(n),
-            text: `${n} steps`, selected: Number(prefs.supervisor_steps || 6) === n })))));
       wrap.appendChild(el('p', { class: 'setting-desc', text:
-        'The executor is the Arena Agent, so it needs an arena.ai account signed in. Without one '
+        'The loop is the Arena Agent, so it needs an arena.ai account signed in. Without one '
         + 'Google still answers — the plan is simply not executed.' }));
       if (!state.authenticated) {
         wrap.appendChild(el('div', { class: 'settings-row' },
@@ -13427,16 +13414,14 @@ You can start with a more structured option: one script, short captions, and a c
         prefs.show_window, 'show_window'));
 
       // ================================================================
-      // Agent integration — Google plans, an Arena chat executes.
+      // Agent integration — the composer switch, mirrored (v6.2.6). The
+      // Google track never starts the Agent Gateway: its loop is local.
       // ================================================================
       wrap.appendChild(el('h3', { class: 'settings-h', text: 'Agent integration' }));
-      wrap.appendChild(toggleRow('Google plans, Arena Agent executes',
-        'Google writes the plan; an Arena Agent chat carries it out in your folder and asks back '
-        + 'when only the planner can supply material',
-        prefs.supervisor, 'supervisor'));
       wrap.appendChild(el('p', { class: 'setting-desc', text:
-        'This is the same switch as the one in the composer. It is kept here so the whole Google '
-        + 'mode can be set up in one place; both read and write the same value.' }));
+        'The integration switch is the composer\'s Workspace Sync value - the same one the '
+        + 'Arena Direct track uses. The Google track runs its tools loop locally and never '
+        + 'starts the Agent Gateway.' }));
       return wrap;
     }
 

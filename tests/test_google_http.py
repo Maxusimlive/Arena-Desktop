@@ -355,3 +355,10 @@ def test_ask_resume_puts_thread_binding_on_submit():
     assert submit["params"]["cs"] == "1"
     assert submit["params"]["csuir"] == "1"
     assert submit["params"]["category"] == "search-202"
+
+
+def test_engine_ask_can_read_a_page_already_in_place():
+    """v6.2.4: the window fallback can read a URL that asks by itself."""
+    import inspect
+    from arena import google_ai
+    assert "loaded" in inspect.signature(google_ai.GoogleEngine.ask).parameters

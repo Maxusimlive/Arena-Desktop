@@ -2110,8 +2110,14 @@ class GoogleEngine:
             out = out.replace("\n\n\n", "\n\n")
         return out
 
-    def ask(self, prompt: str, *, first: bool = False, hl: str = "en"):
-        """Generator of SSE-ready dicts for one Google AI mode turn."""
+    def ask(self, prompt: str, *, first: bool = False, hl: str = "en",
+              loaded: bool = False):
+        """Generator of SSE-ready dicts for one Google AI mode turn.
+
+        ``loaded`` means the page is already in place and already asking (a
+        URL that carries the question or a picture): neither type into the
+        composer nor navigate, just read the answer as it renders.
+        """
         if not self.window:
             yield {"type": "error", "code": "google_window",
                    "message": "Google AI mode works in the desktop app: the Google window "
@@ -2123,10 +2129,11 @@ class GoogleEngine:
             return
         self.last_error = None
         submitted = False
-        if not first and self.host.endswith("google.com"):
-            submitted = self._submit_in_page(prompt)
-        if not submitted:
-            self.load(self.search_url(prompt, hl))
+        if not loaded:
+            if not first and self.host.endswith("google.com"):
+                submitted = self._submit_in_page(prompt)
+            if not submitted:
+                self.load(self.search_url(prompt, hl))
             time.sleep(0.8)
             # A brand-new page needs its own load event. This wait is bounded
             # and happens *before* the answer clock starts: a slow navigation

@@ -2362,3 +2362,28 @@ elrc в submit'е — stream-токен опросов; submit без него �
 - HTTPS остаётся единственным маршрутом google-трека; окна — только авторизация.
 Тесты: `test_threads_exposes_resume_pairs`,
 `test_ask_resume_puts_thread_binding_on_submit`. Тесты: 622 passed / 30 skipped.
+
+---
+
+## Дополнение 23 (v6.2.4): JS-Interstitial против чистого HTTPS и видимое окно как fallback
+
+**desktop-29.log, 10.12.26:** 15:52 HTTPS ещё отвечал (folwr, 12 параметров —
+сборка БЕЗ resume v6.2.3, поэтому тред не продолжался); 16:45 тот же HTTPS
+словил `throttled` = JS-Interstitial («enablejs redirect»): Google пропускает
+только сессию, исполняющую их JS. Окно, открытое на той же странице, прошло
+чек САМО (JS в WebView работает) и ответило «привет» за секунды — скриншот
+image-131: тост throttled над окном с готовым ответом.
+
+**v6.2.4:** маршрут «throttled + есть окно» больше не отдаёт тур человеку:
+- notice «JS-чек заблокировал HTTPS-сессию — этот ход ответит видимое окно Google»;
+- `engine.show()` (окно ВИДИМОЕ, не скрытое), затем `_google_window_turn`:
+  follow-up печатается в композер загруженной страницы треда (`resume["url"]`),
+  первый вопрос/картинка — страница спрашивает сама, окно только читает
+  (`engine.ask(loaded=True)`);
+- после ответа окна чат привязывается к треду окна: mtid из адресной строки +
+  resume-пары из ListThreads (`_google_bind_after_window`) — следующий ход
+  снова идёт чистым HTTPS с токеном;
+- если и окно не смогло — честная ошибка: «подождите минуту или снимите чек в окне».
+Текст «Answers only come over HTTPS» удалён как ложный.
+Тесты: `_FakeWinEngine` + 4 теста (submit/read/never-raises/bind) + signature
+`loaded`. Тесты: 627 passed / 30 skipped.

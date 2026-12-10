@@ -19,7 +19,7 @@ import time
 import webbrowser
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import requests
 
@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.2.3"
+APP_VERSION = "6.2.4"
 
 # How many Arena message ids a chat remembers for the stream replay guard.
 # It used to be 40, which a single backlog cycle (899 records in the field)
@@ -10414,6 +10414,80 @@ def _google_download_image(item, limit: int = None):
 
 # v6.2.1: one Google AI-mode thread per our chat. The HTTPS transport used to
 # start a fresh thread on every question (the Google window filled with one
+def _google_window_turn(engine, query: str, hl: str, load_url: str = None,
+                        submit: bool = False):
+    """One Google turn inside the VISIBLE window; returns ``(answer, error)``.
+
+    Used only when plain HTTPS met Google's JavaScript interstitial: the
+    window runs their JS and passes the check on its own, while a cookie-only
+    HTTPS session stays stuck on the redirect page (desktop-29.log 16:45:
+    HTTPS "throttled", the window answered the same question seconds later).
+    ``submit`` types the question into the composer of the page just loaded
+    (a bound thread); without it the page is already asking by itself.
+    Never raises: a fallback channel must not be able to crash the turn.
+    """
+    try:
+        if load_url:
+            engine.load(load_url)
+            engine.wait_ready(20.0)
+        if submit:
+            events = engine.ask(query, first=False, hl=hl)
+        elif load_url:
+            events = engine.ask(query, loaded=True, hl=hl)
+        else:
+            events = engine.ask(query, first=True, hl=hl)
+        answer = ""
+        for ev in events:
+            et = ev.get("type")
+            if et == "text":
+                answer = ev.get("text") or ""
+            elif et == "error":
+                return "", ev.get("message") or "The Google window could not answer."
+        return answer, None
+    except Exception as exc:
+        LOG.exception("google window turn crashed")
+        return "", f"{type(exc).__name__}: {exc}"
+
+
+def _google_bind_after_window(chat_id: str, engine, client) -> Optional[str]:
+    """Bind the chat to the thread the visible window just wrote into.
+
+    The window's own address bar carries the thread mtid once it answers;
+    ListThreads then fills in the resume pairs (mstk/csuir/url) so the next
+    follow-up can go over plain HTTPS with its token (v6.2.4).
+    """
+    mtid = None
+    try:
+        mtid = (parse_qs(urlparse(str(engine.page_url() or "")).query)
+                .get("mtid") or [None])[0]
+    except Exception:
+        mtid = None
+    top: dict = {}
+    try:
+        items = client.threads(limit=5) or []
+    except Exception:
+        LOG.debug("google threads after window failed", exc_info=True)
+        items = []
+    if items:
+        pick = next((it for it in items if it.get("mtid") == mtid), None) if mtid else items[0]
+        pick = pick or items[0]
+        mtid = mtid or str(pick.get("mtid") or "") or None
+        top = pick if str(pick.get("mtid") or "") == mtid else {}
+    if not mtid:
+        return None
+    _GOOGLE_CHAT_MTID[chat_id] = mtid
+    _GOOGLE_CHAT_RESUME[chat_id] = {
+        "mtid": mtid,
+        "mstk": str(top.get("mstk") or "") or None,
+        "csuir": str(top.get("csuir") or "") or None,
+        "turn": 1,
+        "url": str(top.get("url") or "") or None,
+    }
+    LOG.info("google thread bound after window: chat %s -> mtid %s (mstk=%s)",
+             chat_id[:8], mtid, bool(_GOOGLE_CHAT_RESUME[chat_id]["mstk"]))
+    return mtid
+
+
 # thread per message); the mtid of the thread a chat opened is remembered here
 # and pinned onto every follow-up ask.
 _GOOGLE_CHAT_MTID: dict = {}
@@ -10598,6 +10672,7 @@ def _google_track_stream(chat_id, message, attachments=None):
                                     "mstk": str(top.get("mstk") or "") or None,
                                     "csuir": str(top.get("csuir") or "") or None,
                                     "turn": 1,
+                                    "url": str(top.get("url") or "") or None,
                                 }
                                 LOG.info("google thread bound: chat %s -> mtid %s (mstk=%s)",
                                          chat_id[:8], mtid,
@@ -10619,7 +10694,8 @@ def _google_track_stream(chat_id, message, attachments=None):
                                 resume = {"mtid": top_mtid,
                                           "mstk": str(top.get("mstk") or "") or None,
                                           "csuir": str(top.get("csuir") or "") or None,
-                                          "turn": 1}
+                                          "turn": 1,
+                                          "url": str(top.get("url") or "") or None}
                                 _GOOGLE_CHAT_MTID[chat_id] = top_mtid
                                 _GOOGLE_CHAT_RESUME[chat_id] = resume
                                 if chat_id not in _GOOGLE_CHAT_FORKED:
@@ -10696,18 +10772,43 @@ def _google_track_stream(chat_id, message, attachments=None):
                             "window": True})
                 has_window = False
             elif has_window and code == "throttled":
-                # v6.12.1: no window automation for delivery, ever. The WebView
-                # only opens so a PERSON can clear Google's interstitial; the
-                # answer itself always arrives over plain HTTPS.
-                engine.load(google_http.image_query_url(effective, hl, image_ref)
-                            if image_ref else engine.search_url(effective, hl))
+                # v6.2.4: the interstitial is a JavaScript check. The window
+                # runs that JS and passes it on its own - desktop-29.log 16:45:
+                # HTTPS stuck on "enablejs", the same window answered the same
+                # question seconds later - so the VISIBLE window delivers this
+                # turn while the HTTPS session cools down. HTTPS with the
+                # thread token (v6.2.3) stays the primary route; a person is
+                # only needed if the window gets stuck too.
+                thread_url = (resume or {}).get("url")
+                if image_ref is not None:
+                    load_url = google_http.image_query_url(effective, hl, image_ref)
+                    submit = False
+                elif thread_url:
+                    load_url, submit = thread_url, True
+                else:
+                    load_url, submit = None, False
+                yield _sse({"type": "notice", "model": "a",
+                            "text": "Google's JavaScript check blocked the HTTPS session - "
+                                    "the visible Google window answers this turn instead."})
                 engine.show()
-                yield _sse({"type": "error", "code": code,
-                            "message": (http_error.message if http_error else "")
-                                       + " The Google window is open on that page: clear the "
-                                         "check there and send again. Answers only come over HTTPS.",
-                            "window": True})
-                has_window = False
+                w_answer, w_error = _google_window_turn(engine, effective, hl,
+                                                        load_url=load_url, submit=submit)
+                if w_answer:
+                    answer = w_answer
+                    http_error = None
+                    LOG.info("google window answer: %s chars (HTTPS throttled)", len(answer))
+                    bound = _google_bind_after_window(chat_id, engine, client)
+                    if bound:
+                        mtid = bound
+                else:
+                    yield _sse({"type": "error", "code": code,
+                                "message": (http_error.message if http_error else "")
+                                           + f" The visible Google window tried this turn and "
+                                             f"could not finish either ({w_error}). Wait a "
+                                             "minute and send again, or clear Google's check "
+                                             "in that window.",
+                                "window": True})
+                    has_window = False
             elif has_window and code == "human_check":
                 # Only a person can clear this: put the page in front of them
                 # instead of waiting for an answer that will not come.

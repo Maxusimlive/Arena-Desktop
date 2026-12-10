@@ -5970,3 +5970,94 @@ def test_notify_falls_back_when_live_append_fails(web, monkeypatch):
     res = c.post(f"/api/chats/{chat}/notify", json={"text": "plan b"}).get_json()
     assert res.get("delivered") != "live" and res["count"] == 1
     appmod._native_live_unregister(chat)
+
+
+class _FakeWinEngine:
+    """Stand-in for the GoogleEngine when the window delivers a turn."""
+
+    def __init__(self, answer="window answer",
+                 url="https://www.google.com/search?q=t&udm=50&mtid=MT9"):
+        self.window = object()
+        self.loaded_urls = []
+        self.ask_calls = []
+        self.shown = 0
+        self._answer = answer
+        self._url = url
+
+    def load(self, url):
+        self.loaded_urls.append(url)
+
+    def wait_ready(self, timeout=30.0):
+        return True
+
+    def show(self):
+        self.shown += 1
+
+    def page_url(self):
+        return self._url
+
+    def ask(self, prompt, *, first=False, hl="en", loaded=False):
+        self.ask_calls.append({"prompt": prompt, "first": first, "loaded": loaded})
+
+        def gen():
+            yield {"type": "stage", "text": "Google AI mode is writing…"}
+            yield {"type": "text", "text": self._answer}
+            yield {"type": "done", "text": self._answer, "elapsed": 0.1}
+        return gen()
+
+
+def test_google_window_turn_submits_into_bound_thread():
+    """v6.2.4: a throttled follow-up is typed into the loaded thread page."""
+    from arena.web import app as appmod
+    eng = _FakeWinEngine()
+    answer, err = appmod._google_window_turn(
+        eng, "follow-up question", "ru",
+        load_url="https://www.google.com/search?q=t&udm=50&mtid=MT9", submit=True)
+    assert (answer, err) == ("window answer", None)
+    assert eng.loaded_urls == ["https://www.google.com/search?q=t&udm=50&mtid=MT9"]
+    assert eng.ask_calls[0]["first"] is False and eng.ask_calls[0]["loaded"] is False
+
+
+def test_google_window_turn_reads_a_page_that_asks_itself():
+    """v6.2.4: a loaded URL that carries the question is only read, never re-asked."""
+    from arena.web import app as appmod
+    eng = _FakeWinEngine()
+    answer, err = appmod._google_window_turn(eng, "q", "ru", load_url="https://x/y", submit=False)
+    assert answer == "window answer" and err is None
+    assert eng.ask_calls[0]["loaded"] is True
+
+
+def test_google_window_turn_never_raises():
+    """v6.2.4: a fallback channel reports, it does not crash the turn."""
+    from arena.web import app as appmod
+
+    class Boom:
+        window = object()
+
+        def load(self, url):
+            raise RuntimeError("no window")
+    answer, err = appmod._google_window_turn(Boom(), "q", "ru", load_url="u", submit=True)
+    assert answer == "" and "RuntimeError" in err
+
+
+def test_google_bind_after_window_stores_resume_pairs():
+    """v6.2.4: the thread the window wrote into becomes the chat's HTTPS binding."""
+    from arena.web import app as appmod
+    eng = _FakeWinEngine()
+
+    class Client:
+        def threads(self, limit=40):
+            return [{"mtid": "MT9", "mstk": "AUtExf9", "csuir": "1", "title": "t",
+                     "url": "https://www.google.com/search?q=t&udm=50&mtid=MT9"}]
+
+    appmod._GOOGLE_CHAT_MTID.pop("chatX", None)
+    appmod._GOOGLE_CHAT_RESUME.pop("chatX", None)
+    try:
+        assert appmod._google_bind_after_window("chatX", eng, Client()) == "MT9"
+        store = appmod._GOOGLE_CHAT_RESUME["chatX"]
+        assert store["mstk"] == "AUtExf9" and store["turn"] == 1
+        assert store["url"].endswith("mtid=MT9")
+        assert appmod._GOOGLE_CHAT_MTID["chatX"] == "MT9"
+    finally:
+        appmod._GOOGLE_CHAT_MTID.pop("chatX", None)
+        appmod._GOOGLE_CHAT_RESUME.pop("chatX", None)

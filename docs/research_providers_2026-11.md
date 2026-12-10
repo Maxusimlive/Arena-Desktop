@@ -2439,3 +2439,27 @@ Google; события loop'а стримятся в тот же SSE; текст
 панель настроек Google показывает тот же тумблер Workspace Sync и пояснение,
 что gateway не стартует. body.tools для google уже = directTools.
 Тесты: 632 passed / 30 skipped.
+
+---
+
+## Дополнение 26 (v6.2.7): агентный цикл в google-чате работает тихо
+
+**Жалоба (скрин 26-12-10):** в карточке ответа Google висели строки
+«Agent integration: the Direct-style tools loop carries Google's plan out…» и
+«Login verification marked by the server as completed.», затем тост
+«arena.ai no longer has this conversation.» Объявлений об интеграции в чате
+быть не должно: в директе цикл виден только своими tool-шагами и текстом.
+
+**Изменения:**
+- notice о старте loop'а удалён полностью; loop стримит в google-чат только
+  свои события (шаги/текст), как в директе;
+- «нет Arena-сессии» — один раз на чат (`_GOOGLE_LOOP_NOTE`), это деградация,
+  а не объявление; crash-loop — одно notice с причиной;
+- корень тоста: первый send loop'а поймал login-verification arena.ai,
+  полуоткрытый eval исчез на сервере (404 eval_gone), а восстановление в
+  `_turn` срабатывает только при conv["new"] is False. Google-loop теперь
+  держит eval_gone первого attempt'а и молча повторяет с новым conv
+  (new=True, eval_id=None, tools=[]);
+- «Login verification marked…» — штатная строка фронта о верификации arena
+  (app.js:8923), в директе она выглядит так же; с ретраем встречается редко.
+Тесты: 632 passed / 30 skipped (страж отсутствия объявлений добавлен).

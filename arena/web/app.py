@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.2.6"
+APP_VERSION = "6.2.7"
 
 # How many Arena message ids a chat remembers for the stream replay guard.
 # It used to be 40, which a single backlog cycle (899 records in the field)
@@ -10405,6 +10405,7 @@ _GOOGLE_CHAT_MTID: dict = {}
 # thread this chat continues (ListThreads resume pairs, HAR 26-12-10).
 _GOOGLE_CHAT_RESUME: dict = {}
 _GOOGLE_CHAT_FORKED: set = set()
+_GOOGLE_LOOP_NOTE: set = set()
 
 
 def _google_save_canvas(chat_id: str, canvas: dict) -> Optional[dict]:
@@ -10768,16 +10769,20 @@ def _google_track_stream(chat_id, message, attachments=None, tools: bool = False
         exec_text = ""
         exec_tools: list = []
         if answer and tools:
+            # Silent, exactly like Direct: no announcements about the loop in
+            # the chat - its tool steps and its text are the only trace.
             try:
                 loop_client = get_client()
             except Exception:
                 loop_client = None
                 LOG.info("google agent loop: no Arena client", exc_info=True)
             if loop_client is None:
-                yield _sse({"type": "notice", "model": "a",
-                            "text": "Agent integration is on, but there is no Arena session to "
-                                    "run the tools loop. Sign in to Arena and send again to "
-                                    "carry Google's plan out with local tools."})
+                if chat_id not in _GOOGLE_LOOP_NOTE:
+                    _GOOGLE_LOOP_NOTE.add(chat_id)
+                    yield _sse({"type": "notice", "model": "a",
+                                "text": "Agent integration is on, but there is no Arena session "
+                                        "to run the tools loop. Sign in to Arena to carry "
+                                        "Google's plans out with local tools."})
             else:
                 conv = {"eval_id": None, "new": True,
                         "mode": contracts.api_mode("direct"),
@@ -10788,14 +10793,44 @@ def _google_track_stream(chat_id, message, attachments=None, tools: bool = False
                         "attachments": None, "guide_sent": False, "mcp_guide_hash": None,
                         "memory_hash": None, "delegate_sent": False, "previews": set(),
                         "mirror_ok": True, "tools": [], "permission_mode": _perm_mode()}
-                yield _sse({"type": "notice", "model": "a",
-                            "text": "Agent integration: the Direct-style tools loop carries "
-                                    "Google's plan out in this chat…"})
+                instruction = (message + "\n\n[Google AI mode plan to carry out]\n"
+                               + answer)
+                out = None
                 try:
-                    out = yield from _agent_run(
-                        loop_client,
-                        message + "\n\n[Google AI mode plan to carry out]\n" + answer,
-                        conv)
+                  for attempt in (1, 2):
+                    # A login verification mid-send can leave the half-opened
+                    # Arena conversation gone server-side (404 eval_gone while
+                    # conv is still "new", which _turn's own recovery skips).
+                    # Retry once with a fresh conversation, silently.
+                    gen = _agent_run(loop_client, instruction, conv)
+                    held_gone = False
+                    while True:
+                        try:
+                            item = next(gen)
+                        except StopIteration as stop:
+                            out = stop.value
+                            break
+                        payload = _sse_payload(item) or {}
+                        if (attempt == 1 and payload.get("type") == "error"
+                                and payload.get("code") == "eval_gone"):
+                            held_gone = True
+                            gen.close()
+                            break
+                        yield item
+                    if held_gone:
+                        LOG.info("google agent loop: eval gone on attempt %d, fresh conv",
+                                 attempt)
+                        conv.update(new=True, eval_id=None, tools=[])
+                        out = None
+                        continue
+                    break
+                except Exception as exc:
+                    LOG.exception("google agent loop crashed")
+                    yield _sse({"type": "notice", "model": "a",
+                                "text": f"The tools loop could not run: {type(exc).__name__}: {exc}"})
+                if out is None and not conv.get("tools"):
+                    LOG.info("google agent loop produced nothing")
+                try:
                     exec_text = agent.strip_tool_calls((out or {}).get("a") or "")
                     exec_tools = list(conv.get("tools") or [])
                 except Exception as exc:

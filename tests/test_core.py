@@ -6167,6 +6167,9 @@ def test_google_track_has_no_supervisor_and_no_context_wrapper():
     assert "effective = message" in block
     assert "_agent_run(" in block and "Google AI mode plan to carry out" in block
     assert "Continuing a conversation" not in src
+    # v6.2.7: the loop runs silent - no integration announcements in the chat
+    assert "Agent integration: the Direct-style" not in src
+    assert "eval_gone" in block  # silent fresh-conv retry on a gone Arena eval
 
 
 def test_google_integration_panel_is_direct_style_without_gateway():

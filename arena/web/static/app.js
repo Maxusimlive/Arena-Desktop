@@ -10494,7 +10494,7 @@ You can start with a more structured option: one script, short captions, and a c
 
   function openAgentIntegrationPopover(trigger = els.agentIntegrationButton) {
     if (!trigger) return;
-    const supervisorTrack = state.track === 'google';
+    const supervisorTrack = state.track === 'google';  // google track: Direct-style loop
     // v6.2.6: the Google track runs the same Direct-style local tools loop, so
     // its integration panel is the Direct one: no supervisor chat, and no
     // Agent Gateway either - the loop lives in this very chat, tunnel-free.
@@ -13173,7 +13173,7 @@ You can start with a more structured option: one script, short captions, and a c
       return wrap;
     }
 
-    function renderGoogleSuperviserPanel() {
+    function renderGoogleIntegrationPanel() {
       const wrap = el('div', { class: 'google-settings' });
       // v6.2.6: the Google track keeps no integration setting of its own - the
       // switch is the composer's Workspace Sync value, exactly as in Direct.
@@ -13833,7 +13833,7 @@ You can start with a more structured option: one script, short captions, and a c
       if (tab === 'gateway') {
         // Same slot, different subject: Gateway belongs to arena.ai, the
         // Superviser runs the Google plan through an Arena Agent chat.
-        return state.settingsTrack === 'google' ? renderGoogleSuperviserPanel() : renderGatewayPanel();
+        return state.settingsTrack === 'google' ? renderGoogleIntegrationPanel() : renderGatewayPanel();
       }
       if (tab === 'components') return renderComponentsPanel();
       if (tab === 'about') return renderAboutPanel();

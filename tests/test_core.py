@@ -6170,6 +6170,15 @@ def test_google_track_has_no_supervisor_and_no_context_wrapper():
     # v6.2.7: the loop runs silent - no integration announcements in the chat
     assert "Agent integration: the Direct-style" not in src
     assert "eval_gone" in block  # silent fresh-conv retry on a gone Arena eval
+    # v6.2.8: no supervisor residue anywhere, instruction is logged and sent,
+    # the executor prose reaches the card as one block after the loop
+    assert '"supervisor": bool' not in src
+    assert "google agent loop: instruction" in block
+    assert '"text", "message", "agent", "notice",' in block
+    assert 'yield _sse({"type": "text", "text": exec_text, "model": "a"})' in block
+    js = (_Path(__file__).resolve().parents[1]
+          / "arena/web/static/app.js").read_text(encoding="utf-8")
+    assert "renderGoogleSuperviserPanel" not in js
 
 
 def test_google_integration_panel_is_direct_style_without_gateway():

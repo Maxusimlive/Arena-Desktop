@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.2.7"
+APP_VERSION = "6.2.8"
 
 # How many Arena message ids a chat remembers for the stream replay guard.
 # It used to be 40, which a single backlog cycle (899 records in the field)
@@ -10744,8 +10744,8 @@ def _google_track_stream(chat_id, message, attachments=None, tools: bool = False
                 yield _sse({"type": "error",
                             "code": http_error.code if http_error else "google",
                             "message": message_text})
-        # The plan goes to the chat *now*: with the supervisor switch on the
-        # executor can take minutes, and a silent card reads as a hung answer.
+        # The answer goes to the chat *now*: the tools loop below can take
+        # minutes, and a silent card reads as a hung answer.
         if answer:
             yield _sse({"type": "text", "text": answer, "model": "a"})
         # Canvas (v6.2): the output half of the file-as-prompt loop. The whole
@@ -10795,6 +10795,16 @@ def _google_track_stream(chat_id, message, attachments=None, tools: bool = False
                         "mirror_ok": True, "tools": [], "permission_mode": _perm_mode()}
                 instruction = (message + "\n\n[Google AI mode plan to carry out]\n"
                                + answer)
+                LOG.info("google agent loop: instruction %s chars, workspace=%s, "
+                         "guide=%s", len(instruction), _workspace_dir(),
+                         not conv.get("guide_sent"))
+                if _chosen_ws() is None and chat_id not in _GOOGLE_LOOP_NOTE:
+                    _GOOGLE_LOOP_NOTE.add(chat_id)
+                    yield _sse({"type": "notice", "model": "a",
+                                "text": "Agent integration runs its tools in the workspace "
+                                        "folder. No folder is picked yet, so this loop works "
+                                        "in the default scratch folder - pick one in the "
+                                        "composer to aim it at your project."})
                 out = None
                 try:
                   for attempt in (1, 2):
@@ -10816,6 +10826,13 @@ def _google_track_stream(chat_id, message, attachments=None, tools: bool = False
                             held_gone = True
                             gen.close()
                             break
+                        ptype = payload.get("type")
+                        # The card keeps the loop's tool steps and its errors;
+                        # its prose arrives once, below, as one executor block
+                        # (live deltas would scatter across retries).
+                        if ptype in ("text", "message", "agent", "notice",
+                                     "auto_retry"):
+                            continue
                         yield item
                     if held_gone:
                         LOG.info("google agent loop: eval gone on attempt %d, fresh conv",
@@ -10833,6 +10850,8 @@ def _google_track_stream(chat_id, message, attachments=None, tools: bool = False
                 try:
                     exec_text = agent.strip_tool_calls((out or {}).get("a") or "")
                     exec_tools = list(conv.get("tools") or [])
+                    if exec_text:
+                        yield _sse({"type": "text", "text": exec_text, "model": "a"})
                 except Exception as exc:
                     LOG.exception("google agent loop crashed")
                     yield _sse({"type": "notice", "model": "a",
@@ -11269,7 +11288,6 @@ def api_google_status():
         "session_expired": box["session_expired"],
         "session_reason": box["session_reason"],
         "prefs": _google_prefs(),
-        "supervisor": bool(_google_prefs().get("supervisor")),
         "watching": _google_watching(),
     })
 

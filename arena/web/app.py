@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.15.5"
+APP_VERSION = "6.15.6"
 
 # How many Arena message ids a chat remembers for the stream replay guard.
 # It used to be 40, which a single backlog cycle (899 records in the field)

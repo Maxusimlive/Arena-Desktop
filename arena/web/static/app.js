@@ -9194,7 +9194,10 @@ You can start with a more structured option: one script, short captions, and a c
   const AGENT_ATTACH_MIME = ['image/png', 'image/webp', 'image/jpeg', 'image/gif', 'text/plain',
     'text/markdown', 'text/csv', 'text/html', 'text/xml', 'text/css', 'text/javascript',
     'application/json', 'application/xml', 'application/javascript', 'application/pdf'];
-  const EVAL_ATTACH_MIME = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'];
+  // Text types ride evaluation attachments too: they are the "file as prompt"
+  // channel for prompts over the platform's inline character cap (v6.15.6).
+  const EVAL_ATTACH_MIME = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf',
+    'text/plain', 'text/markdown', 'text/csv'];
   let attachmentSeq = 0;
   let uploadChain = Promise.resolve();
 
@@ -9217,16 +9220,16 @@ You can start with a more structured option: one script, short captions, and a c
     if (attachmentKind() === 'agent') {
       return '.png,.webp,.jpg,.jpeg,.gif,.pdf,.txt,.md,.csv,.html,.xml,.css,.js,.json';
     }
-    if (state.modality === 'text' || state.modality === 'auto') return '.png,.jpg,.jpeg,.webp,.pdf';
-    return '.png,.jpg,.jpeg,.webp';
+    if (state.modality === 'text' || state.modality === 'auto') return '.png,.jpg,.jpeg,.webp,.pdf,.txt,.md,.csv';
+    return '.png,.jpg,.jpeg,.webp,.txt,.md,.csv';
   }
   function attachmentHint() {
     if (attachmentKind() === 'agent') {
       return 'PNG, WebP, JPEG, GIF, PDF, TXT, MD, CSV, HTML, XML, CSS, JS, JSON · up to 25 MB per file (PDF 10 MB), 50 MB per message';
     }
     if (state.modality === 'video') return 'PNG, JPEG, WebP · up to 10 MB per file';
-    if (state.modality === 'text' || state.modality === 'auto') return 'PNG, JPEG, WebP, PDF · up to 15 MB per file';
-    return 'PNG, JPEG, WebP · up to 15 MB per file';
+    if (state.modality === 'text' || state.modality === 'auto') return 'PNG, JPEG, WebP, PDF, TXT, MD, CSV · up to 15 MB per file';
+    return 'PNG, JPEG, WebP, TXT, MD, CSV · up to 15 MB per file';
   }
   function attachmentProblem(file, mediaType, pending) {
     const kind = attachmentKind();
@@ -9241,7 +9244,7 @@ You can start with a more structured option: one script, short captions, and a c
       if (total > 50 * 1024 * 1024) return 'Agent Mode accepts up to 50 MB of files per message.';
       return null;
     }
-    if (!EVAL_ATTACH_MIME.includes(mediaType)) return `${file.name} is not supported here. This mode accepts PNG, JPEG, WebP and PDF — Agent Mode accepts more types.`;
+    if (!EVAL_ATTACH_MIME.includes(mediaType)) return `${file.name} is not supported here. This mode accepts PNG, JPEG, WebP, PDF, TXT, MD and CSV — Agent Mode accepts more types.`;
     if (mediaType === 'application/pdf' && state.modality !== 'text' && state.modality !== 'auto') {
       return 'PDF files attach in Text (and Battle Auto). Switch the work type, or use Agent Mode.';
     }
@@ -9389,6 +9392,30 @@ You can start with a more structured option: one script, short captions, and a c
     } catch (error) {
       toast(errorMessage(error), 'error', 'Could not attach the workspace file');
     }
+  }
+
+  // Measured on 2026-12-10 with a 16,221-character handoff paste: the platform
+  // silently keeps only the first 8,192 characters of an inline Arena message
+  // (the cut landed mid-sentence - no error, no toast). Files ride another
+  // channel (Arena storage, up to 15-25 MB per file), so an over-cap prompt
+  // travels as a text file - "file as prompt" - and a short read-it-first
+  // pointer rides inline instead. Widgets are the mirror image of this on the
+  // output side (see docs/research_providers_2026-11.md, Дополнение 18).
+  const PLATFORM_INLINE_CHARS = 8192;
+
+  function liftLongPromptToAttachment(text) {
+    if (state.track !== 'arena' || !attachmentsAllowedHere()) return text;
+    if (state.modality === 'video') return text; // video prompts cap at 2,500 and ignore files
+    if (!text || text.length <= PLATFORM_INLINE_CHARS) return text;
+    const stamp = new Date().toISOString().replace(/[:]/g, '-').slice(0, 19);
+    const name = `prompt-${stamp}.md`;
+    addFiles([new File([text], name, { type: 'text/markdown' })], 'paste');
+    toast(`The prompt is ${text.length.toLocaleString('en-US')} characters. Arena keeps only the first `
+          + `${PLATFORM_INLINE_CHARS.toLocaleString('en-US')} of an inline message, so the full text `
+          + `travels as the attachment ${name} and a read-it-first pointer rides inline.`,
+          'info', 'File as prompt');
+    return `The full task text (${text.length} characters - over the ${PLATFORM_INLINE_CHARS}-character `
+          + `inline limit) is in the attached file ${name}. Read that file first, then follow it exactly.`;
   }
 
   function addFiles(fileList, source = 'picker') {
@@ -9546,7 +9573,8 @@ You can start with a more structured option: one script, short captions, and a c
       }
       return;
     }
-    const text = els.prompt?.value.trim() || '';
+    const text0 = els.prompt?.value.trim() || '';
+    let text = text0;
     if (!text && !readyAttachments().length) {
       focusComposer();
       updateComposerState();
@@ -9584,6 +9612,26 @@ You can start with a more structured option: one script, short captions, and a c
     if (attachmentsFailed()) {
       toast('One file did not upload. Retry it or remove it (×), then send again.', 'warning', 'Attachment failed');
       return;
+    }
+    // File as prompt (v6.15.6): an inline message over the platform cap would
+    // be silently cut at 8,192 characters, so the whole text rides as a text
+    // attachment and only the pointer stays inline. The synthetic upload is
+    // awaited here so the turn never leaves without its own file.
+    const liftedText = liftLongPromptToAttachment(text);
+    if (liftedText !== text) {
+      text = liftedText;
+      for (let waited = 0; waited < 40 && attachmentsBusy(); waited += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      if (attachmentsBusy()) {
+        toast('The prompt file is still uploading - press Send again in a moment.', 'info', 'File as prompt');
+        return;
+      }
+      if (attachmentsFailed()) {
+        toast('The prompt file did not upload. Remove it (×) and send again, or shorten the prompt.', 'warning', 'File as prompt');
+        return;
+      }
+      updateComposerState();
     }
     if (state.modality === 'video' && text.length > 2500) {
       toast('Video prompts can be up to 2,500 characters. Shorten the prompt and send again.', 'warning', 'Prompt too long');

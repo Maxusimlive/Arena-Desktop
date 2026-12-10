@@ -1926,8 +1926,13 @@ class GoogleEngine:
             return {"items": [], "reason": str(e)}
     # -- transport -------------------------------------------------------
     @staticmethod
-    def search_url(prompt: str, hl: str = "en") -> str:
-        query = urllib.parse.urlencode({"q": prompt})
+    def search_url(prompt: str, hl: str = "en", mtid: str = None) -> str:
+        params = {"q": prompt}
+        if mtid:
+            # Pinned to an existing AI-mode thread: the page opens that thread,
+            # so the in-page composer continues it instead of starting a new one.
+            params["mtid"] = mtid
+        query = urllib.parse.urlencode(params)
         return SEARCH_URL.format(query=query, hl=hl or "en")
 
     def ai_home_url(self, hl: str = "en") -> str:

@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.2.1"
+APP_VERSION = "6.2.2"
 
 # How many Arena message ids a chat remembers for the stream replay guard.
 # It used to be 40, which a single backlog cycle (899 records in the field)
@@ -10417,6 +10417,7 @@ def _google_download_image(item, limit: int = None):
 # thread per message); the mtid of the thread a chat opened is remembered here
 # and pinned onto every follow-up ask.
 _GOOGLE_CHAT_MTID: dict = {}
+_GOOGLE_NO_WINDOW_WARNED: set = set()
 
 
 def _google_save_canvas(chat_id: str, canvas: dict) -> Optional[dict]:
@@ -10535,46 +10536,83 @@ def _google_track_stream(chat_id, message, attachments=None):
                     yield _sse({"type": "notice", "model": "a",
                                 "text": f"The picture did not reach Google "
                                         f"({type(exc).__name__}) — the question was sent as text only."})
-            yield _sse({"type": "agent", "stage": "Google AI mode is writing…"})
-            # A turn must never be able to sit here forever: the browser shows
-            # a spinning card until *something* arrives, so the wait is bounded
-            # and its expiry is reported like any other Google error.
-            try:
-                result = _google_ask_with_deadline(client, effective, image=image_ref,
-                                                   mtid=mtid)
-            except google_http.GoogleHTTPError as exc:
-                LOG.info("google http turn failed: %s", exc.code)
-                http_error = exc
-            except _GoogleDeadline:
-                LOG.info("google http turn: no answer in %ss", GOOGLE_TURN_BUDGET)
-                http_error = google_http.GoogleHTTPError(
-                    "timeout",
-                    f"Google did not finish an answer in {int(GOOGLE_TURN_BUDGET)} s. "
-                    "The request was dropped instead of waiting forever — try again, "
-                    "or use the Google window for this one.")
-            except Exception as exc:
-                LOG.exception("google http turn crashed")
-                http_error = google_http.GoogleHTTPError(
-                    "google_internal", f"{type(exc).__name__}: {exc}")
-            else:
-                answer = result.get("text") or ""
-                sources = result.get("sources") or []
-                canvas = result.get("canvas") or None
-                LOG.info("google http answer: %s chars in %ss, %s sources, canvas=%s",
-                         result.get("chars"), result.get("elapsed"), len(sources),
-                         bool(canvas))
-                if answer and not mtid:
-                    # First question of this chat: Google just opened a thread
-                    # for it. The newest thread in the list is that one.
+            # v6.2.2: a follow-up inside a bound Google thread goes through the
+            # live window. Google's page JS mints the elrc continuation token
+            # client-side - it never appears in any response body (HAR
+            # 26-12-10: every follow-up carries a fresh elrc that no captured
+            # response contains), so pure HTTPS can only open fresh threads.
+            # The window types into the thread page's own composer, and the
+            # page continues the thread exactly as a person would.
+            if mtid and not answer:
+                engine = _google_engine()
+                if engine is not None and getattr(engine, "window", None) is not None:
+                    yield _sse({"type": "notice", "model": "a",
+                                "text": "Continuing this Google thread in the Google window…"})
                     try:
-                        top = (client.threads(limit=1) or [{}])[0]
-                        mtid = str(top.get("mtid") or "") or None
-                        if mtid:
-                            _GOOGLE_CHAT_MTID[chat_id] = mtid
-                            LOG.info("google thread bound: chat %s -> mtid %s",
-                                     chat_id[:8], mtid)
-                    except Exception:
-                        LOG.debug("google mtid discovery failed", exc_info=True)
+                        engine.load(engine.search_url(effective, hl, mtid=mtid))
+                        time.sleep(0.8)
+                        engine.wait_ready(20.0)
+                        for ev in engine.ask(effective, first=False, hl=hl):
+                            et = ev.get("type")
+                            if et == "stage":
+                                yield _sse({"type": "agent", "stage": ev.get("text") or ""})
+                            elif et == "text":
+                                answer = ev.get("text") or ""
+                            elif et == "error":
+                                http_error = google_http.GoogleHTTPError(
+                                    ev.get("code") or "window",
+                                    ev.get("message") or "The Google window could not answer.")
+                    except Exception as exc:
+                        LOG.exception("google window follow-up crashed")
+                        http_error = google_http.GoogleHTTPError(
+                            "window", f"{type(exc).__name__}: {exc}")
+                elif chat_id not in _GOOGLE_NO_WINDOW_WARNED:
+                    _GOOGLE_NO_WINDOW_WARNED.add(chat_id)
+                    yield _sse({"type": "notice", "model": "a",
+                                "text": "This build has no Google window, so the follow-up opens a "
+                                        "fresh Google thread. In Arena-Desktop.exe the same chat "
+                                        "continues the original thread."})
+            if not answer:
+                yield _sse({"type": "agent", "stage": "Google AI mode is writing…"})
+                # A turn must never be able to sit here forever: the browser shows
+                # a spinning card until *something* arrives, so the wait is bounded
+                # and its expiry is reported like any other Google error.
+                try:
+                    result = _google_ask_with_deadline(client, effective, image=image_ref,
+                                                       mtid=mtid)
+                except google_http.GoogleHTTPError as exc:
+                    LOG.info("google http turn failed: %s", exc.code)
+                    http_error = exc
+                except _GoogleDeadline:
+                    LOG.info("google http turn: no answer in %ss", GOOGLE_TURN_BUDGET)
+                    http_error = google_http.GoogleHTTPError(
+                        "timeout",
+                        f"Google did not finish an answer in {int(GOOGLE_TURN_BUDGET)} s. "
+                        "The request was dropped instead of waiting forever — try again, "
+                        "or use the Google window for this one.")
+                except Exception as exc:
+                    LOG.exception("google http turn crashed")
+                    http_error = google_http.GoogleHTTPError(
+                        "google_internal", f"{type(exc).__name__}: {exc}")
+                else:
+                    answer = result.get("text") or ""
+                    sources = result.get("sources") or []
+                    canvas = result.get("canvas") or None
+                    LOG.info("google http answer: %s chars in %ss, %s sources, canvas=%s",
+                             result.get("chars"), result.get("elapsed"), len(sources),
+                             bool(canvas))
+                    if answer and not mtid:
+                        # First question of this chat: Google just opened a thread
+                        # for it. The newest thread in the list is that one.
+                        try:
+                            top = (client.threads(limit=1) or [{}])[0]
+                            mtid = str(top.get("mtid") or "") or None
+                            if mtid:
+                                _GOOGLE_CHAT_MTID[chat_id] = mtid
+                                LOG.info("google thread bound: chat %s -> mtid %s",
+                                         chat_id[:8], mtid)
+                        except Exception:
+                            LOG.debug("google mtid discovery failed", exc_info=True)
 
             # A picture blob belongs to the session that uploaded it and does
             # not live long. When the only problem is Google's rate limit, the

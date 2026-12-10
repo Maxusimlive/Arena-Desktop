@@ -318,3 +318,11 @@ def test_canvas_document_extracts_the_newest_carrier():
     assert doc["html"] == inner
     assert doc["chars"] == len(inner)
     assert google_http.canvas_document("<html>no canvas here</html>") is None
+
+
+def test_search_url_can_pin_a_thread():
+    """v6.2.2: follow-ups open the thread page so the in-page composer continues it."""
+    from arena import google_ai
+    url = google_ai.GoogleEngine.search_url("привет", "ru", mtid="MTID123")
+    assert "mtid=MTID123" in url
+    assert "udm=50" in url and "hl=ru" in url

@@ -6061,3 +6061,94 @@ def test_google_bind_after_window_stores_resume_pairs():
     finally:
         appmod._GOOGLE_CHAT_MTID.pop("chatX", None)
         appmod._GOOGLE_CHAT_RESUME.pop("chatX", None)
+
+
+class _CountingThreadsClient:
+    def __init__(self, items):
+        self.items = items
+        self.calls = 0
+
+    def threads(self, limit=40):
+        self.calls += 1
+        return list(self.items)[:limit]
+
+
+def test_google_threads_share_a_one_minute_cache():
+    """v6.2.5: discovery+verify+rebind cost one ListThreads call per minute."""
+    from arena.web import app as appmod
+    appmod._GOOGLE_THREADS_CACHE.clear()
+    client = _CountingThreadsClient([{"mtid": "M1", "mstk": "S1"}, {"mtid": "M2"}])
+    assert appmod._google_threads(client, 1)[0]["mtid"] == "M1"
+    assert appmod._google_threads(client, 5)[1]["mtid"] == "M2"
+    assert client.calls == 1
+    assert appmod._google_threads(client, 5, fresh=True)[0]["mtid"] == "M1"
+    assert client.calls == 2
+    appmod._GOOGLE_THREADS_CACHE.clear()
+
+
+def test_google_discover_and_verify_thread_lifecycle():
+    """v6.2.5: first answer binds, a continued answer bumps, a fork rebinds."""
+    from arena.web import app as appmod
+    appmod._GOOGLE_THREADS_CACHE.clear()
+    appmod._GOOGLE_CHAT_MTID.pop("chatY", None)
+    appmod._GOOGLE_CHAT_RESUME.pop("chatY", None)
+    appmod._GOOGLE_CHAT_FORKED.discard("chatY")
+    try:
+        client = _CountingThreadsClient([{"mtid": "M1", "mstk": "S1", "csuir": "1",
+                                          "url": "u1"}])
+        assert appmod._google_discover_thread("chatY", client) == "M1"
+        resume = appmod._GOOGLE_CHAT_RESUME["chatY"]
+        assert resume["mstk"] == "S1" and resume["turn"] == 1
+        appmod._GOOGLE_THREADS_CACHE.clear()
+        resume, notice = appmod._google_verify_thread("chatY", client, resume)
+        assert notice is None and resume["turn"] == 2
+        appmod._GOOGLE_THREADS_CACHE.clear()
+        client.items = [{"mtid": "M2", "mstk": "S2", "csuir": "1", "url": "u2"}]
+        resume, notice = appmod._google_verify_thread("chatY", client, resume)
+        assert notice and "fresh thread" in notice
+        assert resume["mtid"] == "M2" and resume["turn"] == 1
+        assert appmod._GOOGLE_CHAT_MTID["chatY"] == "M2"
+        # the fork is announced once per chat
+        appmod._GOOGLE_THREADS_CACHE.clear()
+        client.items = [{"mtid": "M3", "mstk": "S3", "csuir": "1", "url": "u3"}]
+        resume, notice = appmod._google_verify_thread("chatY", client, resume)
+        assert notice is None and resume["mtid"] == "M3"
+    finally:
+        appmod._GOOGLE_THREADS_CACHE.clear()
+        appmod._GOOGLE_CHAT_MTID.pop("chatY", None)
+        appmod._GOOGLE_CHAT_RESUME.pop("chatY", None)
+        appmod._GOOGLE_CHAT_FORKED.discard("chatY")
+
+
+def test_google_refresh_cookie_writes_the_fresh_jar_back(tmp_path, monkeypatch):
+    """v6.2.5: a stale exported cookie set is replaced from the window jar."""
+    import json as _json
+    from arena.web import app as appmod
+    monkeypatch.setattr(appmod, "GOOGLE_ACCOUNTS_FILE",
+                        lambda: tmp_path / "accounts.json")
+    (tmp_path / "accounts.json").write_text(_json.dumps(
+        {"current": "a1", "accounts": [{"id": "a1", "cookie": "OLD=1"}]}),
+        encoding="utf-8")
+    appmod._GOOGLE_FRESH_COOKIE.clear()
+
+    class Eng:
+        window = object()
+
+        def quiet_now(self):
+            return False
+
+        def cookies(self, tries=3):
+            return "NEW=2; NID=3"
+
+    try:
+        raw = appmod._google_refresh_cookie(Eng())
+        assert raw == "NEW=2; NID=3"
+        store = _json.loads((tmp_path / "accounts.json").read_text(encoding="utf-8"))
+        assert store["accounts"][0]["cookie"] == "NEW=2; NID=3"
+        # within the TTL the jar is not read again
+        class NoRead(Eng):
+            def cookies(self, tries=3):
+                raise AssertionError("jar read inside TTL")
+        assert appmod._google_refresh_cookie(NoRead()) == "NEW=2; NID=3"
+    finally:
+        appmod._GOOGLE_FRESH_COOKIE.clear()

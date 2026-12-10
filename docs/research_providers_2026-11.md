@@ -2387,3 +2387,30 @@ image-131: тост throttled над окном с готовым ответом
 Текст «Answers only come over HTTPS» удалён как ложный.
 Тесты: `_FakeWinEngine` + 4 теста (submit/read/never-raises/bind) + signature
 `loaded`. Тесты: 627 passed / 30 skipped.
+
+---
+
+## Дополнение 24 (v6.2.5): искоренение интерстициала — свежие cookie каждый ход
+
+**Корень ошибки (desktop-29.log):** cookie экспортируются из jar окна ОДИН раз
+при входе (10:51, 2799 bytes), а Google ротирует сессионные токены
+(__Secure-1PSIDTS и семейство) каждые несколько часов. К 16:45 HTTPS шлёт
+протухший набор → «enablejs»-интерстициал (`throttled`), тогда как jar окна
+ротируется их JS непрерывно и окно проходит чек само. Вторая составляющая —
+частота: discovery/verify/rebind дёргали ListThreads (290 КБ) по разу каждый.
+
+**Лечение (v6.2.5):**
+- `_google_refresh_cookie(engine, force)`: ограниченное (2.5 s) чтение jar окна
+  перед каждым google-ходом; свежий набор пишется обратно в аккаунт-стор и
+  кешируется на 240 s; без окна/в quiet — прежний cookie;
+- клиент хода строится на свежем cookie: `_google_http_client(hl, cookie=fresh)`;
+- при `throttled` ДО оконного fallback: force-refresh + один HTTPS-ретрай с
+  notice «cookies refreshed… retrying over HTTPS»;
+- `_google_threads(client, limit, fresh)`: ListThreads кешируется на 60 s —
+  discovery/verify/rebind/share делят один вызов;
+- discovery/verify вынесены в `_google_discover_thread` / `_google_verify_thread`
+  (notice о форке по-прежнему один раз на чат).
+Порядок защиты: свежий cookie → HTTPS+mstk → refresh-ретрай → видимое окно
+(v6.2.4) → человек только если всё отказало.
+Тесты: cache-share, lifecycle bind/continue/fork, refresh+writeback+TTL.
+Тесты: 630 passed / 30 skipped.

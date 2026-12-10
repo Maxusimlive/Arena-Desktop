@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.2.4"
+APP_VERSION = "6.2.5"
 
 # How many Arena message ids a chat remembers for the stream replay guard.
 # It used to be 40, which a single backlog cycle (899 records in the field)
@@ -10414,6 +10414,120 @@ def _google_download_image(item, limit: int = None):
 
 # v6.2.1: one Google AI-mode thread per our chat. The HTTPS transport used to
 # start a fresh thread on every question (the Google window filled with one
+_GOOGLE_FRESH_COOKIE: dict = {}
+_GOOGLE_THREADS_CACHE: dict = {}
+
+
+def _google_refresh_cookie(engine, force: bool = False) -> str:
+    """Fresh Google cookies from the live window jar, or "" (v6.2.5).
+
+    Google rotates session tokens (__Secure-1PSIDTS and friends) every few
+    hours. An export saved at sign-in goes stale, and Google answers a stale
+    set with the JavaScript interstitial while the window - whose jar their
+    own JS keeps rotated - sails through (desktop-29.log 16:45). Reading the
+    jar before a turn removes that root cause instead of treating its
+    symptom; the read is bounded so a stuck window cannot freeze the turn.
+    """
+    now = time.time()
+    cache = _GOOGLE_FRESH_COOKIE
+    if not force and cache.get("raw") and now - float(cache.get("at") or 0) < 240:
+        return str(cache["raw"])
+    if engine is None or getattr(engine, "window", None) is None:
+        return str(cache.get("raw") or "")
+    if getattr(engine, "quiet_now", lambda: False)():
+        return str(cache.get("raw") or "")
+    box: dict = {}
+
+    def read():
+        try:
+            box["jar"] = engine.cookies(tries=1)
+        except Exception:
+            box["jar"] = ""
+
+    th = threading.Thread(target=read, daemon=True, name="google-jar-refresh")
+    th.start()
+    th.join(2.5)
+    raw = str(box.get("jar") or "")
+    if not raw:
+        return str(cache.get("raw") or "")
+    cache["raw"], cache["at"] = raw, now
+    store = _google_accounts_load()
+    for acc in store.get("accounts") or []:
+        if isinstance(acc, dict) and acc.get("id") == store.get("current"):
+            if str(acc.get("cookie") or "") != raw:
+                acc["cookie"] = raw
+                _google_accounts_save(store)
+                LOG.info("google cookies refreshed from the window jar: %s bytes",
+                         len(raw))
+            break
+    return raw
+
+
+def _google_threads(client, limit: int = 5, fresh: bool = False) -> List[dict]:
+    """ListThreads, shared through a one-minute cache.
+
+    Discovery, verify and rebind used to each cost a full 290 KB list call
+    per turn; the chatter itself is rate-limit fuel (v6.2.5).
+    """
+    now = time.time()
+    if (not fresh and _GOOGLE_THREADS_CACHE.get("at")
+            and now - float(_GOOGLE_THREADS_CACHE["at"]) < 60):
+        return list(_GOOGLE_THREADS_CACHE.get("items") or [])[:limit]
+    items = client.threads(limit=max(limit, 5))
+    _GOOGLE_THREADS_CACHE["at"], _GOOGLE_THREADS_CACHE["items"] = now, items
+    return list(items)[:limit]
+
+
+def _google_discover_thread(chat_id: str, client) -> Optional[str]:
+    """First answer of the chat: bind it to the thread Google just opened."""
+    try:
+        top = (_google_threads(client, 1) or [{}])[0]
+        mtid = str(top.get("mtid") or "") or None
+        if mtid:
+            _GOOGLE_CHAT_MTID[chat_id] = mtid
+            _GOOGLE_CHAT_RESUME[chat_id] = {
+                "mtid": mtid,
+                "mstk": str(top.get("mstk") or "") or None,
+                "csuir": str(top.get("csuir") or "") or None,
+                "turn": 1,
+                "url": str(top.get("url") or "") or None,
+            }
+            LOG.info("google thread bound: chat %s -> mtid %s (mstk=%s)",
+                     chat_id[:8], mtid, bool(_GOOGLE_CHAT_RESUME[chat_id]["mstk"]))
+        return mtid
+    except Exception:
+        LOG.debug("google mtid discovery failed", exc_info=True)
+        return None
+
+
+def _google_verify_thread(chat_id: str, client, resume: dict):
+    """After a resumed answer: continued (turn+1) or forked (rebind + notice)."""
+    try:
+        top = (_google_threads(client, 1) or [{}])[0]
+        top_mtid = str(top.get("mtid") or "") or None
+        if top_mtid and top_mtid != resume.get("mtid"):
+            rebound = {"mtid": top_mtid,
+                       "mstk": str(top.get("mstk") or "") or None,
+                       "csuir": str(top.get("csuir") or "") or None,
+                       "turn": 1,
+                       "url": str(top.get("url") or "") or None}
+            _GOOGLE_CHAT_MTID[chat_id] = top_mtid
+            _GOOGLE_CHAT_RESUME[chat_id] = rebound
+            notice = None
+            if chat_id not in _GOOGLE_CHAT_FORKED:
+                _GOOGLE_CHAT_FORKED.add(chat_id)
+                notice = ("Google opened a fresh thread for this follow-up despite the "
+                          "thread token — the chat is now bound to the new thread, and "
+                          "the next follow-ups will continue it.")
+            return rebound, notice
+        resume["turn"] = int(resume.get("turn") or 1) + 1
+        _GOOGLE_CHAT_RESUME[chat_id] = resume
+        return resume, None
+    except Exception:
+        LOG.debug("google thread verify failed", exc_info=True)
+        return resume, None
+
+
 def _google_window_turn(engine, query: str, hl: str, load_url: str = None,
                         submit: bool = False):
     """One Google turn inside the VISIBLE window; returns ``(answer, error)``.
@@ -10464,7 +10578,7 @@ def _google_bind_after_window(chat_id: str, engine, client) -> Optional[str]:
         mtid = None
     top: dict = {}
     try:
-        items = client.threads(limit=5) or []
+        items = _google_threads(client, 5, fresh=True) or []
     except Exception:
         LOG.debug("google threads after window failed", exc_info=True)
         items = []
@@ -10582,8 +10696,10 @@ def _google_track_stream(chat_id, message, attachments=None):
         image_ref = None
 
         # Plain HTTPS first: the answer lives in /async/folwr, so no window is
-        # needed for a normal turn.
-        client = _google_http_client(hl=hl)
+        # needed for a normal turn. Cookies come from the window jar when one
+        # is alive (v6.2.5): a stale exported set is what Google answers with
+        # the JavaScript interstitial.
+        client = _google_http_client(hl=hl, cookie=_google_refresh_cookie(_google_engine()))
         if client is None:
             http_error = google_http.GoogleHTTPError(
                 "no_cookie",
@@ -10658,58 +10774,11 @@ def _google_track_stream(chat_id, message, attachments=None):
                              result.get("chars"), result.get("elapsed"), len(sources),
                              bool(canvas))
                     if answer and not mtid:
-                        # First question of this chat: Google just opened a thread
-                        # for it. The newest thread in the list is that one, and
-                        # its entry carries the resume pairs (mstk/csuir) that
-                        # bind every follow-up to it on the wire (v6.2.3).
-                        try:
-                            top = (client.threads(limit=1) or [{}])[0]
-                            mtid = str(top.get("mtid") or "") or None
-                            if mtid:
-                                _GOOGLE_CHAT_MTID[chat_id] = mtid
-                                _GOOGLE_CHAT_RESUME[chat_id] = {
-                                    "mtid": mtid,
-                                    "mstk": str(top.get("mstk") or "") or None,
-                                    "csuir": str(top.get("csuir") or "") or None,
-                                    "turn": 1,
-                                    "url": str(top.get("url") or "") or None,
-                                }
-                                LOG.info("google thread bound: chat %s -> mtid %s (mstk=%s)",
-                                         chat_id[:8], mtid,
-                                         bool(_GOOGLE_CHAT_RESUME[chat_id]["mstk"]))
-                        except Exception:
-                            LOG.debug("google mtid discovery failed", exc_info=True)
+                        mtid = _google_discover_thread(chat_id, client) or mtid
                     if answer and resume:
-                        # Did Google really continue the thread? The newest thread
-                        # of the list is the one the last question went to: same
-                        # mtid = continued; another mtid = Google forked despite
-                        # the token, so rebind the chat to the new thread (its
-                        # resume pairs arrived in the same list call) and say so
-                        # once instead of forking silently every turn.
-                        try:
-                            top = (client.threads(limit=1) or [{}])[0]
-                            top_mtid = str(top.get("mtid") or "") or None
-                            if top_mtid and top_mtid != resume.get("mtid"):
-                                mtid = top_mtid
-                                resume = {"mtid": top_mtid,
-                                          "mstk": str(top.get("mstk") or "") or None,
-                                          "csuir": str(top.get("csuir") or "") or None,
-                                          "turn": 1,
-                                          "url": str(top.get("url") or "") or None}
-                                _GOOGLE_CHAT_MTID[chat_id] = top_mtid
-                                _GOOGLE_CHAT_RESUME[chat_id] = resume
-                                if chat_id not in _GOOGLE_CHAT_FORKED:
-                                    _GOOGLE_CHAT_FORKED.add(chat_id)
-                                    yield _sse({"type": "notice", "model": "a",
-                                                "text": "Google opened a fresh thread for this "
-                                                        "follow-up despite the thread token — the "
-                                                        "chat is now bound to the new thread, and "
-                                                        "the next follow-ups will continue it."})
-                            else:
-                                resume["turn"] = int(resume.get("turn") or 1) + 1
-                                _GOOGLE_CHAT_RESUME[chat_id] = resume
-                        except Exception:
-                            LOG.debug("google thread verify failed", exc_info=True)
+                        resume, fork_notice = _google_verify_thread(chat_id, client, resume)
+                        if fork_notice:
+                            yield _sse({"type": "notice", "model": "a", "text": fork_notice})
 
             # A picture blob belongs to the session that uploaded it and does
             # not live long. When the only problem is Google's rate limit, the
@@ -10747,6 +10816,44 @@ def _google_track_stream(chat_id, message, attachments=None):
                     http_error = None
                     LOG.info("google http answer after retry %d: %s chars in %ss",
                              retry, result.get("chars"), result.get("elapsed"))
+
+        # v6.2.5: an interstitial usually means the cookie set went stale
+        # mid-session, not a ban. Refresh from the window jar and give plain
+        # HTTPS one more try before the visible window takes the turn.
+        if not answer and http_error is not None and http_error.code == "throttled":
+            fresh = _google_refresh_cookie(_google_engine(), force=True)
+            if fresh:
+                client = _google_http_client(hl=hl, cookie=fresh) or client
+                yield _sse({"type": "notice", "model": "a",
+                            "text": "Google session cookies refreshed from the window jar - "
+                                    "retrying the question over HTTPS…"})
+                try:
+                    result = _google_ask_with_deadline(client, effective, image=image_ref,
+                                                       mtid=mtid, resume=resume)
+                except google_http.GoogleHTTPError as exc:
+                    LOG.info("google refreshed retry failed: %s", exc.code)
+                    http_error = exc
+                except _GoogleDeadline:
+                    LOG.info("google refreshed retry: no answer in budget")
+                    http_error = google_http.GoogleHTTPError(
+                        "timeout", "Google did not finish an answer in time.")
+                except Exception as exc:
+                    LOG.exception("google refreshed retry crashed")
+                    http_error = google_http.GoogleHTTPError(
+                        "google_internal", f"{type(exc).__name__}: {exc}")
+                else:
+                    answer = result.get("text") or ""
+                    sources = result.get("sources") or []
+                    canvas = result.get("canvas") or canvas
+                    http_error = None
+                    LOG.info("google http answer after cookie refresh: %s chars in %ss",
+                             result.get("chars"), result.get("elapsed"))
+                    if answer and not mtid:
+                        mtid = _google_discover_thread(chat_id, client) or mtid
+                    if answer and resume:
+                        resume, fork_notice = _google_verify_thread(chat_id, client, resume)
+                        if fork_notice:
+                            yield _sse({"type": "notice", "model": "a", "text": fork_notice})
 
         # A refused session is the account's problem, not the chat's: mark it
         # once the answer really failed, so the profile button can say so.

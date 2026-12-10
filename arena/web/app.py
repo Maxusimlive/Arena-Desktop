@@ -10504,7 +10504,7 @@ def _google_track_stream(chat_id, message, attachments=None, tools: bool = False
         else:
             # v6.2.6: the question rides verbatim. The thread itself carries
             # the context now (mstk resume pairs / the window composer), so
-            # a "Continuing a conversation…" wrapper only polluted the
+            # a quoted-context wrapper only polluted the
             # Google thread with text Google never needed.
             effective = message
             if pictures:

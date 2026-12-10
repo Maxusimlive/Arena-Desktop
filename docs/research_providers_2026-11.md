@@ -2244,3 +2244,44 @@ react-error-boundary) и пишущий события в шину `window.__gen
 мешать stability-детекту google_ai (виджет мутирует страницу) — надо держать
 его вне хэша готовности и вне `_answer_text` (cross-origin iframe и так не
 читается из main frame).
+
+---
+
+## Дополнение 19 (v6.2.0): сбор Canvas-артефактов Google + полное удаление Qwen-режима
+
+### 1. Canvas: выходная половина петли «файл как промпт» (п.1+п.2 из разбора HAR 26-12-10)
+
+- `arena/google_http.py`: `canvas_document(body)` — ищет в теле ответа folif/folwr
+  скрытые носители `data-target-iframe-uuid="…" data-command="…" data-content="…"`,
+  unescape'ит HTML-entities (`&lt;` → `<`) и берёт **самый большой** документ
+  (чанки пересылают документ по мере роста). Порог 40 символов и начало с `<`
+  отсевают мусор. `ask()` и `thread_answer()` возвращают `canvas` в словаре.
+- `arena/web/app.py`: `_google_save_canvas()` пишет документ в
+  `<workspace>/.arena-artifacts/canvas-<YYYYmmdd-HHMMSS>.html`; в SSE добавлен
+  событие `{"type": "canvas", name, path, chars}`; если workspace не выбран —
+  notice «выберите папку, следующий сохраним».
+- `arena/web/static/app.js`: обработчик `type === 'canvas'` в `handleStreamEvent` —
+  тост «Google Canvas saved» с путём и размером.
+- Петля замкнута: длинный вход едет файлом-вложением (v6.15.6, 8 192 символа),
+  длинный артефакт возвращается целым HTML-документом холста и оседает в
+  workspace — символьные лимиты нейросети обойдены с обеих сторон.
+- Тест: `tests/test_google_http.py::test_canvas_document_extracts_the_newest_carrier`.
+
+### 2. Qwen-режим удалён полностью
+
+Удалены файлы: `arena/qwen_web.py`, `arena/qwen_session.py`,
+`tests/test_qwen_{web,session,bridge}.py`.
+Код: секция `/api/qwen/*` в `app.py` (каталоги моделей/режимов, web-сессия,
+bridge, bootstrap, token rotate, inbox decide) и все ветки трека; в `app.js` —
+`TRACK_COPY.qwen`, метки/иконки, ветки `setTrack/updateAccountUI/openAccountMenu/
+buildAccountMenu/sendMessage/newChat/rails`, модуль qwen (gate, rail, send,
+bridge popover), `buildQwenAccountMenu`, строка меню запуска; в `style.css` —
+`body[data-track="qwen"]` и `.account-avatar.is-qwen`; в `index.html` — кнопка
+«Qwen mode»; в `boot.js`/`bootstrap.py` — тернарии и строка проверки аккаунта;
+startup-check больше не probe'ит qwen.
+Оставлено сознательно: public inbox/outbox в `arena/gateway.py` — это общий
+транспорт удалённого агента (покрыт `tests/test_core.py`), комментарии
+переформулированы без qwen; единственное вхождение строки «qwen» в коде —
+regex_orga `alibaba` в каталоге моделей arena (`app.js:279`), к режиму отношения
+не имеет. Исторические дополнения 15–17 не правим: это журнал исследований.
+Тесты: 619 passed / 30 skipped.

@@ -29,7 +29,7 @@ ORG_COLOR_MAP = {
     "anthropic": "#F97316",    # Claude Coral / Orange
     "google": "#38BDF8",       # Sky Blue
     "xai": "#D946EF",          # Grok Magenta / Purple
-    "alibaba": "#F59E0B",      # Qwen Amber / Gold
+    "alibaba": "#F59E0B",      # Amber / Gold
     "meta": "#06B6D4",         # Cyan
     "deepseek": "#3B82F6",     # Electric Blue
     "mistral": "#EF4444",      # Crimson Red

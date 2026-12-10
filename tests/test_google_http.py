@@ -293,3 +293,28 @@ def test_only_google_may_say_signed_out():
     refused = _http_with_page(_FakePage("<html></html>", status=403))
     info = refused.account()
     assert info["signed_in"] is False and info["inconclusive"] is False
+
+
+def test_canvas_document_extracts_the_newest_carrier():
+    """v6.2: a Canvas update rides as a hidden carrier div (HAR 26-12-10)."""
+    from arena import google_http
+
+    inner = ('<!DOCTYPE html>\n<html lang="en"><head><meta charset="UTF-8" /></head>'
+             '<body><script>console.log(1)</script></body></html>')
+
+    def esc(text):
+        return (text.replace("&", "&amp;").replace("<", "&lt;")
+                .replace(">", "&gt;").replace('"', "&quot;"))
+
+    small = '<!DOCTYPE html>\n<html><body>partial</body></html>'
+    body = (
+        "<div style='display: none' data-target-iframe-uuid=\"aaa\" "
+        f'data-command="close" data-content="{esc(small)}"></div>'
+        "<div style='display: none' data-target-iframe-uuid=\"bbb\" "
+        f'data-command="close" data-content="{esc(inner)}"></div>'
+    )
+    doc = google_http.canvas_document(body)
+    assert doc is not None and doc["uuid"] == "bbb"
+    assert doc["html"] == inner
+    assert doc["chars"] == len(inner)
+    assert google_http.canvas_document("<html>no canvas here</html>") is None

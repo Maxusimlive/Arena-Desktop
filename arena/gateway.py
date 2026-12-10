@@ -158,7 +158,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return
         self._json(202, {"ok": True, "job_id": accepted})
 
-    # ---------- Qwen bridge: public inbox / outbox (inbox token, not pairing) ----------
+    # ---------- public inbox / outbox (remote agent bridge, inbox token) ----------
     def _inbox_token_candidate(self) -> str:
         candidate = self.headers.get("X-Inbox-Token") or ""
         if not candidate and "?" in self.path:
@@ -284,8 +284,8 @@ class GatewayManager:
         # which resolves the address from Arena's side anyway.
         self._tunnel_registered = False
         self._public_check: Optional[str] = None
-        # v6.15.0 Qwen bridge: a second, LOW-privilege token for a public
-        # inbox. A remote web agent (a chat.qwen.ai sandbox, proved to have
+        # v6.15.0: a second, LOW-privilege token for a public
+        # inbox. A remote web agent (a sandbox, proved to have
         # bash and outbound network on 07.12.2026) may QUEUE jobs with it;
         # by default a queued job then passes the same PermissionBroker as any
         # arena tool (the person's arena.ai permissions), or waits for a manual
@@ -342,7 +342,7 @@ class GatewayManager:
         except Exception:
             pass
 
-    # ---------- Qwen bridge: inbox / outbox ----------
+    # ---------- inbox / outbox (remote agent bridge) ----------
     def inbox_token(self) -> str:
         with self._lock:
             return self._inbox_token

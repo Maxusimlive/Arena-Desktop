@@ -326,12 +326,11 @@ def _accounts_view(probe: Dict[str, Any]) -> Dict[str, Any]:
     result = probe.get("result") or {}
     state = probe.get("state") or "idle"
     if state != "done":
-        return {"state": state, "arena": None, "google": None, "qwen": None,
+        return {"state": state, "arena": None, "google": None,
                 "error": probe.get("error"), "detail": ""}
     return {"state": "done",
             "arena": bool(result.get("arena_signed_in")),
             "google": bool(result.get("google_signed_in")),
-            "qwen": bool(result.get("qwen_signed_in")),
             "error": None,
             "detail": str(result.get("detail") or "")}
 
@@ -372,19 +371,11 @@ def account_checks(accounts: Optional[Dict[str, Any]] = None) -> List[Dict[str, 
     blocked = accounts.get("state") == "done" and not (
         accounts.get("arena") or accounts.get("google"))
     detail = str(accounts.get("detail") or accounts.get("error") or "")
-    qwen_detail = detail
-    if accounts.get("qwen") is True:
-        qwen_detail = "Qwen web session present."
     return [
         _account_row("arena", "arena.ai account", accounts.get("arena"),
                      str(accounts.get("state") or "idle"), detail, blocked),
         _account_row("google", "Google account (Google AI mode)", accounts.get("google"),
                      str(accounts.get("state") or "idle"), detail, blocked),
-        # Qwen is optional and never gates startup: pass blocked=False so an
-        # absent session reads as a warning with a sign-in button, not an error.
-        _account_row("qwen", "Qwen account (chat.qwen.ai — free web brain)",
-                     accounts.get("qwen"), str(accounts.get("state") or "idle"),
-                     qwen_detail, False),
     ]
 
 

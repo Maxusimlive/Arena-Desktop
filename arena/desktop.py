@@ -324,7 +324,7 @@ class JsBridge:
         """Open one of this app's own pages in a NEW in-app window.
 
         window.open(path, '_blank') from a WebView2 window escapes to the
-        external browser (that is why the Qwen console kept landing outside
+        external browser (that is why sign-in consoles kept landing outside
         the app). This creates a real second app window on the same local
         server instead, so the page stays inside Arena Desktop.
         """

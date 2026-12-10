@@ -1072,6 +1072,7 @@ class GoogleHTTP:
                  url.rsplit("/", 1)[-1], len(params), bool(image and image.get("vsrid")))
         stream = self._get(url, params=params, headers=ASYNC_HEADERS)
         body = stream.text or ""
+        canvas = canvas_document(body)
         text = answer_markdown(body)
         if image and image.get("vsrid") and image_ref_expired(text):
             # Not an answer: the quoted blob is gone or lives in another
@@ -1101,6 +1102,7 @@ class GoogleHTTP:
             "elapsed": round(time.time() - started, 1),
             "query": query,
             "image": bool(image and image.get("vsrid")),
+            "canvas": canvas,
         }
 
     def threads(self, limit: int = 40) -> List[dict]:
@@ -1139,6 +1141,36 @@ class GoogleHTTP:
         return items[:limit]
 
 
+_CANVAS_CARRIER_RE = re.compile(
+    r'data-target-iframe-uuid="(?P<uuid>[^"]*)"\s*'
+    r'(?:data-command="(?P<cmd>[^"]*)"\s*)?'
+    r'data-content="(?P<html>[^"]*)"')
+
+
+def canvas_document(body: str) -> Optional[dict]:
+    """The newest Canvas artifact inside an AI-mode response body.
+
+    A Canvas update streams as a hidden carrier div whose ``data-content``
+    attribute holds a whole HTML document, entity-escaped (HAR 26-12-10:
+    ``genwidget``/``widgetlibs`` runtime, ``lns_mode=cvst`` threads). The
+    biggest carrier wins because chunks re-send the document as it grows.
+    This is the output half of the file-as-prompt loop: a long prompt rides
+    in as an attachment (v6.15.6), a long artifact rides out as Canvas html.
+    """
+    if not body or "data-target-iframe-uuid" not in body:
+        return None
+    best: Optional[dict] = None
+    for match in _CANVAS_CARRIER_RE.finditer(body):
+        doc = _html.unescape(match.group("html") or "")
+        if len(doc) < 40 or not doc.lstrip()[:1].startswith("<"):
+            continue
+        if best is None or len(doc) > best["chars"]:
+            best = {"uuid": match.group("uuid") or "",
+                    "command": match.group("cmd") or "",
+                    "html": doc, "chars": len(doc)}
+    return best
+
+
 def thread_answer(cookie: str, mtid: str, query: str, *, hl: str = "ru",
                   session=None) -> dict:
     """Read one saved thread back out of Google (used by the history import)."""
@@ -1151,4 +1183,5 @@ def thread_answer(cookie: str, mtid: str, query: str, *, hl: str = "ru",
     stream = client._get(FOLWR_URL, params=folwr_params(query, tokens, hl),
                          headers=ASYNC_HEADERS)
     body = stream.text or ""
-    return {"text": answer_markdown(body), "sources": answer_sources(body)}
+    return {"text": answer_markdown(body), "sources": answer_sources(body),
+            "canvas": canvas_document(body)}

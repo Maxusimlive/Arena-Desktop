@@ -76,8 +76,7 @@
       btn.addEventListener('click', () => install(check, btn));
       row.appendChild(btn);
     } else if (check.signin) {
-      const label = check.id === 'google' ? 'Sign in to Google'
-        : check.id === 'qwen' ? 'Sign in to Qwen' : 'Sign in to Arena';
+      const label = check.id === 'google' ? 'Sign in to Google' : 'Sign in to Arena';
       const btn = el('button', 'primary', label);
       btn.title = 'Opens its own window — your settings stay as they are';
       btn.addEventListener('click', () => signIn(check, btn));
@@ -190,9 +189,7 @@
     busy = true;
     hintEl.textContent = check.id === 'google'
       ? 'Opening the Google window — sign in there; this screen notices by itself.'
-      : check.id === 'qwen'
-        ? 'Opening the Qwen window — sign in there; the session is lifted automatically, nothing to paste.'
-        : 'Opening the arena.ai window — sign in there; this screen notices by itself.';
+      : 'Opening the arena.ai window — sign in there; this screen notices by itself.';
     try {
       await api('/api/bootstrap/signin', { which: check.signin });
     } catch (error) {

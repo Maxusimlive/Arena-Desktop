@@ -4937,7 +4937,7 @@ def test_google_track_sends_the_picture_to_google(web, monkeypatch):
             calls["upload"] = (len(blob), mime)
             return {"vsrid": "VS", "gsessionid": "GS", "mime": "image/png", "bytes": len(blob)}
 
-        def ask(self, query, image=None, mtid=None):
+        def ask(self, query, image=None, mtid=None, resume=None):
             calls["ask"] = {"query": query, "image": image}
             return {"text": "Да, я вижу изображение.", "sources": [], "chars": 24,
                     "elapsed": 0.4, "query": query, "image": bool(image)}
@@ -4976,7 +4976,7 @@ def test_google_track_answers_as_text_when_the_upload_fails(web, monkeypatch):
             raise google_http.GoogleHTTPError("lens_session_http_403",
                                               "Google's upload service answered HTTP 403.")
 
-        def ask(self, query, image=None, mtid=None):
+        def ask(self, query, image=None, mtid=None, resume=None):
             assert image is None, "a failed upload must not be quoted as sent"
             return {"text": "Ответ без картинки.", "sources": [], "chars": 18,
                     "elapsed": 0.3, "query": query, "image": False}
@@ -5065,7 +5065,7 @@ class ThrottledGoogle:
         return {"vsrid": "JAR-VSRID", "gsessionid": "JAR-SESSION", "mime": mime,
                 "bytes": len(blob), "via": "http"}
 
-    def ask(self, query, image=None, mtid=None):
+    def ask(self, query, image=None, mtid=None, resume=None):
         from arena import google_http
         raise google_http.GoogleHTTPError("throttled", "Google is showing its JS check.")
 

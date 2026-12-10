@@ -1024,7 +1024,7 @@ class GoogleHTTP:
         return info
 
     def ask(self, query: str, image: Optional[dict] = None,
-            mtid: Optional[str] = None) -> dict:
+            mtid: Optional[str] = None, resume: Optional[dict] = None) -> dict:
         """One AI mode answer: ``{"text", "sources", "chars", "elapsed"}``.
 
         With ``image`` (as returned by :meth:`upload_image`) the question goes
@@ -1074,6 +1074,20 @@ class GoogleHTTP:
             url, params = FOLIF_URL, folif_params(query, tokens, self.hl, image)
         else:
             url, params = FOLWR_URL, folwr_params(query, tokens, self.hl)
+        if resume and resume.get("mstk"):
+            # Thread continuation over pure HTTPS (v6.2.3). The follow-up
+            # submit captured in HAR 26-12-10 carries, on top of the page
+            # tokens, the thread's own binding: mstk (handed out per thread by
+            # AimThreadsService/ListThreads) plus the cs/csuir/category resume
+            # pair. Without them Google opens a fresh thread per question -
+            # that was the "two chats for two messages" behaviour. elrc, the
+            # stream token the page JS mints in memory, is deliberately left
+            # out: submits without it are what the verify step in the app
+            # confirms or rejects, thread by thread.
+            params["mstk"] = str(resume["mstk"])
+            params["cs"] = "1"
+            params["csuir"] = str(resume.get("csuir") or "1")
+            params["category"] = "search-20%d" % (int(resume.get("turn") or 1))
         LOG.info("google ask: %s (%s params, image=%s)",
                  url.rsplit("/", 1)[-1], len(params), bool(image and image.get("vsrid")))
         stream = self._get(url, params=params, headers=ASYNC_HEADERS)
@@ -1134,17 +1148,38 @@ class GoogleHTTP:
                         and node[0][0].startswith("AUtExf")
                         and isinstance(node[1], str) and node[1].strip()):
                     mtid = node[0][1]
+                    mstk = node[0][0]
                     title = _squash(node[1])[:120]
                     if mtid not in seen:
                         seen.add(mtid)
                         url = SEARCH_URL + "?" + urllib.parse.urlencode(
                             {"q": title, "udm": "50", "hl": self.hl, "mtid": mtid})
-                        items.append({"title": title, "url": url, "mtid": mtid})
+                        items.append({"title": title, "url": url, "mtid": mtid,
+                                      "mstk": mstk,
+                                      "csuir": _pair_value(node, "csuir")})
                 for child in node:
                     walk(child)
 
         walk(data)
         return items[:limit]
+
+
+def _pair_value(node, name: str) -> Optional[str]:
+    """Value of a ``[name, value]`` pair inside a ListThreads entry.
+
+    Every thread entry ends with its resume pairs - ``[["mtid", ...],
+    ["csuir", ...], ["mstk", ...]]`` (HAR 26-12-10) - the exact params the
+    site replays to continue that thread.
+    """
+    if isinstance(node, list):
+        if (len(node) == 2 and node[0] == name and isinstance(node[1], str)
+                and node[1].strip()):
+            return node[1]
+        for child in node:
+            found = _pair_value(child, name)
+            if found:
+                return found
+    return None
 
 
 _CANVAS_CARRIER_RE = re.compile(

@@ -326,3 +326,32 @@ def test_search_url_can_pin_a_thread():
     url = google_ai.GoogleEngine.search_url("привет", "ru", mtid="MTID123")
     assert "mtid=MTID123" in url
     assert "udm=50" in url and "hl=ru" in url
+
+
+THREADS_BODY = (")]}'\n\n"
+                '[[[["AUtExfTOKEN123","MTID456"],"Thread title",null,0,null,'
+                '[1,2],[3,4],null,null,null,"last q",2,"last q",null,null,null,'
+                'null,1,0,null,"first q","Thread title",[["mtid","MTID456"],'
+                '["csuir","1"],["mstk","AUtExfTOKEN123"]]]]]')
+
+
+def test_threads_exposes_resume_pairs():
+    """v6.2.3: ListThreads hands out the wire binding (mstk/csuir) per thread."""
+    session = FakeSession([FakeResponse(THREADS_BODY)])
+    client = gh.GoogleHTTP(COOKIE, session=session)
+    items = client.threads(limit=5)
+    assert items and items[0]["mtid"] == "MTID456"
+    assert items[0]["mstk"] == "AUtExfTOKEN123"
+    assert items[0]["csuir"] == "1"
+
+
+def test_ask_resume_puts_thread_binding_on_submit():
+    """v6.2.3: a follow-up submit carries mstk/cs/csuir/category of its thread."""
+    session = FakeSession([FakeResponse(SEARCH_PAGE), FakeResponse(ANSWER_BODY)])
+    client = gh.GoogleHTTP(COOKIE, session=session)
+    client.ask("question", resume={"mstk": "AUtExfX", "csuir": "1", "turn": 2})
+    submit = session.calls[-1]
+    assert submit["params"]["mstk"] == "AUtExfX"
+    assert submit["params"]["cs"] == "1"
+    assert submit["params"]["csuir"] == "1"
+    assert submit["params"]["category"] == "search-202"

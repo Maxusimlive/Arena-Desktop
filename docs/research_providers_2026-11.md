@@ -2333,3 +2333,32 @@ notice на чат: follow-up откроет свежий тред, продол
 Arena-Desktop.exe. HTTPS остаётся путём первого вопроса и fallback'ом, если
 окно не смогло ответить.
 Тест: `test_search_url_can_pin_a_thread`. Тесты: 620 passed / 30 skipped.
+
+---
+
+## Дополнение 22 (v6.2.3): продолжение треда чисто по HTTPS, без скрытого окна
+
+**Проба консоли (25-11-26, сниппет-шпион):** в момент клика по отправке в живом
+DOM **ноль** узлов `[data-async-elrc]` (`dom_attr_now: ""`, `equal: false`) —
+elrc mint'ится из памяти их JS и на провод в пригодном виде не выходит. Значит
+продолжение через elrc невозможно без исполнения их кода.
+
+**Но привязка треда на проводе есть и без elrc:** submit follow-up'а в HAR
+26-12-10 несёт `mstk` + `cs` + `csuir` + `category=search-20N`, а
+`AimThreadsService/ListThreads` отдаёт по каждому треду его resume-пары
+`[["mtid",…],["csuir",…],["mstk",…]]` (mstk = `node[0][0]` записи треда).
+elrc в submit'е — stream-токен опросов; submit без него и есть проверяемая
+гипотеза v6.2.3.
+
+**Реализация (v6.2.3, оконный маршрут v6.2.2 удалён по вето пользователя):**
+- `threads()` возвращает `mstk` и `csuir` вместе с `mtid` (helper `_pair_value`);
+- `ask(..., resume={"mstk","csuir","turn"})` кладёт на submit `mstk`, `cs=1`,
+  `csuir`, `category=search-20<turn>`;
+- app: `_GOOGLE_CHAT_RESUME[chat_id]` создаётся при привязке первого вопроса
+  (turn=1); после каждого resume-ответа проверка: верхний тред ListThreads ==
+  наш mtid → `turn += 1`; другой mtid → чат перебINDится на новый тред
+  (его пары пришли тем же вызовом) + одноразовый notice «Google открыл свежий
+  тред… чат привязан к новому»;
+- HTTPS остаётся единственным маршрутом google-трека; окна — только авторизация.
+Тесты: `test_threads_exposes_resume_pairs`,
+`test_ask_resume_puts_thread_binding_on_submit`. Тесты: 622 passed / 30 skipped.

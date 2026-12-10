@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.2.2"
+APP_VERSION = "6.2.3"
 
 # How many Arena message ids a chat remembers for the stream replay guard.
 # It used to be 40, which a single backlog cycle (899 records in the field)
@@ -10334,7 +10334,7 @@ class _GoogleDeadline(RuntimeError):
 
 
 def _google_ask_with_deadline(client, query: str, budget: float = None, image=None,
-                                mtid: str = None):
+                                mtid: str = None, resume: dict = None):
     """``client.ask`` with a hard ceiling on wall-clock time.
 
     ``requests`` timeouts bound a single socket operation, not a whole turn:
@@ -10348,8 +10348,8 @@ def _google_ask_with_deadline(client, query: str, budget: float = None, image=No
 
     def work():
         try:
-            box["result"] = (client.ask(query, image=image, mtid=mtid) if image
-                               else client.ask(query, mtid=mtid))
+            box["result"] = (client.ask(query, image=image, mtid=mtid, resume=resume)
+                               if image else client.ask(query, mtid=mtid, resume=resume))
         except BaseException as exc:  # handed back to the caller below
             box["error"] = exc
 
@@ -10417,7 +10417,10 @@ def _google_download_image(item, limit: int = None):
 # thread per message); the mtid of the thread a chat opened is remembered here
 # and pinned onto every follow-up ask.
 _GOOGLE_CHAT_MTID: dict = {}
-_GOOGLE_NO_WINDOW_WARNED: set = set()
+# chat_id -> {"mtid", "mstk", "csuir", "turn"}: the wire binding of the
+# thread this chat continues (ListThreads resume pairs, HAR 26-12-10).
+_GOOGLE_CHAT_RESUME: dict = {}
+_GOOGLE_CHAT_FORKED: set = set()
 
 
 def _google_save_canvas(chat_id: str, canvas: dict) -> Optional[dict]:
@@ -10496,6 +10499,11 @@ def _google_track_stream(chat_id, message, attachments=None):
         sources = []
         canvas = None
         mtid = _GOOGLE_CHAT_MTID.get(chat_id) or None
+        resume = _GOOGLE_CHAT_RESUME.get(chat_id) or None
+        if resume and not resume.get("mstk"):
+            resume = None
+        if resume and resume.get("mtid"):
+            mtid = str(resume["mtid"])
         http_error = None
         image_ref = None
 
@@ -10536,42 +10544,16 @@ def _google_track_stream(chat_id, message, attachments=None):
                     yield _sse({"type": "notice", "model": "a",
                                 "text": f"The picture did not reach Google "
                                         f"({type(exc).__name__}) — the question was sent as text only."})
-            # v6.2.2: a follow-up inside a bound Google thread goes through the
-            # live window. Google's page JS mints the elrc continuation token
-            # client-side - it never appears in any response body (HAR
-            # 26-12-10: every follow-up carries a fresh elrc that no captured
-            # response contains), so pure HTTPS can only open fresh threads.
-            # The window types into the thread page's own composer, and the
-            # page continues the thread exactly as a person would.
-            if mtid and not answer:
-                engine = _google_engine()
-                if engine is not None and getattr(engine, "window", None) is not None:
-                    yield _sse({"type": "notice", "model": "a",
-                                "text": "Continuing this Google thread in the Google window…"})
-                    try:
-                        engine.load(engine.search_url(effective, hl, mtid=mtid))
-                        time.sleep(0.8)
-                        engine.wait_ready(20.0)
-                        for ev in engine.ask(effective, first=False, hl=hl):
-                            et = ev.get("type")
-                            if et == "stage":
-                                yield _sse({"type": "agent", "stage": ev.get("text") or ""})
-                            elif et == "text":
-                                answer = ev.get("text") or ""
-                            elif et == "error":
-                                http_error = google_http.GoogleHTTPError(
-                                    ev.get("code") or "window",
-                                    ev.get("message") or "The Google window could not answer.")
-                    except Exception as exc:
-                        LOG.exception("google window follow-up crashed")
-                        http_error = google_http.GoogleHTTPError(
-                            "window", f"{type(exc).__name__}: {exc}")
-                elif chat_id not in _GOOGLE_NO_WINDOW_WARNED:
-                    _GOOGLE_NO_WINDOW_WARNED.add(chat_id)
-                    yield _sse({"type": "notice", "model": "a",
-                                "text": "This build has no Google window, so the follow-up opens a "
-                                        "fresh Google thread. In Arena-Desktop.exe the same chat "
-                                        "continues the original thread."})
+            # v6.2.3: thread continuation over pure HTTPS, no hidden window.
+            # The follow-up submit captured in HAR 26-12-10 binds the question
+            # to its thread with mstk + cs + csuir + category (mstk is handed
+            # out per thread by AimThreadsService/ListThreads); those ride on
+            # the submit below via ``resume``. elrc - the stream token the page
+            # JS mints in memory, absent from every response body and from the
+            # live DOM at click time (console probe 26-11-25) - is left out on
+            # purpose: the verify step after the answer confirms per thread
+            # whether Google continued or forked, and rebinds the chat if it
+            # forked, loudly, once.
             if not answer:
                 yield _sse({"type": "agent", "stage": "Google AI mode is writing…"})
                 # A turn must never be able to sit here forever: the browser shows
@@ -10579,7 +10561,7 @@ def _google_track_stream(chat_id, message, attachments=None):
                 # and its expiry is reported like any other Google error.
                 try:
                     result = _google_ask_with_deadline(client, effective, image=image_ref,
-                                                       mtid=mtid)
+                                                       mtid=mtid, resume=resume)
                 except google_http.GoogleHTTPError as exc:
                     LOG.info("google http turn failed: %s", exc.code)
                     http_error = exc
@@ -10603,16 +10585,55 @@ def _google_track_stream(chat_id, message, attachments=None):
                              bool(canvas))
                     if answer and not mtid:
                         # First question of this chat: Google just opened a thread
-                        # for it. The newest thread in the list is that one.
+                        # for it. The newest thread in the list is that one, and
+                        # its entry carries the resume pairs (mstk/csuir) that
+                        # bind every follow-up to it on the wire (v6.2.3).
                         try:
                             top = (client.threads(limit=1) or [{}])[0]
                             mtid = str(top.get("mtid") or "") or None
                             if mtid:
                                 _GOOGLE_CHAT_MTID[chat_id] = mtid
-                                LOG.info("google thread bound: chat %s -> mtid %s",
-                                         chat_id[:8], mtid)
+                                _GOOGLE_CHAT_RESUME[chat_id] = {
+                                    "mtid": mtid,
+                                    "mstk": str(top.get("mstk") or "") or None,
+                                    "csuir": str(top.get("csuir") or "") or None,
+                                    "turn": 1,
+                                }
+                                LOG.info("google thread bound: chat %s -> mtid %s (mstk=%s)",
+                                         chat_id[:8], mtid,
+                                         bool(_GOOGLE_CHAT_RESUME[chat_id]["mstk"]))
                         except Exception:
                             LOG.debug("google mtid discovery failed", exc_info=True)
+                    if answer and resume:
+                        # Did Google really continue the thread? The newest thread
+                        # of the list is the one the last question went to: same
+                        # mtid = continued; another mtid = Google forked despite
+                        # the token, so rebind the chat to the new thread (its
+                        # resume pairs arrived in the same list call) and say so
+                        # once instead of forking silently every turn.
+                        try:
+                            top = (client.threads(limit=1) or [{}])[0]
+                            top_mtid = str(top.get("mtid") or "") or None
+                            if top_mtid and top_mtid != resume.get("mtid"):
+                                mtid = top_mtid
+                                resume = {"mtid": top_mtid,
+                                          "mstk": str(top.get("mstk") or "") or None,
+                                          "csuir": str(top.get("csuir") or "") or None,
+                                          "turn": 1}
+                                _GOOGLE_CHAT_MTID[chat_id] = top_mtid
+                                _GOOGLE_CHAT_RESUME[chat_id] = resume
+                                if chat_id not in _GOOGLE_CHAT_FORKED:
+                                    _GOOGLE_CHAT_FORKED.add(chat_id)
+                                    yield _sse({"type": "notice", "model": "a",
+                                                "text": "Google opened a fresh thread for this "
+                                                        "follow-up despite the thread token — the "
+                                                        "chat is now bound to the new thread, and "
+                                                        "the next follow-ups will continue it."})
+                            else:
+                                resume["turn"] = int(resume.get("turn") or 1) + 1
+                                _GOOGLE_CHAT_RESUME[chat_id] = resume
+                        except Exception:
+                            LOG.debug("google thread verify failed", exc_info=True)
 
             # A picture blob belongs to the session that uploaded it and does
             # not live long. When the only problem is Google's rate limit, the
@@ -10631,7 +10652,7 @@ def _google_track_stream(chat_id, message, attachments=None):
                 time.sleep(3.5)
                 try:
                     result = _google_ask_with_deadline(client, effective, image=image_ref,
-                                                       mtid=mtid)
+                                                       mtid=mtid, resume=resume)
                 except google_http.GoogleHTTPError as exc:
                     LOG.info("google http retry %d failed: %s", retry, exc.code)
                     http_error = exc

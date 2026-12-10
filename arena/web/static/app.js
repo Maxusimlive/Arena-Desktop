@@ -3831,7 +3831,7 @@ You can start with a more structured option: one script, short captions, and a c
     if (integrationChip) {
       // The same chip opens the panel that belongs to the track: Agent
       // integration for Arena, Config for API mode, nothing for Google.
-      integrationChip.hidden = next === 'google';
+      integrationChip.hidden = false;
       const label = integrationChip.querySelector('.chip-label');
       if (label) label.textContent = next === 'own' ? 'Config' : 'Agent integration';
       integrationChip.setAttribute('aria-label', next === 'own' ? 'Config' : 'Agent integration');
@@ -9357,6 +9357,7 @@ You can start with a more structured option: one script, short captions, and a c
   // pointer rides inline instead. Widgets are the mirror image of this on the
   // output side (see docs/research_providers_2026-11.md, Дополнение 18).
   const PLATFORM_INLINE_CHARS = 8192;
+  const GOOGLE_MAX_QUERY = 1800;  // mirrors google_http.MAX_QUERY
 
   function liftLongPromptToAttachment(text) {
     if (state.track !== 'arena' || !attachmentsAllowedHere()) return text;
@@ -9586,6 +9587,16 @@ You can start with a more structured option: one script, short captions, and a c
       toast('Video prompts can be up to 2,500 characters. Shorten the prompt and send again.', 'warning', 'Prompt too long');
       return;
     }
+    if (state.track === 'google' && text.length > GOOGLE_MAX_QUERY) {
+      // Google's HTTPS transport caps the question (google_http.MAX_QUERY), and
+      // Google has no document channel for text files - only pictures. So the
+      // file-as-prompt lift of the Arena track cannot apply here: warn loudly
+      // instead of silently shipping a truncated question.
+      toast(`Google AI mode takes questions up to ${GOOGLE_MAX_QUERY.toLocaleString('en-US')} characters `
+            + 'and accepts pictures, not text files. Shorten the prompt, or send it in an Arena mode, '
+            + 'where a long prompt rides as a file attachment.', 'warning', 'Prompt too long for Google');
+      return;
+    }
     if (state.historyLoading) {
       toast("Wait for the dialog history to load.", 'info');
       return;
@@ -9673,7 +9684,8 @@ You can start with a more structured option: one script, short captions, and a c
       // Workspace Sync: the composer switch decides whether models get the
       // automatic folder-tools loop on this computer. It applies to Direct,
       // Side by Side, Battle and the Local Agent alike.
-      body.tools = state.track === 'arena' ? Boolean(state.directTools) : false;
+      body.tools = (state.track === 'arena' || state.track === 'google')
+        ? Boolean(state.directTools) : false;
       // Only Direct and Side by Side have user-chosen models.  Battle sends
       // no ids, Video is Battle-only, and Agent is always automatic.
       // Google AI mode has no model chooser of its own: the request is just

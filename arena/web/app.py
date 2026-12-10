@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.2.0"
+APP_VERSION = "6.2.1"
 
 # How many Arena message ids a chat remembers for the stream replay guard.
 # It used to be 40, which a single backlog cycle (899 records in the field)
@@ -10333,7 +10333,8 @@ class _GoogleDeadline(RuntimeError):
     """The turn spent its whole budget without an answer."""
 
 
-def _google_ask_with_deadline(client, query: str, budget: float = None, image=None):
+def _google_ask_with_deadline(client, query: str, budget: float = None, image=None,
+                                mtid: str = None):
     """``client.ask`` with a hard ceiling on wall-clock time.
 
     ``requests`` timeouts bound a single socket operation, not a whole turn:
@@ -10347,7 +10348,8 @@ def _google_ask_with_deadline(client, query: str, budget: float = None, image=No
 
     def work():
         try:
-            box["result"] = client.ask(query, image=image) if image else client.ask(query)
+            box["result"] = (client.ask(query, image=image, mtid=mtid) if image
+                               else client.ask(query, mtid=mtid))
         except BaseException as exc:  # handed back to the caller below
             box["error"] = exc
 
@@ -10408,6 +10410,13 @@ def _google_download_image(item, limit: int = None):
     if not blob:
         raise google_http.GoogleHTTPError("empty_image", "The picture arrived empty.")
     return blob, str(item.get("contentType") or "")
+
+
+# v6.2.1: one Google AI-mode thread per our chat. The HTTPS transport used to
+# start a fresh thread on every question (the Google window filled with one
+# thread per message); the mtid of the thread a chat opened is remembered here
+# and pinned onto every follow-up ask.
+_GOOGLE_CHAT_MTID: dict = {}
 
 
 def _google_save_canvas(chat_id: str, canvas: dict) -> Optional[dict]:
@@ -10485,6 +10494,7 @@ def _google_track_stream(chat_id, message, attachments=None):
         answer = ""
         sources = []
         canvas = None
+        mtid = _GOOGLE_CHAT_MTID.get(chat_id) or None
         http_error = None
         image_ref = None
 
@@ -10530,7 +10540,8 @@ def _google_track_stream(chat_id, message, attachments=None):
             # a spinning card until *something* arrives, so the wait is bounded
             # and its expiry is reported like any other Google error.
             try:
-                result = _google_ask_with_deadline(client, effective, image=image_ref)
+                result = _google_ask_with_deadline(client, effective, image=image_ref,
+                                                   mtid=mtid)
             except google_http.GoogleHTTPError as exc:
                 LOG.info("google http turn failed: %s", exc.code)
                 http_error = exc
@@ -10552,6 +10563,18 @@ def _google_track_stream(chat_id, message, attachments=None):
                 LOG.info("google http answer: %s chars in %ss, %s sources, canvas=%s",
                          result.get("chars"), result.get("elapsed"), len(sources),
                          bool(canvas))
+                if answer and not mtid:
+                    # First question of this chat: Google just opened a thread
+                    # for it. The newest thread in the list is that one.
+                    try:
+                        top = (client.threads(limit=1) or [{}])[0]
+                        mtid = str(top.get("mtid") or "") or None
+                        if mtid:
+                            _GOOGLE_CHAT_MTID[chat_id] = mtid
+                            LOG.info("google thread bound: chat %s -> mtid %s",
+                                     chat_id[:8], mtid)
+                    except Exception:
+                        LOG.debug("google mtid discovery failed", exc_info=True)
 
             # A picture blob belongs to the session that uploaded it and does
             # not live long. When the only problem is Google's rate limit, the
@@ -10569,7 +10592,8 @@ def _google_track_stream(chat_id, message, attachments=None):
                                     f"({retry}/2) in the session that uploaded the picture."})
                 time.sleep(3.5)
                 try:
-                    result = _google_ask_with_deadline(client, effective, image=image_ref)
+                    result = _google_ask_with_deadline(client, effective, image=image_ref,
+                                                       mtid=mtid)
                 except google_http.GoogleHTTPError as exc:
                     LOG.info("google http retry %d failed: %s", retry, exc.code)
                     http_error = exc

@@ -4937,7 +4937,7 @@ def test_google_track_sends_the_picture_to_google(web, monkeypatch):
             calls["upload"] = (len(blob), mime)
             return {"vsrid": "VS", "gsessionid": "GS", "mime": "image/png", "bytes": len(blob)}
 
-        def ask(self, query, image=None):
+        def ask(self, query, image=None, mtid=None):
             calls["ask"] = {"query": query, "image": image}
             return {"text": "Да, я вижу изображение.", "sources": [], "chars": 24,
                     "elapsed": 0.4, "query": query, "image": bool(image)}
@@ -4976,7 +4976,7 @@ def test_google_track_answers_as_text_when_the_upload_fails(web, monkeypatch):
             raise google_http.GoogleHTTPError("lens_session_http_403",
                                               "Google's upload service answered HTTP 403.")
 
-        def ask(self, query, image=None):
+        def ask(self, query, image=None, mtid=None):
             assert image is None, "a failed upload must not be quoted as sent"
             return {"text": "Ответ без картинки.", "sources": [], "chars": 18,
                     "elapsed": 0.3, "query": query, "image": False}
@@ -5065,7 +5065,7 @@ class ThrottledGoogle:
         return {"vsrid": "JAR-VSRID", "gsessionid": "JAR-SESSION", "mime": mime,
                 "bytes": len(blob), "via": "http"}
 
-    def ask(self, query, image=None):
+    def ask(self, query, image=None, mtid=None):
         from arena import google_http
         raise google_http.GoogleHTTPError("throttled", "Google is showing its JS check.")
 
@@ -5779,7 +5779,7 @@ def test_a_rate_limited_picture_turn_retries_the_session_that_uploaded_it():
     block = src[start:start + 1900]
     assert "retrying over HTTPS" in block
     assert 'http_error.code == "throttled" and retry < 2' in block
-    assert "_google_ask_with_deadline(client, effective, image=image_ref)" in block
+    assert "_google_ask_with_deadline(client, effective, image=image_ref" in block
     assert "http_error = None" in block
 
 

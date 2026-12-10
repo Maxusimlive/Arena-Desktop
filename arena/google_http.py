@@ -1023,7 +1023,8 @@ class GoogleHTTP:
             info.update(_account_label(body))
         return info
 
-    def ask(self, query: str, image: Optional[dict] = None) -> dict:
+    def ask(self, query: str, image: Optional[dict] = None,
+            mtid: Optional[str] = None) -> dict:
         """One AI mode answer: ``{"text", "sources", "chars", "elapsed"}``.
 
         With ``image`` (as returned by :meth:`upload_image`) the question goes
@@ -1036,8 +1037,13 @@ class GoogleHTTP:
         if len(query) > MAX_QUERY:
             query = query[:MAX_QUERY].rsplit(" ", 1)[0]
         started = time.time()
-        page = self._get(SEARCH_URL, params={"q": query, "udm": "50", "hl": self.hl},
-                         headers=DOC_HEADERS)
+        page_params = {"q": query, "udm": "50", "hl": self.hl}
+        if mtid:
+            # Follow-up inside an existing AI-mode thread: the mtid pins the
+            # tokens below to that thread, so Google continues it instead of
+            # opening a fresh one per question (v6.2.1).
+            page_params["mtid"] = mtid
+        page = self._get(SEARCH_URL, params=page_params, headers=DOC_HEADERS)
         if page.status_code != 200:
             raise GoogleHTTPError("http_" + str(page.status_code),
                                   f"Google answered with HTTP {page.status_code}.")

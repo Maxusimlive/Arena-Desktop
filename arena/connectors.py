@@ -629,6 +629,18 @@ class ConnectorManager:
                     }
             return out
 
+    def configured_servers(self) -> Dict[str, Dict[str, Any]]:
+        """The configured MCP server entries (user patch 26-12-10 shape)."""
+        return configured_servers(self.config_path)
+
+    def call_tool(self, server: str, tool_name: str, arguments=None,
+                  timeout: float = 90.0) -> str:
+        """Call one MCP tool by (server, tool) names (user patch 26-12-10 shape)."""
+        for entry in self.tool_map().values():
+            if entry.get("server") == server and entry.get("tool") == tool_name:
+                return self.call(entry["alias"], dict(arguments or {}))
+        return f"unknown mcp tool: {server}/{tool_name}"
+
     def call(self, alias: str, arguments: Dict[str, Any]) -> str:
         entry = self.tool_map().get(alias)
         if entry is None:

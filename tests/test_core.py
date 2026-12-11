@@ -4911,6 +4911,7 @@ def test_google_track_attaches_text_documents_and_reports_unreadable_ones(web, m
 
     fake = FakeGoogle()
     monkeypatch.setattr(appmod, "_google_http_client", lambda hl="", cookie="": fake)
+    monkeypatch.setattr(appmod.google_http, "GoogleHTTP", lambda *a, **k: fake)
 
     # 1. unreadable document: loud error, nothing asked
     monkeypatch.setattr(appmod, "_google_download_image",
@@ -4970,6 +4971,7 @@ def test_google_track_sends_the_picture_to_google(web, monkeypatch):
                     "elapsed": 0.4, "query": query, "image": bool(image)}
 
     monkeypatch.setattr(appmod, "_google_http_client", lambda hl="", cookie="": FakeGoogle())
+    monkeypatch.setattr(appmod.google_http, "GoogleHTTP", lambda *a, **k: FakeGoogle())
     monkeypatch.setattr(appmod, "_google_download_image",
                         lambda item, limit=None: b"\x89PNG fake bytes")
     attachment = [{"name": "photo.png", "contentType": "image/png",
@@ -5009,6 +5011,7 @@ def test_google_track_answers_as_text_when_the_upload_fails(web, monkeypatch):
                     "elapsed": 0.3, "query": query, "image": False}
 
     monkeypatch.setattr(appmod, "_google_http_client", lambda hl="", cookie="": FakeGoogle())
+    monkeypatch.setattr(appmod.google_http, "GoogleHTTP", lambda *a, **k: FakeGoogle())
     monkeypatch.setattr(appmod, "_google_download_image",
                         lambda item, limit=None: (b"\x89PNG bytes", "image/png"))
     r = c.post("/api/chat", json={
@@ -5107,6 +5110,7 @@ def _google_window_turn(web, monkeypatch, answers):
     monkeypatch.setattr(appmod, "GOOGLE_ENGINE", engine)
     monkeypatch.setattr(appmod, "_google_http_client",
                         lambda hl="", cookie="": ThrottledGoogle())
+    monkeypatch.setattr(appmod.google_http, "GoogleHTTP", lambda *a, **k: ThrottledGoogle())
     monkeypatch.setattr(appmod, "_google_download_image",
                         lambda item, limit=None: (GOOGLE_PNG, "image/png"))
     chat_id = "aaaaaaaa-bbbb-4ccc-8ddd-%012d" % len(answers)
@@ -6218,3 +6222,20 @@ def test_google_integration_panel_is_direct_style_without_gateway():
     assert "saveGooglePrefs({ supervisor: next })" not in js
     assert "const needsGateway = !supervisorTrack && activeMode === 'agent';" in js
     assert "Google AI Mode · Direct-style Loop" in js
+
+
+def test_google_js_interstitial_solver_and_tools_guide():
+    """v6.2.10: js_mode/cookie_refresher on the client, local JS solver, guide."""
+    from arena import agent as agent_mod
+    from arena import google_http as gh
+    cookie = ("NID=abc; SID=xyz; HSID=h; SSID=s; APISID=a; SAPISID=p; "
+              "__Secure-1PSID=one; __Secure-3PSID=two")
+    client = gh.GoogleHTTP(cookie, session=object(), js_mode="token_refresh")
+    assert client.js_mode == "token_refresh"
+    assert client.cookie_refresher is None
+    # no interstitial scripts in the page -> solver says False, no node spawn
+    plain = gh.GoogleHTTP(cookie, session=object())
+    assert plain.js_mode == "local_js"
+    assert plain._solve_js_interstitial("<html><body>hi</body></html>", "https://x") is False
+    guide = agent_mod.build_google_tools_guide("/tmp/ws")
+    assert "/tmp/ws" in guide and '<tool name="read_file">' in guide

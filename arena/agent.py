@@ -926,6 +926,42 @@ class LocalTools:
         return run_shell_command(prm.get("cmd") or "", cwd)
 
 
+def build_google_tools_guide(workspace: str = ".") -> str:
+    lines = [
+        f"[Внешний локальный парсер инструментов — рабочая папка: {workspace}]",
+        "К этому чату подключён локальный скрипт-парсер на компьютере пользователя. "
+        "У тебя нет прямого доступа к ОС, но парсер считывает XML-блоки <tool> из твоего ответа, "
+        "сам выполняет их на ПК пользователя и присылает тебе результат в следующем сообщении. "
+        "Не пиши, что не имеешь доступа к файлам или терминалу — просто выведи нужный тег <tool> "
+        "в конце ответа и остановись.",
+        "",
+        "Базовые файловые инструменты:",
+        '<tool name="list_dir"><path>.</path></tool>',
+        '<tool name="read_file"><path>путь_к_файлу</path></tool>',
+        '<tool name="write_file"><path>путь_к_файлу</path><content>полный текст</content></tool>',
+        '<tool name="run_command"><command>команда</command></tool>',
+    ]
+    try:
+        from arena.web import app as web_app
+        dc_note = web_app.DESKTOP_CONNECTORS.prompt_status_note()
+        if dc_note:
+            lines.append("\nВстроенные коннекторы (вызов через тег connector):")
+            lines.append('<tool name="connector" server="имя_коннектора" tool="имя_инструмента"><arguments>{"param": "val"}</arguments></tool>')
+            lines.append(dc_note)
+        mcp_servers = web_app.CONNECTORS.configured_servers() or {}
+        enabled_mcp = [
+            f"- {name}: инструменты {[t.get('name') for t in (srv.get('tools') or [])]}"
+            for name, srv in mcp_servers.items() if srv.get("enabled")
+        ]
+        if enabled_mcp:
+            lines.append("\nЛокальные MCP-серверы (вызов через тег mcp):")
+            lines.append('<tool name="mcp" server="имя_сервера" tool="имя_инструмента"><arguments>{"param": "val"}</arguments></tool>')
+            lines.extend(enabled_mcp)
+    except Exception:
+        pass
+    return "\n".join(lines)
+
+
 def run_tool(call: Dict[str, Any], conv: Dict[str, Any] = None,
              permission_mode: str = None) -> str:
     """Run one ``<tool>`` call from a model reply in the conversation workspace.
@@ -964,6 +1000,21 @@ def run_tool(call: Dict[str, Any], conv: Dict[str, Any] = None,
                                   timeout=120)
             out = (proc.stdout or "") + (proc.stderr or "")
             return (out or "(no output)") + f"\n[exit {proc.returncode}]"
+        if name == "connector":
+            from arena.web import app as web_app
+            srv = str(params.get("server") or call.get("server") or "")
+            tool_name = str(params.get("tool") or call.get("tool") or "")
+            raw_args = params.get("arguments") or params.get("args") or "{}"
+            args = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
+            return str(web_app.DESKTOP_CONNECTORS.call_connector_tool(srv, tool_name, args))
+        if name == "mcp":
+            from arena.web import app as web_app
+            srv = str(params.get("server") or call.get("server") or "")
+            tool_name = str(params.get("tool") or call.get("tool") or "")
+            raw_args = params.get("arguments") or params.get("args") or "{}"
+            args = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
+            res = web_app.CONNECTORS.call_tool(srv, tool_name, args)
+            return json.dumps(res, ensure_ascii=False) if not isinstance(res, str) else res
         return f"unknown tool: {name}"
     except Exception as exc:
         return f"tool {name} failed: {type(exc).__name__}: {exc}"

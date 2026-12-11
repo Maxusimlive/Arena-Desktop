@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.2.9"
+APP_VERSION = "6.2.10"
 
 # How many Arena message ids a chat remembers for the stream replay guard.
 # It used to be 40, which a single backlog cycle (899 records in the field)
@@ -993,6 +993,25 @@ def _google_scope() -> dict:
     """Settings stored for the Google track only."""
     scoped = load_config().get("google_settings")
     return dict(scoped) if isinstance(scoped, dict) else {}
+
+
+def _google_refresh_cookie_callback():
+    try:
+        eng = _google_engine()
+        if eng is not None and hasattr(eng, "read_cookies"):
+            fresh = eng.read_cookies()
+            if fresh and google_http.has_auth_cookie(fresh):
+                store = _google_accounts_load()
+                cur_id = store.get("current")
+                for acc in store.get("accounts") or []:
+                    if acc.get("id") == cur_id:
+                        acc["cookie"] = fresh
+                        _google_accounts_save(store)
+                        break
+                return fresh
+    except Exception:
+        pass
+    return None
 
 
 def _settings_value(key, default=None):
@@ -1879,6 +1898,7 @@ _SETTINGS_ALLOWLIST = frozenset({
     "pacing", "pacing_preset", "cheap_subagents", "multi_session_subagents",
     "account_failover", "tray_enabled", "layout", "arena_connectors_off",
     "memory_enabled", "persona", "show_reasoning", "auto_copy", "max_history", "browser",
+    "google_js_mode",
 })
 
 # Keys that mean something per track (they follow the mode switch); the rest
@@ -1889,7 +1909,7 @@ _TRACKED_SETTING_KEYS = frozenset({
     "gateway_servers", "gateway_workspace", "gateway_tunnel_protocol",
     "persona", "show_reasoning", "auto_copy", "auto_continue", "elo_enabled",
     "cheap_subagents", "multi_session_subagents", "account_failover", "pacing",
-    "pacing_preset", "browser", "agent_kind",
+    "pacing_preset", "browser", "agent_kind", "google_js_mode",
 })
 
 
@@ -10478,7 +10498,18 @@ def _google_track_stream(chat_id, message, attachments=None, tools: bool = False
         # needed for a normal turn. Cookies come from the window jar when one
         # is alive (v6.2.5): a stale exported set is what Google answers with
         # the JavaScript interstitial.
-        client = _google_http_client(hl=hl, cookie=_google_refresh_cookie(_google_engine()))
+        cookie = _google_refresh_cookie(_google_engine()) or _google_current_cookie()
+        g_js_mode = _google_scope().get("google_js_mode") or os.environ.get("ARENA_GOOGLE_JS_MODE") or "local_js"
+        try:
+            google_client = google_http.GoogleHTTP(
+                cookie,
+                hl=hl,
+                js_mode=g_js_mode,
+                cookie_refresher=_google_refresh_cookie_callback,
+            )
+        except google_http.GoogleHTTPError:
+            google_client = None
+        client = google_client
         if client is None:
             http_error = google_http.GoogleHTTPError(
                 "no_cookie",
@@ -10518,6 +10549,8 @@ def _google_track_stream(chat_id, message, attachments=None, tools: bool = False
                     "<tool name=\"run_command\"><command>команда</command></tool>\n"
                     "После вывода блока <tool> остановись и жди результат выполнения."
                 )
+                ws_path = str(conv.get("workspace") or _chosen_ws() or ".")
+                effective = (effective + "\n\n" + agent.build_google_tools_guide(ws_path)).strip()
             if pictures:
                 # Upload first: /async/folif needs the vsrid and the session id
                 # that the upload returns, so the picture has to be in Google's

@@ -2515,3 +2515,32 @@ auto-continuing на скрине = его retry), но его проза стр
   финальный текст цикла сохраняется вторым assistant-сообщением.
 Тесты: 632 passed / 30 skipped (тест документов переписан под новое
 поведение: unreadable → ошибка, utf-8 → блок в вопросе).
+
+---
+
+## Дополнение 29 (v6.2.10): пользовательский патч 2 — local_js-решатель интерстициала, коннекторы/MCP в tool-цикле
+
+Применён дословно:
+1. `GoogleHTTP.__init__(..., js_mode=None, cookie_refresher=None)`:
+   `js_mode` = параметр → `ARENA_GOOGLE_JS_MODE` → `local_js`;
+2. `GoogleHTTP._solve_js_interstitial(html, url)`: вытаскивает `<script>` с
+   cookie/sg_/location/btoa/atob, гоняет их в harness'е через `node -e`
+   (fallback quickjs), снимает выставленные cookie и доливает в сессию;
+3. блок токенов в `ask`: при interstitial сначала пробуем решить
+   (`local_js`) или обновить cookie (`token_refresh` + cookie_refresher),
+   перечитываем страницу, и только потом прежние throttled/human_check/no_tokens;
+4. `arena/agent.build_google_tools_guide(workspace)`: инструкция для Google с
+   файловыми тегами + коннекторы (`<tool name="connector" …>`) + включённые
+   MCP-серверы (`<tool name="mcp" …>`);
+5. `run_tool`: ветки `connector` (DESKTOP_CONNECTORS.call_connector_tool) и
+   `mcp` (CONNECTORS.call_tool) перед unknown tool;
+6. app.py: `google_js_mode` в allowlist/tracked настройках;
+   `_google_refresh_cookie_callback()` (читает jar окна через read_cookies,
+   пишет в аккаунт-стор); клиент google-хода строится конструктором
+   GoogleHTTP(cookie, hl, js_mode, cookie_refresher); при tools инструкция
+   дополняется build_google_tools_guide(ws_path).
+
+Связки вокруг дословных строк: `GoogleEngine.read_cookies()` (алиас
+cookies(tries=1)) под hasattr-проверку коллбэка; `ConnectorManager.
+configured_servers()` и `.call_tool(server, tool, args)` под формы вызова из
+патча (route через tool_map). Тесты: 633 passed / 30 skipped.

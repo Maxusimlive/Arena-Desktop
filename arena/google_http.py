@@ -880,7 +880,7 @@ class GoogleHTTP:
     """One Google AI mode turn per :meth:`ask`, straight over HTTPS."""
 
     def __init__(self, cookie: str, *, hl: str = "ru", timeout: float = DEFAULT_TIMEOUT,
-                 session=None):
+                 session=None, js_mode: Optional[str] = None, cookie_refresher=None):
         self.cookie = _clean_cookie_header(cookie)
         if not self.cookie:
             raise GoogleHTTPError("no_cookie", "No Google cookies are saved.")
@@ -888,10 +888,12 @@ class GoogleHTTP:
             raise GoogleHTTPError(
                 "no_auth_cookie",
                 "These cookies carry no Google session (SID, SSID, __Secure-1PSID). "
-                "Copy the whole Cookie request header from DevTools → Network.")
+                "Copy the whole Cookie request header from DevTools -> Network.")
         self.hl = (hl or "ru").strip() or "ru"
         self.timeout = float(timeout or DEFAULT_TIMEOUT)
         self.session = session or self._new_session()
+        self.js_mode = (js_mode or os.environ.get("ARENA_GOOGLE_JS_MODE") or "local_js").strip().lower()
+        self.cookie_refresher = cookie_refresher
 
     # -- plumbing --------------------------------------------------------
     def _new_session(self):
@@ -1023,6 +1025,53 @@ class GoogleHTTP:
             info.update(_account_label(body))
         return info
 
+    def _solve_js_interstitial(self, html: str, url: str) -> bool:
+        import shutil
+        import subprocess
+        scripts = re.findall(r"<script[^>]*>(.*?)</script>", html or "", flags=re.S | re.I)
+        js_code = "\n".join(s for s in scripts if any(k in s for k in ("cookie", "sg_", "location", "btoa", "atob")))
+        if not js_code.strip():
+            return False
+        harness = (
+            "const cookies = [];\n"
+            "const doc = { get cookie() { return cookies.join('; '); }, "
+            "set cookie(v) { const pair = String(v).split(';')[0].trim(); if (pair) cookies.push(pair); } };\n"
+            f"const win = {{ location: {{ href: {json.dumps(url)}, reload() {{}}, replace(u) {{ this.href = u; }}, assign(u) {{ this.href = u; }} }}, "
+            f"document: doc, navigator: {{ userAgent: {json.dumps(USER_AGENT)}, language: 'ru-RU', languages: ['ru-RU', 'ru', 'en'] }}, "
+            "setTimeout: (fn) => { try { if (typeof fn === 'function') fn(); } catch (e) {} return 1; }, clearTimeout: () => {} };\n"
+            "globalThis.window = win; globalThis.document = doc; globalThis.location = win.location; globalThis.navigator = win.navigator; globalThis.self = win;\n"
+            f"try {{\n{js_code}\n}} catch (e) {{}}\n"
+            "console.log('COOKIES_OUT:' + JSON.stringify(cookies));\n"
+        )
+        node = shutil.which("node")
+        if node:
+            try:
+                from arena.tools.mcp import _no_window_kwargs
+                kw = _no_window_kwargs()
+            except Exception:
+                kw = {}
+            try:
+                res = subprocess.run([node, "-e", harness], capture_output=True, text=True, timeout=8, **kw)
+                for line in (res.stdout or "").splitlines():
+                    if line.startswith("COOKIES_OUT:"):
+                        new_pairs = json.loads(line.split(":", 1)[1])
+                        if new_pairs:
+                            self.cookie = _clean_cookie_header(self.cookie + "; " + "; ".join(new_pairs))
+                            return True
+            except Exception as exc:
+                LOG.debug("local_js node solver failed: %s", exc)
+        try:
+            import quickjs
+            ctx = quickjs.Context()
+            ctx.eval(harness.replace("console.log('COOKIES_OUT:' + JSON.stringify(cookies));", "var _out = JSON.stringify(cookies);"))
+            new_pairs = json.loads(ctx.eval("_out"))
+            if new_pairs:
+                self.cookie = _clean_cookie_header(self.cookie + "; " + "; ".join(new_pairs))
+                return True
+        except Exception:
+            pass
+        return False
+
     def ask(self, query: str, image: Optional[dict] = None,
             mtid: Optional[str] = None, resume: Optional[dict] = None) -> dict:
         """One AI mode answer: ``{"text", "sources", "chars", "elapsed"}``.
@@ -1056,20 +1105,35 @@ class GoogleHTTP:
         tokens = page_tokens(html)
         if not tokens.get("srtst") or not tokens.get("garc"):
             if "enablejs" in html or "если переадресация не будет выполнена" in html:
+                solved = False
+                if self.js_mode == "local_js":
+                    solved = self._solve_js_interstitial(html, getattr(page, "url", SEARCH_URL))
+                elif self.js_mode == "token_refresh" and callable(self.cookie_refresher):
+                    fresh = self.cookie_refresher()
+                    if fresh and _clean_cookie_header(fresh) != self.cookie:
+                        self.cookie = _clean_cookie_header(fresh)
+                        solved = True
+                if solved:
+                    page = self._get(SEARCH_URL, params=page_params, headers=DOC_HEADERS)
+                    if page.status_code == 200:
+                        html = page.text or ""
+                        tokens = page_tokens(html)
+            if not tokens.get("srtst") or not tokens.get("garc"):
+                if "enablejs" in html or "если переадресация не будет выполнена" in html:
+                    raise GoogleHTTPError(
+                        "throttled",
+                        "Google answered with its JavaScript interstitial instead of the "
+                        "results page: this session is being rate-limited. Wait a minute "
+                        "and send again.")
+                if _sorry_page(html):
+                    raise GoogleHTTPError(
+                        "human_check",
+                        "Google wants a human check for this network ('unusual traffic'). "
+                        "Open the Google window, pass the check there, then send again.")
                 raise GoogleHTTPError(
-                    "throttled",
-                    "Google answered with its JavaScript interstitial instead of the "
-                    "results page: this session is being rate-limited. Wait a minute "
-                    "and send again.")
-            if _sorry_page(html):
-                raise GoogleHTTPError(
-                    "human_check",
-                    "Google wants a human check for this network ('unusual traffic'). "
-                    "Open the Google window, pass the check there, then send again.")
-            raise GoogleHTTPError(
-                "no_tokens",
-                "Google returned a page without AI mode tokens — it may be showing "
-                "a consent or 'unusual traffic' check for this session.")
+                    "no_tokens",
+                    "Google returned a page without AI mode tokens it may be showing "
+                    "a consent or 'unusual traffic' check for this session.")
         if image and image.get("vsrid"):
             url, params = FOLIF_URL, folif_params(query, tokens, self.hl, image)
         else:

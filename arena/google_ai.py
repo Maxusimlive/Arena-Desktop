@@ -1103,6 +1103,10 @@ class GoogleEngine:
         if diag is not None: diag.note("[google-cookies] unpack went unanswered")
         return []
 
+    def read_cookies(self) -> str:
+        """One bounded jar read - the cookie_refresher callback shape (user patch)."""
+        return self.cookies(tries=1)
+
     def cookies(self, tries: int = 3, wait: float = 0.8) -> str:
         """The window's cookie jar as a ``Cookie:`` header value.
 

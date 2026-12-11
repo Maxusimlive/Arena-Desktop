@@ -924,3 +924,46 @@ class LocalTools:
         cwd = self.out or self.root
         cwd.mkdir(parents=True, exist_ok=True)
         return run_shell_command(prm.get("cmd") or "", cwd)
+
+
+def run_tool(call: Dict[str, Any], conv: Dict[str, Any] = None,
+             permission_mode: str = None) -> str:
+    """Run one ``<tool>`` call from a model reply in the conversation workspace.
+
+    The direct Google tool cycle (user patch 26-12-10): list_dir / read_file /
+    write_file / run_command, rooted at ``conv["workspace"]``. Every failure
+    comes back as text so the model can react instead of crashing the turn.
+    """
+    root = Path(str((conv or {}).get("workspace") or ".")).expanduser()
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return f"workspace unavailable: {exc}"
+    params = dict(call.get("params") or {})
+    for key, value in list(call.items()):
+        params.setdefault(key, value)
+    name = str(call.get("name") or "").lower()
+    try:
+        if name == "list_dir":
+            target = root / str(params.get("path") or ".")
+            entries = sorted(
+                x.name + ("/" if x.is_dir() else "") for x in target.iterdir())
+            return "\n".join(entries) or "(empty)"
+        if name == "read_file":
+            target = root / str(params.get("path") or "")
+            return target.read_text(encoding="utf-8", errors="replace")[:20000]
+        if name == "write_file":
+            target = root / str(params.get("path") or "file.txt")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            content = str(params.get("content") or "")
+            target.write_text(content, encoding="utf-8")
+            return f"written {target} ({len(content)} chars)"
+        if name == "run_command":
+            proc = subprocess.run(str(params.get("command") or ""), shell=True,
+                                  cwd=str(root), capture_output=True, text=True,
+                                  timeout=120)
+            out = (proc.stdout or "") + (proc.stderr or "")
+            return (out or "(no output)") + f"\n[exit {proc.returncode}]"
+        return f"unknown tool: {name}"
+    except Exception as exc:
+        return f"tool {name} failed: {type(exc).__name__}: {exc}"

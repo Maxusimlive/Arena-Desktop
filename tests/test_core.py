@@ -4887,33 +4887,60 @@ def test_photo_without_text_is_refused_before_it_reaches_arena(web):
     assert g.get_json().get("code") != "text_required"
 
 
-def test_google_track_refuses_a_document_it_cannot_send(web):
-    """Google AI mode takes pictures; a document must not be dropped silently.
-
-    Field report of 2026-11-30 (image-70.png): the person attached a file in
-    Google AI mode and Google answered "there are no images in your message",
-    because the file never left the app. Pictures now travel through Google's
-    own Lens upload (see test_google_track_sends_the_picture_to_google), but a
-    document has no such channel — so the turn says so instead of asking
-    Google a question that cannot contain the file, and keeps it in the chat.
-    """
+def test_google_track_attaches_text_documents_and_reports_unreadable_ones(web, monkeypatch):
+    """v6.2.9 (user patch): UTF-8 text files ride into the question as
+    instruction blocks; a file that cannot be read or decoded stops the turn
+    with a loud google_no_files error instead of a silent drop."""
     appmod, c, *_ = web
     chat_id = "77777777-7777-4777-8777-777777777777"
+
+    class FakeGoogle:
+        hl = "ru"
+
+        def __init__(self):
+            self.queries = []
+
+        def upload_image(self, blob, mime=""):
+            return {"vsrid": "VS", "gsessionid": "GS", "mime": mime or "image/png",
+                    "bytes": len(blob)}
+
+        def ask(self, query, image=None, mtid=None, resume=None):
+            self.queries.append(query)
+            return {"text": "ok", "sources": [], "chars": 2, "elapsed": 0.1,
+                    "query": query, "image": bool(image)}
+
+    fake = FakeGoogle()
+    monkeypatch.setattr(appmod, "_google_http_client", lambda hl="", cookie="": fake)
+
+    # 1. unreadable document: loud error, nothing asked
+    monkeypatch.setattr(appmod, "_google_download_image",
+                        lambda item, limit=None: b"")
     attachment = [{"name": "report.pdf", "contentType": "application/pdf",
                    "url": "https://messages-prod.r2.cloudflarestorage.com/x/report.pdf"}]
     r = c.post("/api/chat", json={"message": "что в файле?", "track": "google",
                                   "chat_id": chat_id, "attachments": attachment})
-    assert r.status_code == 200
     body = r.get_data(as_text=True)
-    assert "google_no_files" in body
-    assert "takes pictures, not documents" in body
-    assert "report.pdf" in body
-    # The bubble the person sees keeps its chip: the file is in the transcript.
+    assert "google_no_files" in body and "report.pdf" in body
+    assert fake.queries == []
     saved = appmod._load_chat(chat_id)
     assert saved and saved["source"] == "google"
     stored = saved["messages"][0]["attachments"][0]
     assert stored == {"name": "report.pdf", "contentType": "application/pdf",
                       "url": "https://messages-prod.r2.cloudflarestorage.com/x/report.pdf"}
+
+    # 2. UTF-8 text document: rides into the question as an instruction block
+    monkeypatch.setattr(appmod, "_google_download_image",
+                        lambda item, limit=None: b"step 1: do x")
+    chat2 = "77777778-7777-4777-8777-777777777777"
+    attachment = [{"name": "instruction.txt", "contentType": "text/plain",
+                   "url": "https://messages-prod.r2.cloudflarestorage.com/x/i.txt"}]
+    r = c.post("/api/chat", json={"message": "выполни", "track": "google",
+                                  "chat_id": chat2, "attachments": attachment})
+    assert r.status_code == 200
+    assert "google_no_files" not in r.get_data(as_text=True)
+    assert len(fake.queries) == 1
+    assert "[Attached instruction file: instruction.txt]" in fake.queries[0]
+    assert "step 1: do x" in fake.queries[0]
 
 
 def test_google_track_sends_the_picture_to_google(web, monkeypatch):
@@ -4944,7 +4971,7 @@ def test_google_track_sends_the_picture_to_google(web, monkeypatch):
 
     monkeypatch.setattr(appmod, "_google_http_client", lambda hl="", cookie="": FakeGoogle())
     monkeypatch.setattr(appmod, "_google_download_image",
-                        lambda item, limit=None: (b"\x89PNG fake bytes", "image/png"))
+                        lambda item, limit=None: b"\x89PNG fake bytes")
     attachment = [{"name": "photo.png", "contentType": "image/png",
                    "url": "https://messages-prod.r2.cloudflarestorage.com/x/photo.png"}]
     r = c.post("/api/chat", json={"message": "что на фото?", "track": "google",
@@ -6165,17 +6192,18 @@ def test_google_track_has_no_supervisor_and_no_context_wrapper():
     src = _Path(appmod.__file__).read_text(encoding="utf-8")
     block = src[src.index("def _google_track_stream"):]
     assert "effective = message" in block
-    assert "_agent_run(" in block and "Google AI mode plan to carry out" in block
+    # v6.2.9: the user's direct tool cycle through Google AI Mode replaced the
+    # Arena _agent_run loop: <tool> XML in, workspace execution, results back
+    # into the same thread; attached text files ride as instruction blocks
+    assert "agent.parse_tool_calls(current_answer)" in block
+    assert "agent.run_tool(call, conv=conv, permission_mode=permission_mode)" in block
+    assert "google_client.ask(followup_prompt, resume=True)" in block
+    assert "[Attached instruction file:" in block
     assert "Continuing a conversation" not in src
     # v6.2.7: the loop runs silent - no integration announcements in the chat
     assert "Agent integration: the Direct-style" not in src
-    assert "eval_gone" in block  # silent fresh-conv retry on a gone Arena eval
-    # v6.2.8: no supervisor residue anywhere, instruction is logged and sent,
-    # the executor prose reaches the card as one block after the loop
+    # v6.2.8: no supervisor residue anywhere
     assert '"supervisor": bool' not in src
-    assert "google agent loop: instruction" in block
-    assert '"text", "message", "agent", "notice",' in block
-    assert 'yield _sse({"type": "text", "text": exec_text, "model": "a"})' in block
     js = (_Path(__file__).resolve().parents[1]
           / "arena/web/static/app.js").read_text(encoding="utf-8")
     assert "renderGoogleSuperviserPanel" not in js

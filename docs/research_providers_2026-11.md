@@ -2486,3 +2486,32 @@ auto-continuing на скрине = его retry), но его проза стр
 - если папка workspace не выбрана — одноразовый notice, что loop работает в
   scratch-папке (инструменты есть, но не в проекте пользователя).
 Тесты: 632 passed / 30 skipped (стражи расширены).
+
+---
+
+## Дополнение 28 (v6.2.9): пользовательский патч — текстовые файлы и прямой tool-цикл через Google
+
+Применён дословно (три файла):
+1. `google_http.MAX_QUERY = 24000`;
+2. app.js: гейт отправки — картинки + UTF-8 текст/код по списку расширений
+   `GOOGLE_TEXT_EXT`, тост «Google AI mode accepts only images and UTF-8
+   text/code files»; helper и disabled-текст приведены к тому же множеству;
+3. app.py: текстовые документы скачиваются и едут в вопрос блоками
+   `[Attached instruction file: <name>]`; нечитаемый/не-UTF8 файл — громкая
+   ошибка `google_no_files` и остановка хода; при включённой интеграции в
+   вопрос добавляется XML-инструкция `<tool …>`, и после ответа Google крутит
+   прямой цикл (≤6 шагов): `agent.parse_tool_calls` → `agent.run_tool` →
+   результаты обратно в тот же тред (`google_client.ask(..., resume=True)`).
+
+Связки, добавленные ВОКРУГ дословных строк (сами строки не менялись):
+- `_google_download_image` принимает строку-url и возвращает bytes (b"" при
+  ошибке) — под сигнатуру вызова из патча; вызов картинки адаптирован;
+- `conv = {"workspace": …}` + `permission_mode = _perm_mode()` + адаптер
+  `_GoogleLoopClient` (forward ask в привязанный тред chat'а: mtid + resume);
+- `arena/agent.run_tool(call, conv, permission_mode)`: list_dir/read_file/
+  write_file/run_command (cwd=workspace, timeout 120 s, ошибки возвращаются
+  текстом модели); `parse_tool_calls` уже разбирал именно этот `<tool>` XML;
+- цикл `_agent_run` в google-треке удалён (заменён прямым циклом патча);
+  финальный текст цикла сохраняется вторым assistant-сообщением.
+Тесты: 632 passed / 30 skipped (тест документов переписан под новое
+поведение: unreadable → ошибка, utf-8 → блок в вопросе).

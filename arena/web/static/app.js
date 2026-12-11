@@ -7433,7 +7433,7 @@ You can start with a more structured option: one script, short captions, and a c
     else if (noAuth && state.track !== 'google') disabledReason = "First, log in in a separate window or using cookies";
     else if (!text && !readyAttachments().length) disabledReason = "Enter a message or attach a file";
     else if (!text && readyAttachments().length && state.track !== 'google') disabledReason = "Add a text to the file: Arena refuses an attachment without a word";
-    else if (googleBlockedAttachments().length) disabledReason = "Google AI mode takes pictures, not documents: remove the file (×) or switch to Arena";
+    else if (googleBlockedAttachments().length) disabledReason = "Google AI mode accepts only images and UTF-8 text/code files: remove the file (×) or switch to Arena";
     else if (state.track !== 'google' && !requiredModelsReady()) disabledReason = state.modelsLoading ? "Loading models"
       : state.modelsError ? "Models unavailable"
         : "Select a model";
@@ -9252,8 +9252,12 @@ You can start with a more structured option: one script, short captions, and a c
   // no such channel, so only those are refused on the Google track.
   function googleBlockedAttachments() {
     if (state.track !== 'google') return [];
-    return readyAttachments().filter((item) => !String(item.mediaType || item.result?.contentType || '')
-      .toLowerCase().startsWith('image/'));
+    const GOOGLE_TEXT_EXT = /\.(txt|md|markdown|py|js|ts|jsx|tsx|json|csv|html|css|xml|yaml|yml|ini|cfg|conf|log|sh|bat|ps1|sql|env|toml|rst)$/i;
+    return readyAttachments().filter((item) => {
+      const mime = String(item.mediaType || item.result?.contentType || '').toLowerCase();
+      if (mime.startsWith('image/')) return false;
+      return !GOOGLE_TEXT_EXT.test(item.name || '');
+    });
   }
   function attachmentMetaText(item) {
     if (item.status === 'error') return item.error || 'Upload failed';
@@ -9547,10 +9551,18 @@ You can start with a more structured option: one script, short captions, and a c
       updateComposerState();
       return;
     }
+    for (const file of readyAttachments()) {
+      const isImage = String(file.mediaType || file.result?.contentType || '').toLowerCase().startsWith('image/');
+      const GOOGLE_TEXT_EXT = /\.(txt|md|markdown|py|js|ts|jsx|tsx|json|csv|html|css|xml|yaml|yml|ini|cfg|conf|log|sh|bat|ps1|sql|env|toml|rst)$/i;
+      if (state.track === 'google' && !isImage && !GOOGLE_TEXT_EXT.test(file.name || "")) {
+        showToast("Google AI mode accepts only images and UTF-8 text/code files");
+        return;
+      }
+    }
     if (googleBlockedAttachments().length) {
-      toast('Google AI mode takes pictures, not documents. Remove that file (×) to send the text, '
-            + 'or ask in an Arena mode, which does send files.',
-            'warning', 'Google AI mode: pictures only');
+      toast('Google AI mode accepts only images and UTF-8 text/code files. Remove that file (×) '
+            + 'to send the text, or ask in an Arena mode, which does send files.',
+            'warning', 'Google AI mode: images and text only');
       focusComposer();
       updateComposerState();
       return;

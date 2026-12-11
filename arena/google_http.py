@@ -82,7 +82,7 @@ ASYNC_HEADERS = {
 AUTH_COOKIES = ("SID", "SSID", "__Secure-1PSID", "__Secure-3PSID",
                 "HSID", "APISID", "SAPISID")
 DEFAULT_TIMEOUT = 45.0
-MAX_QUERY = 1800          # Google answers long questions, but the URL is a URL.
+MAX_QUERY = 24000          # Google answers long questions, but the URL is a URL.
 
 
 class GoogleHTTPError(RuntimeError):

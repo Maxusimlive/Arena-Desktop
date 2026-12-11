@@ -339,7 +339,7 @@ def _diag_trace(fn):
 
 _API_TOKEN = secrets.token_urlsafe(32)
 
-APP_VERSION = "6.2.8"
+APP_VERSION = "6.2.9"
 
 # How many Arena message ids a chat remembers for the stream replay guard.
 # It used to be 40, which a single backlog cycle (899 records in the field)
@@ -10182,30 +10182,27 @@ def _google_download_image(item, limit: int = None):
     needs the picture itself, so it is downloaded here (bounded, once) and
     handed to the Lens upload.
     """
+    if isinstance(item, str):
+        item = {"url": item}
     cap = int(limit if limit is not None else google_http.MAX_IMAGE_BYTES)
     url = str(item.get("url") or "")
     if not url.startswith("https://"):
-        raise google_http.GoogleHTTPError(
-            "image_no_url", "That picture has no https upload link, so it cannot be "
-                            "forwarded to Google. Attach it again.")
+        LOG.info("google download: no https url on %r", item)
+        return b""
     try:
         response = requests.get(url, timeout=90, stream=True,
                                 headers={"User-Agent": f"Arena-Desktop/{APP_VERSION}"})
         response.raise_for_status()
     except requests.RequestException as exc:
-        raise google_http.GoogleHTTPError(
-            "image_download", f"The picture could not be read back from storage: {exc}")
+        LOG.info("google download failed: %s", exc)
+        return b""
     blob = b""
     for chunk in response.iter_content(1 << 16):
         blob += chunk
         if len(blob) > cap:
-            raise google_http.GoogleHTTPError(
-                "image_too_big",
-                f"The picture is larger than {cap // (1024 * 1024)} MB, which Google AI "
-                "mode does not take.")
-    if not blob:
-        raise google_http.GoogleHTTPError("empty_image", "The picture arrived empty.")
-    return blob, str(item.get("contentType") or "")
+            LOG.info("google download: over cap (%s bytes)", len(blob))
+            return b""
+    return blob
 
 
 # v6.2.1: one Google AI-mode thread per our chat. The HTTPS transport used to
@@ -10449,23 +10446,8 @@ def _google_track_stream(chat_id, message, attachments=None, tools: bool = False
              chat_id[:8], first, len(message), len(files))
 
     pictures, documents = _google_split_files(files)
-    if documents:
-        # A picture travels through Google's Lens upload (see google_http);
-        # a document has no such channel in this build, and asking anyway
-        # would produce the "I see no file" answer from the field report.
-        def _no_files():
-            yield _sse({"type": "chat", "chat_id": chat_id})
-            names = ", ".join(str(item.get("name") or "file") for item in documents[:3])
-            yield _sse({"type": "error", "code": "google_no_files",
-                        "message": "Google AI mode takes pictures, not documents: "
-                                   f"{names} cannot be sent to it. The file stays in this "
-                                   "chat — remove it (×) and send the text alone, or ask "
-                                   "in an Arena mode, which does send files.",
-                        "retry": False})
-        return Response(
-            stream_with_context(_sse_wrap(_no_files(), chat_id=chat_id)),
-            mimetype="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    # Text documents ride into the question as instruction blocks (user patch
+    # 26-12-10); pictures keep the Lens upload path.
 
     def generate():
         _set_track("google")
@@ -10508,13 +10490,46 @@ def _google_track_stream(chat_id, message, attachments=None, tools: bool = False
             # a quoted-context wrapper only polluted the
             # Google thread with text Google never needed.
             effective = message
+            if documents:
+                attached_blocks = []
+                for doc in documents:
+                    raw = _google_download_image(doc.get("url", ""))
+                    if not raw:
+                        yield _sse({"type": "error", "code": "google_no_files", "message": f"Не удалось прочитать файл: {doc.get('name', 'file')}"})
+                        return
+                    try:
+                        doc_text = raw.decode("utf-8")
+                    except UnicodeDecodeError:
+                        yield _sse({"type": "error", "code": "google_no_files", "message": f"Поддерживаются только текстовые файлы UTF-8: {doc.get('name', 'file')}"})
+                        return
+                    attached_blocks.append(f"[Attached instruction file: {doc.get('name', 'instruction.txt')}]\n{doc_text}")
+                effective = "\n\n".join(attached_blocks) + ("\n\n" + effective if effective else "")
+            conv = {"workspace": str(_chosen_ws() or ".")}
+            permission_mode = _perm_mode()
+            if tools:
+                workspace_hint = conv.get("workspace") or "."
+                effective += (
+                    f"\n\n[Инструкция для работы с файлами в папке {workspace_hint}]\n"
+                    "Если для выполнения задачи нужно посмотреть файлы, прочитать, создать/изменить файл "
+                    "или выполнить команду, НЕ выдумывай результат, а выведи в ответе XML-блок строго в формате:\n"
+                    "<tool name=\"list_dir\"><path>.</path></tool>\n"
+                    "<tool name=\"read_file\"><path>имя_файла</path></tool>\n"
+                    "<tool name=\"write_file\"><path>имя_файла</path><content>текст</content></tool>\n"
+                    "<tool name=\"run_command\"><command>команда</command></tool>\n"
+                    "После вывода блока <tool> остановись и жди результат выполнения."
+                )
             if pictures:
                 # Upload first: /async/folif needs the vsrid and the session id
                 # that the upload returns, so the picture has to be in Google's
                 # hands before the question is asked.
                 yield _sse({"type": "agent", "stage": "Sending the picture to Google…"})
                 try:
-                    blob, declared = _google_download_image(pictures[0])
+                    blob = _google_download_image(pictures[0])
+                    if not blob:
+                        raise google_http.GoogleHTTPError(
+                            "image_download",
+                            "The picture could not be read back from storage.")
+                    declared = str(pictures[0].get("contentType") or "")
                     image_ref = client.upload_image(blob, declared)
                     LOG.info("google image ready: %s bytes %s vsrid=%s…",
                              image_ref.get("bytes"), image_ref.get("mime"),
@@ -10762,110 +10777,52 @@ def _google_track_stream(chat_id, message, attachments=None, tools: bool = False
                                     f"({canvas.get('chars')} chars of HTML). Choose a workspace "
                                     "folder and the next one will be saved there as a .html file."})
 
-        # Agent integration (v6.2.6): the same local tools loop the Arena
-        # Direct track runs (_agent_run), inline in this very chat - no second
-        # executor chat, no ASK: protocol, no gateway. Google's answer rides
-        # along as the plan; the loop's own text and tool steps stream here.
-        exec_text = ""
-        exec_tools: list = []
-        if answer and tools:
-            # Silent, exactly like Direct: no announcements about the loop in
-            # the chat - its tool steps and its text are the only trace.
-            try:
-                loop_client = get_client()
-            except Exception:
-                loop_client = None
-                LOG.info("google agent loop: no Arena client", exc_info=True)
-            if loop_client is None:
-                if chat_id not in _GOOGLE_LOOP_NOTE:
-                    _GOOGLE_LOOP_NOTE.add(chat_id)
-                    yield _sse({"type": "notice", "model": "a",
-                                "text": "Agent integration is on, but there is no Arena session "
-                                        "to run the tools loop. Sign in to Arena to carry "
-                                        "Google's plans out with local tools."})
-            else:
-                conv = {"eval_id": None, "new": True,
-                        "mode": contracts.api_mode("direct"),
-                        "modality": contracts.api_modality("text"),
-                        "model_a": None, "model_b": None,
-                        "chat_id": chat_id, "title": title, "auto_model": True,
-                        "reasoning": {"a": "", "b": ""}, "lane_errors": {"a": [], "b": []},
-                        "attachments": None, "guide_sent": False, "mcp_guide_hash": None,
-                        "memory_hash": None, "delegate_sent": False, "previews": set(),
-                        "mirror_ok": True, "tools": [], "permission_mode": _perm_mode()}
-                instruction = (message + "\n\n[Google AI mode plan to carry out]\n"
-                               + answer)
-                LOG.info("google agent loop: instruction %s chars, workspace=%s, "
-                         "guide=%s", len(instruction), _workspace_dir(),
-                         not conv.get("guide_sent"))
-                if _chosen_ws() is None and chat_id not in _GOOGLE_LOOP_NOTE:
-                    _GOOGLE_LOOP_NOTE.add(chat_id)
-                    yield _sse({"type": "notice", "model": "a",
-                                "text": "Agent integration runs its tools in the workspace "
-                                        "folder. No folder is picked yet, so this loop works "
-                                        "in the default scratch folder - pick one in the "
-                                        "composer to aim it at your project."})
-                out = None
-                try:
-                  for attempt in (1, 2):
-                    # A login verification mid-send can leave the half-opened
-                    # Arena conversation gone server-side (404 eval_gone while
-                    # conv is still "new", which _turn's own recovery skips).
-                    # Retry once with a fresh conversation, silently.
-                    gen = _agent_run(loop_client, instruction, conv)
-                    held_gone = False
-                    while True:
-                        try:
-                            item = next(gen)
-                        except StopIteration as stop:
-                            out = stop.value
-                            break
-                        payload = _sse_payload(item) or {}
-                        if (attempt == 1 and payload.get("type") == "error"
-                                and payload.get("code") == "eval_gone"):
-                            held_gone = True
-                            gen.close()
-                            break
-                        ptype = payload.get("type")
-                        # The card keeps the loop's tool steps and its errors;
-                        # its prose arrives once, below, as one executor block
-                        # (live deltas would scatter across retries).
-                        if ptype in ("text", "message", "agent", "notice",
-                                     "auto_retry"):
-                            continue
-                        yield item
-                    if held_gone:
-                        LOG.info("google agent loop: eval gone on attempt %d, fresh conv",
-                                 attempt)
-                        conv.update(new=True, eval_id=None, tools=[])
-                        out = None
-                        continue
+        # Agent integration (user patch 26-12-10): a direct tool cycle through
+        # Google AI Mode itself - Google emits <tool> XML, the app runs it in
+        # the workspace and feeds the results back into the same thread.
+        current_answer = ""
+        if tools:
+            class _GoogleLoopClient:
+                """Forwards the loop's asks into this chat's bound thread."""
+
+                def __init__(self, loop_client, loop_mtid, loop_resume):
+                    self._client = loop_client
+                    self._mtid = loop_mtid
+                    self._resume = loop_resume
+
+                def ask(self, query, resume=None, **kw):
+                    return self._client.ask(query, mtid=self._mtid,
+                                            resume=self._resume if resume else None)
+
+            google_client = _GoogleLoopClient(client, mtid, resume)
+            max_steps = 6
+            current_answer = answer
+            for _step in range(max_steps):
+                calls = agent.parse_tool_calls(current_answer)
+                if not calls:
                     break
-                except Exception as exc:
-                    LOG.exception("google agent loop crashed")
-                    yield _sse({"type": "notice", "model": "a",
-                                "text": f"The tools loop could not run: {type(exc).__name__}: {exc}"})
-                if out is None and not conv.get("tools"):
-                    LOG.info("google agent loop produced nothing")
-                try:
-                    exec_text = agent.strip_tool_calls((out or {}).get("a") or "")
-                    exec_tools = list(conv.get("tools") or [])
-                    if exec_text:
-                        yield _sse({"type": "text", "text": exec_text, "model": "a"})
-                except Exception as exc:
-                    LOG.exception("google agent loop crashed")
-                    yield _sse({"type": "notice", "model": "a",
-                                "text": f"The tools loop could not run: {type(exc).__name__}: {exc}"})
+                yield _sse({"type": "agent", "status": "running", "calls": len(calls)})
+                tool_outputs = []
+                for call in calls:
+                    res = agent.run_tool(call, conv=conv, permission_mode=permission_mode)
+                    tool_outputs.append(f"<tool_result name=\"{call.get('name')}\">\n{res}\n</tool_result>")
+                    yield _sse({"type": "notice", "message": f"Выполнен инструмент: {call.get('name')}"})
+                followup_prompt = (
+                    "Результаты выполнения инструментов:\n" + "\n".join(tool_outputs) +
+                    "\n\nПродолжи выполнение задачи. Если нужны ещё действия — вызови следующий <tool>, "
+                    "иначе дай финальный ответ пользователю."
+                )
+                next_res = google_client.ask(followup_prompt, resume=True)
+                current_answer = next_res.get("text", "") if isinstance(next_res, dict) else str(next_res)
+                if current_answer:
+                    yield _sse({"type": "text", "text": "\n\n" + current_answer})
         if answer:
             assistant = {"role": "assistant", "text": answer}
             if sources:
                 assistant["sources"] = sources
             messages.append(assistant)
-            if exec_text:
-                entry = {"role": "assistant", "text": exec_text}
-                if exec_tools:
-                    entry["tools"] = exec_tools
-                messages.append(entry)
+            if tools and current_answer and current_answer != answer:
+                messages.append({"role": "assistant", "text": current_answer})
             try:
                 _save_chat(chat_id, title=title, messages=messages, mode="direct",
                            modality="text", source="google")

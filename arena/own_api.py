@@ -34,6 +34,10 @@ from typing import Any, Callable, Iterable, Iterator, Optional
 import requests
 
 from .config import load_config, save_config
+# The local-model engine client. It only needs the standard library, and the
+# engine's own module is imported here once so the helpers below can report
+# its errors uniformly.
+from . import local_engine
 
 LOG = logging.getLogger(__name__)
 
@@ -95,12 +99,12 @@ PROVIDERS: dict[str, dict[str, Any]] = {
     },
     "local": {
         "label": "Local model",
-        "base_url": "http://127.0.0.1:11434/v1",
+        "base_url": "",
         "key_hint": "",
         "requires_key": False,
-        "coming_soon": True,
-        "note": ("Local models are not wired into this build yet. A self-hosted server "
-                 "already works through 'Custom'."),
+        "note": ("Runs a small model on this computer with the engine from the official "
+                 "Arena desktop. No key, no internet once the model files are on disk; "
+                 "the first run downloads them into the app data folder."),
     },
 }
 
@@ -211,8 +215,14 @@ def public(cfg: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         "models": list(cfg["models"]),
         "key_set": bool(cfg["api_key"]),
         "key_tail": key_tail(cfg["api_key"]),
-        "requires_key": bool(provider.get("requires_key")) or not looks_local(cfg["base_url"]),
+        # The local provider is the engine: a key never applies to it, even
+        # though it has no endpoint (looks_local would say False for "").
+        "requires_key": (False if cfg["provider"] == "local"
+                         else bool(provider.get("requires_key")) or not looks_local(cfg["base_url"])),
         "note": provider.get("note", ""),
+        # The local provider is the engine service, not an HTTP endpoint: its
+        # status is what the UI shows instead of connection fields.
+        "engine_status": local_engine_status() if cfg["provider"] == "local" else None,
         "last_test": cfg.get("last_test"),
         "providers": [{"id": key, "label": item["label"], "base_url": item["base_url"],
                        "key_hint": item.get("key_hint", ""), "requires_key": bool(item.get("requires_key")),
@@ -265,6 +275,10 @@ def apply_patch(cfg: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
         elif preset_base and (not previous_base or previous_base in
                               {item["base_url"].rstrip("/") for item in PROVIDERS.values()}):
             cfg["base_url"] = preset_base.rstrip("/")
+        elif not preset_base and provider == "local":
+            # The local provider is the on-device engine: no endpoint belongs
+            # to it, so a base URL left over from another provider is cleared.
+            cfg["base_url"] = ""
 
     if "base_url" in patch and not provider:
         cfg["base_url"] = str(patch.get("base_url") or "").strip().rstrip("/")
@@ -313,8 +327,18 @@ def save(patch: dict[str, Any]) -> dict[str, Any]:
 
 
 def effective(cfg: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """The config a request needs, or an error saying exactly what is missing."""
+    """The config a request needs, or an error saying exactly what is missing.
+
+    The local provider is the on-device engine: no endpoint and no key are
+    part of its contract, only the model the engine has on disk.
+    """
     cfg = cfg if cfg is not None else load()
+    if cfg["provider"] == "local":
+        if not cfg["model"]:
+            raise OwnAPIError("no_model",
+                              "No local model is chosen yet. Open Config and pick the "
+                              "model the engine has on disk.")
+        return cfg
     if not cfg["base_url"]:
         raise OwnAPIError("no_base_url",
                           "Set the API address first: Config in the top right, then the "
@@ -916,6 +940,246 @@ class OwnAPIClient:
                               retry=True)
         yield {"kind": "done", "text": answer, "finish_reason": finish or "stop",
                "chars": len(answer), "reasoning_chars": reasoning_chars}
+
+
+# ---------------------------------------------------------------------------
+# Local model engine
+# ---------------------------------------------------------------------------
+# The local provider is not an HTTP API: it is the engine extracted from the
+# official Arena desktop, running as its own Node service (local-engine/).
+# This thin layer speaks that service's JSON-lines protocol and keeps the
+# transcript, the SSE vocabulary and the error codes the rest of this module
+# already produces, so the UI treats it as one more own-model provider.
+
+_ENGINE_SHARED: dict[str, Any] = {}
+
+
+def _local_engine(app_version: str = "0.0.0") -> "local_engine.LocalEngineClient":
+    """One engine service for the app, created on first use."""
+    from . import config as _config
+    from . import local_engine
+
+    if "client" not in _ENGINE_SHARED:
+        _ENGINE_SHARED["client"] = local_engine.LocalEngineClient(
+            user_data_dir=local_engine.engine_data_dir(),
+            app_version=app_version or "0.0.0",
+            web_url=_config.BASE_URL,
+        )
+    return _ENGINE_SHARED["client"]
+
+
+def local_engine_status() -> dict[str, Any]:
+    """What the local engine reports right now, or a failure the UI can show.
+
+    Never raises: the status panel must render whether Node is missing, the
+    service is starting or the engine is ready.
+    """
+    try:
+        client = _local_engine()
+        client.start()
+        result = client.ping()
+        return {"ok": True, "engine": result, "version": app_version()}
+    except Exception as exc:
+        from . import local_engine
+        if isinstance(exc, local_engine.LocalEngineError):
+            return {"ok": False, "engine": None, "code": exc.code, "message": exc.message}
+        LOG.warning("own_api: local engine status failed: %s", exc)
+        return {"ok": False, "engine": None, "code": "failed",
+                "message": "The local model engine could not be started."}
+
+
+def app_version() -> str:
+    try:
+        from .web.app import APP_VERSION
+
+        return str(APP_VERSION or "0.0.0")
+    except Exception:
+        return "0.0.0"
+
+
+def _local_models_from_snapshot(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    """The engine's catalog as the picker's list shape.
+
+    The engine's snapshot gives each model its local state (downloaded or
+    missing, bytes, runtime); the picker only needs a stable id and label.
+    """
+    models: list[dict[str, Any]] = []
+    records = (snapshot or {}).get("models") or {}
+    if isinstance(records, dict):
+        for model_id, record in records.items():
+            if not isinstance(record, dict):
+                continue
+            label = record.get("title") or record.get("label") or model_id
+            models.append({"id": str(model_id), "name": str(label),
+                           "state": str(record.get("state") or "missing")})
+    return models
+
+
+def local_engine_models() -> list[dict[str, Any]]:
+    """The installed/known models the local engine reports."""
+    try:
+        client = _local_engine(app_version())
+        client.start()
+        return _local_models_from_snapshot(client.snapshot())
+    except local_engine.LocalEngineError as exc:
+        raise OwnAPIError(exc.code or "failed", exc.message) from None
+
+
+def local_engine_install(model_id: str) -> str:
+    """Ask the engine to download and install a model; streams progress."""
+    try:
+        client = _local_engine(app_version())
+        client.start()
+        return client.install(str(model_id))
+    except local_engine.LocalEngineError as exc:
+        raise OwnAPIError(exc.code or "failed", exc.message) from None
+
+
+def local_engine_remove(model_id: str) -> None:
+    try:
+        client = _local_engine(app_version())
+        client.start()
+        client.remove(str(model_id))
+    except local_engine.LocalEngineError as exc:
+        raise OwnAPIError(exc.code or "failed", exc.message) from None
+
+
+def local_engine_set_signed_in_user(user_id: str) -> None:
+    """Record the signed-in user for the engine's per-user records."""
+    client = _local_engine(app_version())
+    client.signed_in_user_id = user_id
+    try:
+        client.start()
+    except local_engine.LocalEngineError:
+        pass
+
+
+class LocalOwnChatClient:
+    """The local engine behind the own-model API's surface.
+
+    Same call signatures as :class:`OwnAPIClient`: ``list_models``,
+    ``test_connection`` and ``stream_chat``. The engine answers chat turns
+    offline, so a key, a base URL and a model id mean nothing here: the
+    model the UI picked is the model the engine loads.
+    """
+
+    def __init__(self, cfg: dict[str, Any]):
+        self.cfg = cfg
+
+    def list_models(self) -> list[dict[str, Any]]:
+        try:
+            return local_engine_models()
+        except local_engine.LocalEngineError as exc:
+            raise OwnAPIError(exc.code or "failed", exc.message) from None
+
+    def test_connection(self) -> dict[str, Any]:
+        """The engine's own readiness, in the shape the UI expects."""
+        started = time.time()
+        try:
+            client = _local_engine(app_version())
+            client.start()
+            result = client.ping()
+        except local_engine.LocalEngineError as exc:
+            raise OwnAPIError(exc.code or "failed", exc.message) from None
+        return {"ok": True, "model": self.cfg.get("model") or "local",
+                "ms": int((time.time() - started) * 1000),
+                "reply": "engine ready" if result.get("ok") else "engine unavailable",
+                "base_url": "", "at": int(time.time()), "local": True}
+
+    def stream_chat(self, messages: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+        """One chat turn from the local engine, as own-model SSE events.
+
+        The engine streams the reply through the service, so the deltas are
+        forwarded as-is; reasoning and tool calls do not exist offline, which
+        the engine's own system prompt already tells the model.
+        """
+        import queue
+        import threading
+
+        model_id = str(self.cfg.get("model") or "").strip()
+        if not model_id:
+            raise OwnAPIError("no_model",
+                              "Choose a local model first: none is loaded.")
+        # The engine's chat schema takes {role, text}; build_messages() speaks
+        # the OpenAI shape, so the transcript is converted on the way in.
+        engine_messages = [{"role": str(m.get("role") or "user"),
+                            "text": str(m.get("text") if "text" in m
+                                        else m.get("content") or "")}
+                           for m in messages if m.get("role") in ("user", "assistant")]
+        if not engine_messages or engine_messages[-1]["role"] != "user":
+            raise OwnAPIError("bad_request",
+                              "The local engine needs the newest message to be yours.")
+        try:
+            client = _local_engine(app_version())
+            client.start()
+        except local_engine.LocalEngineError as exc:
+            raise OwnAPIError(exc.code or "failed", exc.message) from None
+        request_id = f"own-{int(time.time() * 1000)}-{id(messages) % 100000}"
+        events: "queue.Queue[dict[str, Any]]" = queue.Queue()
+        result: dict[str, Any] = {}
+
+        def run_turn() -> None:
+            try:
+                result.update(client.chat(
+                    {"requestId": request_id, "modelId": model_id, "messages": engine_messages},
+                    on_text=lambda text: events.put({"kind": "delta", "text": text}),
+                ))
+            except local_engine.LocalEngineError as exc:
+                result.update({"error": {"code": exc.code, "message": exc.message}})
+            except Exception as exc:
+                result.update({"error": {"code": "failed", "message": redact(str(exc))}})
+            events.put({"kind": "finish"})
+
+        threading.Thread(target=run_turn, name="local-engine-turn", daemon=True).start()
+        answer = ""
+        finished = False
+        # The engine's own deadline for a turn is ~2 minutes; keep a little
+        # more than that so the UI outlives the engine, not the reverse.
+        deadline = time.monotonic() + max(READ_TIMEOUT, 180.0)
+        while not finished:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise OwnAPIError("timeout",
+                                  "The local model did not finish the turn.", retry=True)
+            try:
+                event = events.get(timeout=min(1.0, remaining))
+            except queue.Empty:
+                if result.get("status") == "error":
+                    break
+                continue
+            if event.get("kind") == "finish":
+                finished = True
+                break
+            if event.get("kind") == "delta":
+                answer += str(event.get("text") or "")
+                yield {"kind": "delta", "text": event.get("text")}
+        # The engine reports a failed turn inside its result (status: error),
+        # not as a transport error: check it before the empty-answer guard.
+        if result.get("status") == "error":
+            code = str(result.get("code") or "failed")
+            message = str(result.get("message") or "") or {
+                "engine-unavailable":
+                    "The local engine is not ready: the model helper is not on this "
+                    "computer yet. Install a model in Config to download it.",
+                "not-installed": "The local model is not installed. Install it in Config.",
+                "busy": "The local model is busy with another turn. Wait a moment.",
+                "crashed": "The local model stopped unexpectedly. Try the turn again.",
+                "too-long": "The local model answered with nothing: the request was too long.",
+            }.get(code, "The local engine failed.")
+            raise OwnAPIError(code, message,
+                              retry=code in ("busy", "engine-unavailable", "crashed",
+                                             "failed", "not-installed"))
+        if "error" in result:
+            code = str(result["error"].get("code") or "failed")
+            raise OwnAPIError(code, result["error"].get("message")
+                              or "The local engine failed.",
+                              retry=code in ("busy", "engine-unavailable", "crashed",
+                                             "failed", "not-installed"))
+        if not answer:
+            raise OwnAPIError("empty",
+                              "The local model answered with nothing. That usually means "
+                              "the model refused or ran out of tokens.")
+        yield {"kind": "done", "text": answer, "finish_reason": "stop", "chars": len(answer)}
 
 
 def _safe_text(response: Any) -> str:

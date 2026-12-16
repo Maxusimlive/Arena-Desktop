@@ -1,0 +1,14 @@
+{
+  "name": "arena-local-engine",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The local model engine extracted from the official Arena desktop (asar sources, Arena 2026.1208.2), run as a Node service.",
+  "type": "module",
+  "main": "service.mjs",
+  "engines": {
+    "node": "^22"
+  },
+  "scripts": {
+    "start": "node service.mjs"
+  }
+}

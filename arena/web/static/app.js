@@ -802,6 +802,11 @@
     ownConfig() { return this.request('/api/own/config'); },
     saveOwnConfig(body) { return this.request('/api/own/config', { method: 'POST', body }); },
     ownModels() { return this.request('/api/own/models'); },
+    // The local-model engine's own endpoints: status, catalog, install/remove.
+    ownLocalStatus() { return this.request('/api/own/local/status'); },
+    ownLocalModels() { return this.request('/api/own/local/models'); },
+    ownLocalInstall(modelId) { return this.request('/api/own/local/install', { method: 'POST', body: { model_id: modelId } }); },
+    ownLocalRemove(modelId) { return this.request('/api/own/local/remove', { method: 'POST', body: { model_id: modelId } }); },
     // Dry runs: try the values that are in the panel right now, store nothing.
     ownModelsDry(body) { return this.request('/api/own/models', { method: 'POST', body }); },
     ownTest(body = {}) { return this.request('/api/own/test', { method: 'POST', body }); },
@@ -10200,7 +10205,7 @@ You can start with a more structured option: one script, short captions, and a c
     gemini: "Gemini through its OpenAI-compatible layer. The free tier is generous but a single agent task makes several requests, so it runs out.",
     groq: "Fast hosted inference. Free tier is measured in requests per minute and per day.",
     custom: "Anything that speaks the OpenAI Chat Completions API: vLLM, LM Studio, Ollama, llama.cpp server, a company gateway. For a server on this computer leave the key empty.",
-    local: "Local models are not wired into this build yet - coming soon."
+    local: "A small model running on this computer, offline: no key and no endpoint. The engine is the one from the official Arena desktop - it downloads the model files once, checks their signatures and runs them here. Files live in the app data folder and can be removed at any time."
   };
 
   async function loadOwnConfig({ silent = false, hint = false } = {}) {
@@ -10218,8 +10223,13 @@ You can start with a more structured option: one script, short captions, and a c
     }
     const tag = document.getElementById('navOwnTag');
     if (tag) {
-      const ready = Boolean(ownConfigCache && ownConfigCache.key_set && ownConfigCache.model && ownConfigCache.base_url);
-      tag.textContent = ready ? 'ready' : 'key';
+      // The local provider has no key: its "ready" is the engine up + a model.
+      const local = ownConfigCache && ownConfigCache.provider === 'local';
+      const ready = local
+        ? Boolean(ownConfigCache && ownConfigCache.model
+            && ownConfigCache.engine_status && ownConfigCache.engine_status.ok)
+        : Boolean(ownConfigCache && ownConfigCache.key_set && ownConfigCache.model && ownConfigCache.base_url);
+      tag.textContent = ready ? 'ready' : (local ? 'engine' : 'key');
       tag.classList.toggle('is-ready', ready);
     }
     if (hint) {
@@ -10241,7 +10251,7 @@ You can start with a more structured option: one script, short captions, and a c
       hint ? el('span', { class: 'own-field-hint', text: hint }) : null);
   }
 
-  function openOwnConfigModal(trigger = els.agentIntegrationButton) {
+  function openOwnConfigModal(trigger = els.agentIntegrationButton, forceProvider = null) {
     const data = ownConfigCache || {};
     const providers = Array.isArray(data.providers) && data.providers.length
       ? data.providers
@@ -10250,13 +10260,13 @@ You can start with a more structured option: one script, short captions, and a c
          { id: 'gemini', label: 'Google Gemini', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai' },
          { id: 'groq', label: 'Groq', base_url: 'https://api.groq.com/openai/v1' },
          { id: 'custom', label: 'Custom (vLLM, LM Studio, Ollama…)', base_url: '' },
-         { id: 'local', label: 'Local model - coming soon', base_url: '', coming_soon: true }];
+         { id: 'local', label: 'Local model (offline)', base_url: '' }];
 
     const providerSel = el('select', { class: 'input', id: 'ownProvider', 'aria-label': 'Provider' },
       ...providers.map((item) => el('option', {
         value: item.id,
-        selected: item.id === (data.provider || 'openrouter'),
-        disabled: Boolean(item.coming_soon) && item.id !== data.provider
+        selected: item.id === (forceProvider || data.provider || 'openrouter'),
+        disabled: false
       }, item.label)));
 
     const baseIn = el('input', {
@@ -10329,7 +10339,12 @@ You can start with a more structured option: one script, short captions, and a c
     }
 
     function describe(config) {
-      if (!config || !config.base_url) return "No endpoint yet.";
+      if (!config) return "No settings yet.";
+      if (config.provider === 'local') {
+        return `Local model · ${config.model || 'no model chosen'} · `
+          + (config.engine_status && config.engine_status.ok ? 'engine ready' : 'engine not ready');
+      }
+      if (!config.base_url) return "No endpoint yet.";
       if (!config.key_set) return `${config.provider_label || config.provider}: key not set.`;
       return `${config.provider_label || config.provider} · ${config.model || 'no model chosen'} · key …${config.key_tail || ''}`;
     }
@@ -10439,8 +10454,21 @@ You can start with a more structured option: one script, short captions, and a c
       if (preset && preset.base_url && (!baseIn.value.trim() || baseIn.value.trim() === (data.base_url || ''))) {
         baseIn.value = preset.base_url;
       }
-      if (preset && preset.coming_soon) showStatus('warn', 'Local models are coming soon: this entry does nothing yet.');
+      applyProviderSections();
     });
+
+    function isLocalProvider() {
+      return providerSel.value === 'local';
+    }
+
+    // The local provider has no endpoint or key: the panel shows the engine's
+    // own status and catalog instead of the connection fields.
+    function applyProviderSections() {
+      const local = isLocalProvider();
+      apiFields.hidden = local;
+      localFields.hidden = !local;
+      if (local) void loadLocalEngine();
+    }
     keyIn.addEventListener('input', () => { if (statusEl.textContent === '') return; });
     keyRow.querySelector('#ownKeyShow')?.addEventListener('click', () => {
       const shown = keyIn.type === 'text';
@@ -10466,22 +10494,124 @@ You can start with a more structured option: one script, short captions, and a c
     testBtn.addEventListener('click', () => { void doTest(); });
     loadModelsBtn.addEventListener('click', () => { void doLoadModels(); });
 
-    const content = el('div', { class: 'own-config' },
-      el('p', { class: 'own-lede', text: 'Chat with your own API key. The request goes straight from this computer to the provider - arena.ai is not involved, and the key never leaves this machine except in that request.' }),
-      ownField('Provider', null, providerSel),
-      noteEl,
+    // The local engine's own panel: its status, and the catalog with the
+    // install/remove actions. Shown only when the local provider is picked.
+    const engineStatusEl = el('div', { class: 'own-status', id: 'ownLocalStatus' });
+    const engineModelsEl = el('div', { class: 'own-local-models', id: 'ownLocalModels' });
+    const engineRefreshBtn = el('button', { class: 'button button-small', type: 'button', id: 'ownLocalRefresh' },
+      iconEl('refresh'), el('span', { text: 'Refresh' }));
+
+    async function loadLocalEngine() {
+      engineModelsEl.textContent = '';
+      try {
+        const status = await API.ownLocalStatus();
+        if (status && status.ok) {
+          engineStatusEl.className = 'own-status own-status-ok';
+          engineStatusEl.textContent = 'Engine ready: Node service up, platform '
+            + String((status.engine || {}).platform || '-') + '.';
+        } else {
+          engineStatusEl.className = 'own-status own-status-error';
+          engineStatusEl.textContent = 'Engine not ready: '
+            + String((status && status.message) || 'unknown failure')
+            + ((status && status.code) ? ` (${status.code})` : '');
+        }
+      } catch (error) {
+        engineStatusEl.className = 'own-status own-status-error';
+        engineStatusEl.textContent = 'Engine status unavailable: '
+          + String(error?.message || 'the service did not answer');
+      }
+      try {
+        const result = await API.ownLocalModels();
+        const models = Array.isArray(result?.models) ? result.models : [];
+        if (!models.length) {
+          engineModelsEl.appendChild(el('p', { class: 'own-fine', text: 'No models yet.' }));
+          return;
+        }
+        for (const model of models) {
+          const row = el('div', { class: 'own-local-model' },
+            el('span', { class: 'own-local-model-name', text: String(model.name || model.id) }),
+            el('span', { class: 'own-local-model-state',
+              text: String(model.state || (model.installed ? 'installed' : 'missing')) }),
+            model.state === 'installed'
+              ? el('button', {
+                  class: 'button button-small', type: 'button',
+                  onclick: () => void removeLocalModel(model.id)
+                }, el('span', { text: 'Remove' }))
+              : el('button', {
+                  class: 'button button-small button-primary', type: 'button',
+                  onclick: () => void installLocalModel(model.id)
+                }, el('span', { text: 'Install' })));
+          engineModelsEl.appendChild(row);
+        }
+      } catch (error) {
+        engineModelsEl.appendChild(el('p', {
+          class: 'own-fine', text: 'Could not read the model catalog: '
+            + String(error?.message || 'the service did not answer')
+        }));
+      }
+    }
+
+    async function installLocalModel(modelId) {
+      engineRefreshBtn.disabled = true;
+      engineStatusEl.className = 'own-status own-status-busy';
+      engineStatusEl.textContent = `Installing ${modelId}…`;
+      try {
+        const result = await API.ownLocalInstall(modelId);
+        engineStatusEl.className = 'own-status own-status-ok';
+        engineStatusEl.textContent = `Install started: ${modelId} (${String(result?.state || 'downloading')}).`;
+        window.setTimeout(() => void loadLocalEngine(), 1500);
+      } catch (error) {
+        engineStatusEl.className = 'own-status own-status-error';
+        engineStatusEl.textContent = `Install failed for ${modelId}: `
+          + String(error?.message || 'the engine did not answer');
+      } finally {
+        engineRefreshBtn.disabled = false;
+      }
+    }
+
+    async function removeLocalModel(modelId) {
+      engineRefreshBtn.disabled = true;
+      engineStatusEl.className = 'own-status own-status-busy';
+      engineStatusEl.textContent = `Removing ${modelId}…`;
+      try {
+        await API.ownLocalRemove(modelId);
+        engineStatusEl.className = 'own-status own-status-ok';
+        engineStatusEl.textContent = `Removed ${modelId}.`;
+        void loadLocalEngine();
+      } catch (error) {
+        engineStatusEl.className = 'own-status own-status-error';
+        engineStatusEl.textContent = `Remove failed for ${modelId}: `
+          + String(error?.message || 'the engine did not answer');
+      } finally {
+        engineRefreshBtn.disabled = false;
+      }
+    }
+
+    const apiFields = el('div', { class: 'own-api-fields' },
       ownField('API base URL', 'The OpenAI-compatible endpoint. Ends in /v1 for most providers.', baseIn),
       ownField('API key', data.key_set
         ? `A key is stored on this computer (…${data.key_tail || ''}). Paste a new one to replace it; leaving the field empty keeps the stored one, and Forget key removes it.`
         : 'Paste the key here: Test connection and Load model list try what is in this form without saving anything.', keyRow),
-      ownField('Model', 'Type the exact model id, or load the list and pick one.', modelRow),
-      options,
       el('div', { class: 'own-two' },
         ownField('Max output tokens', 'Empty lets the provider decide.', tokensIn),
         ownField('Temperature', '0 = deterministic, 1+ = more varied.', tempIn)),
       el('label', { class: 'own-switch' }, streamBox,
         el('span', { text: 'Stream the answer word by word' })),
-      ownField('System prompt (optional)', null, systemIn),
+      ownField('System prompt (optional)', null, systemIn));
+
+    const localFields = el('div', { class: 'own-local-fields' },
+      ownField('Engine', null, engineStatusEl),
+      ownField('Engine models', 'Downloaded to this computer and checked against the official signatures.',
+        el('div', {}, engineRefreshBtn, engineModelsEl)));
+
+    const content = el('div', { class: 'own-config' },
+      el('p', { class: 'own-lede', text: 'Chat with your own API key. The request goes straight from this computer to the provider - arena.ai is not involved, and the key never leaves this machine except in that request.' }),
+      ownField('Provider', null, providerSel),
+      noteEl,
+      ownField('Model', 'Type the exact model id, or load the list and pick one.', modelRow),
+      options,
+      apiFields,
+      localFields,
       statusEl,
       el('div', { class: 'own-actions' }, testBtn, saveBtn),
       el('p', { class: 'own-fine', text: 'Rate limits are the provider\'s, not this app\'s: one agent step is one request, so a free tier runs out fast. Files are not sent in this build - the turn stays text.' }));
@@ -10494,6 +10624,7 @@ You can start with a more structured option: one script, short captions, and a c
       size: 'medium',
       onMount: () => {
         showStatus('', describe(data));
+        applyProviderSections();
         void loadOwnConfig({ silent: true });
       }
     });
@@ -15636,15 +15767,22 @@ You can start with a more structured option: one script, short captions, and a c
       setModeMenuOpen(false);
       if (state.track !== 'own') setTrack('own');
       void createNewChat();
-      if (!ownConfigLoaded || !(ownConfigCache && ownConfigCache.key_set)) {
+      if (!ownConfigLoaded
+          || !(ownConfigCache && (ownConfigCache.provider === 'local'
+              || ownConfigCache.key_set))) {
         window.setTimeout(() => openOwnConfigModal(els.navOwnMode), 220);
       }
     });
     els.navLocalMode?.addEventListener('click', () => {
+      // Local mode is the own-model track with the on-device engine: switch
+      // the track, start a fresh chat and open the config on the local page.
       setModeMenuOpen(false);
-      toast('Local models are not wired into this build yet - coming soon. ' +
-            'For now API mode covers self-hosted servers (vLLM, LM Studio, Ollama) too.',
-            'info', 'Local model');
+      if (state.track !== 'own') setTrack('own');
+      void createNewChat();
+      window.setTimeout(() => {
+        if (!ownConfigLoaded) { void loadOwnConfig({ silent: true }); }
+        openOwnConfigModal(els.navLocalMode, 'local');
+      }, 220);
     });
     els.navSeeMore?.addEventListener('click', () => {
       const more = $('#navMore');

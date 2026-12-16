@@ -148,14 +148,21 @@ def test_a_typed_base_url_wins_over_the_preset(stored):
     assert view["base_url"] == "http://127.0.0.1:8000/v1"
 
 
-def test_local_provider_is_a_coming_soon_stub(stored):
+def test_local_provider_is_the_on_device_engine(stored):
+    # The local provider is the engine from the official desktop: it switches
+    # like any provider, needs no endpoint and no key, and is not a stub.
+    view = own_api.save({"provider": "local", "model": "local-model-id"})
+    assert view["provider"] == "local"
+    assert view["base_url"] == ""
+    assert not own_api.PROVIDERS["local"].get("coming_soon")
+    assert not any(item["id"] == "local" and item["coming_soon"]
+                   for item in own_api.public()["providers"])
+    # effective() needs only the model the engine has on disk
+    cfg = own_api.effective(own_api.load())
+    assert cfg["model"] == "local-model-id"
     with pytest.raises(OwnAPIError) as info:
-        own_api.save({"provider": "local"})
-    assert info.value.code == "coming_soon"
-    assert own_api.PROVIDERS["local"]["coming_soon"] is True
-    # ...and it says so in the list the picker shows
-    assert any(item["id"] == "local" and item["coming_soon"]
-               for item in own_api.public()["providers"])
+        own_api.effective(own_api.apply_patch(own_api.load(), {"model": ""}))
+    assert info.value.code == "no_model"
 
 
 def test_unknown_provider_is_refused(stored):

@@ -10932,7 +10932,11 @@ def api_own_models():
     payload = request.get_json(silent=True) if request.method == "POST" else None
     try:
         cfg, dry = _own_request_config(payload)
-        models = own_api.OwnAPIClient(cfg).list_models()
+        # The local provider's "model list" is the engine's own catalog: what
+        # the on-device pack manager has installed and what it knows about.
+        models = (own_api.LocalOwnChatClient(cfg).list_models()
+                  if cfg.get("provider") == "local"
+                  else own_api.OwnAPIClient(cfg).list_models())
     except own_api.OwnAPIError as exc:
         LOG.info("own models failed: code=%s status=%s dry=%s", exc.code, exc.status,
                  isinstance(payload, dict) and bool(payload))
@@ -10957,7 +10961,10 @@ def api_own_test():
     payload = request.get_json(silent=True)
     try:
         cfg, dry = _own_request_config(payload)
-        result = own_api.OwnAPIClient(cfg).test_connection()
+        # The local provider's "test" is the engine's own readiness check.
+        result = (own_api.LocalOwnChatClient(cfg).test_connection()
+                  if cfg.get("provider") == "local"
+                  else own_api.OwnAPIClient(cfg).test_connection())
     except own_api.OwnAPIError as exc:
         LOG.info("own test failed: code=%s status=%s dry=%s", exc.code, exc.status,
                  isinstance(payload, dict) and bool(payload))
@@ -10971,6 +10978,70 @@ def api_own_test():
             pass
     LOG.info("own test ok: model=%s in %sms dry=%s", result.get("model"), result.get("ms"), dry)
     return jsonify(result)
+
+
+# The local-model engine's own endpoints. The local provider is not an HTTP
+# API, so the panel manages the engine directly: its status, its catalog and
+# the install/remove actions, all through the same engine service.
+# ---------------------------------------------------------------------------
+
+@app.route("/api/own/local/status")
+def api_own_local_status():
+    """The engine's readiness, so the panel can show it without a test button."""
+    return jsonify(own_api.local_engine_status())
+
+
+@app.route("/api/own/local/models")
+def api_own_local_models():
+    """The engine's catalog: what is installed and what can be downloaded."""
+    try:
+        return jsonify({"ok": True, "models": own_api.local_engine_models()})
+    except own_api.OwnAPIError as exc:
+        return jsonify({"ok": False, "error": exc.message, "code": exc.code}), 400
+
+
+@app.route("/api/own/local/manifest")
+def api_own_local_manifest():
+    """The manifest the engine fetches: the models it can install."""
+    try:
+        client = own_api._local_engine(own_api.app_version())
+        client.start()
+        return jsonify({"ok": True, "manifest": client.manifest(),
+                        "device": client.device_facts()})
+    except own_api.OwnAPIError as exc:
+        return jsonify({"ok": False, "error": exc.message, "code": exc.code}), 400
+    except Exception as exc:
+        LOG.exception("own local manifest failed")
+        return jsonify({"ok": False, "error": own_api.redact(str(exc)),
+                        "code": "failed"}), 500
+
+
+@app.route("/api/own/local/install", methods=["POST"])
+def api_own_local_install():
+    payload = request.get_json(silent=True) or {}
+    model_id = str(payload.get("model_id") or "").strip()
+    if not model_id:
+        return jsonify({"ok": False, "error": "No model id given.", "code": "bad_request"}), 400
+    try:
+        state = own_api.local_engine_install(model_id)
+    except own_api.OwnAPIError as exc:
+        return jsonify({"ok": False, "error": exc.message, "code": exc.code}), 400
+    LOG.info("own local install: model=%s state=%s", model_id, state)
+    return jsonify({"ok": True, "model_id": model_id, "state": state})
+
+
+@app.route("/api/own/local/remove", methods=["POST"])
+def api_own_local_remove():
+    payload = request.get_json(silent=True) or {}
+    model_id = str(payload.get("model_id") or "").strip()
+    if not model_id:
+        return jsonify({"ok": False, "error": "No model id given.", "code": "bad_request"}), 400
+    try:
+        own_api.local_engine_remove(model_id)
+    except own_api.OwnAPIError as exc:
+        return jsonify({"ok": False, "error": exc.message, "code": exc.code}), 400
+    LOG.info("own local remove: model=%s", model_id)
+    return jsonify({"ok": True, "model_id": model_id})
 
 
 def _own_track_stream(chat_id, message, attachments=None):
@@ -11013,10 +11084,15 @@ def _own_track_stream(chat_id, message, attachments=None):
         failure = None
         started = time.time()
         usage: dict = {}
+        # The local provider is the on-device engine, not an HTTP API: its
+        # client speaks the engine service's protocol instead of OpenAI's.
+        chat_client = (own_api.LocalOwnChatClient(config)
+                       if config.get("provider") == "local"
+                       else own_api.OwnAPIClient(config))
         try:
             history = own_api.build_messages(messages[:-1], config.get("system_prompt") or "")
             history.append({"role": "user", "content": str(message or "")})
-            for event in own_api.OwnAPIClient(config).stream_chat(history):
+            for event in chat_client.stream_chat(history):
                 if _stopped():
                     failure = "stopped"
                     break

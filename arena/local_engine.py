@@ -24,6 +24,7 @@ import os
 import queue
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -59,8 +60,31 @@ def engine_data_dir() -> Path:
     return CONFIG_DIR / "local-engine"
 
 
+def _bundled_node_candidates() -> list[str]:
+    """Node binaries shipped inside a packaged executable.
+
+    A PyInstaller onefile bundles the engine under local-engine/ and (for the
+    build script) a Node binary next to it; those take precedence over PATH so
+    the local model engine works on a machine with no Node installed.
+    """
+    candidates: list[str] = []
+    base = getattr(sys, "_MEIPASS", None)
+    if base:
+        # PyInstaller may place the binary at <bundle>/node or, when the
+        # destination name matches the file name, at <bundle>/node/node.
+        candidates.append(str(Path(base) / "node"))
+        candidates.append(str(Path(base) / "node" / "node"))
+    if getattr(sys, "frozen", False):
+        candidates.append(str(Path(sys.executable).resolve().parent / "node"))
+        candidates.append(str(Path(sys.executable).resolve().parent / "node" / "node"))
+    return candidates
+
+
 def find_node() -> str:
     """The Node.js executable, or a clear failure."""
+    for candidate in _bundled_node_candidates():
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
     node = shutil.which("node")
     if not node:
         raise LocalEngineError("no_node",
